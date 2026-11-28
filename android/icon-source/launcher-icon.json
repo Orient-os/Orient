@@ -1,0 +1,23 @@
+{
+  "canvas": 1024,
+  "androidDp": 108,
+  "center": {
+    "x": 512,
+    "y": 512
+  },
+  "orbitRadius": 205.95,
+  "square": {
+    "side": 140,
+    "cornerRadius": 24
+  },
+  "count": 8,
+  "startAngleDegrees": -90,
+  "stepAngleDegrees": 45,
+  "highlightedIndex": 1,
+  "colors": {
+    "foreground": "#F4F4F5",
+    "highlight": "#A3E635",
+    "monochrome": "#FFFFFFFF"
+  },
+  "expectedOuterRadius": 295
+}

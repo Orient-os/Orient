@@ -156,7 +156,7 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
           'Pragma': 'no-cache',
           'Referrer-Policy': 'no-referrer',
           'X-Frame-Options': 'DENY',
-          'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+          'Content-Security-Policy': "default-src 'none'; img-src 'self'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
         });
         res.end(require('fs').readFileSync(require('path').join(__dirname, 'owner-dashboard.html'), 'utf8'));
         return;

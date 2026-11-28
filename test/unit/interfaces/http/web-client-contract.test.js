@@ -17,6 +17,9 @@ const read = (relativePath) => fs.readFileSync(path.join(root, relativePath), 'u
 
 const brand = read('website/index.html');
 const dashboard = read('src/interfaces/http/dashboard.html');
+const ownerDashboard = read('src/interfaces/http/owner-dashboard.html');
+const chat = read('src/interfaces/http/chat.html');
+const workbench = read('src/interfaces/http/workbench.html');
 const ownerConsole = read('src/interfaces/http/owner-dashboard.html');
 const ownerScript = read('src/interfaces/http/owner-dashboard.js');
 const server = read('src/interfaces/http/server.js');
@@ -129,4 +132,17 @@ test('WebGL renderer degrades safely and bounds work on mobile devices', () => {
     'animation must pause while the page is in the background');
   assert.match(renderer, /prefers-reduced-motion|matchMedia\('\(prefers-reduced-motion: reduce\)'\)/,
     'reduced-motion preference must be respected');
+});
+
+
+test('web application brand surfaces use the shared ORIENT logo asset', () => {
+  for (const [name, html] of [
+    ['dashboard', dashboard],
+    ['owner dashboard', ownerDashboard],
+    ['chat', chat],
+    ['workbench', workbench]
+  ]) {
+    assert.match(html, /src="\/assets\/orient-logo\.svg"/, name);
+    assert.match(html, /alt="" aria-hidden="true"/, name);
+  }
 });

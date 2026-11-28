@@ -40,8 +40,10 @@ class LauncherIconTest {
         preview.parentFile?.mkdirs()
         val bitmap = Bitmap.createBitmap(432, 432, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        adaptive.setBounds(0, 0, bitmap.width, bitmap.height)
-        adaptive.draw(canvas)
+        canvas.drawColor((adaptive.background as ColorDrawable).color)
+        val foreground = adaptive.foreground.mutate()
+        foreground.setBounds(0, 0, bitmap.width, bitmap.height)
+        foreground.draw(canvas)
         FileOutputStream(preview).use { output ->
             assertTrue("launcher preview must be written", bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
         }

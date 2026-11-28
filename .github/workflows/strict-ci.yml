@@ -395,14 +395,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Publish rendered Android launcher icon preview
-        uses: actions/upload-artifact@v7
-        with:
-          name: orient-android-launcher-icon-preview
-          path: android/app/build/reports/launcher-icon/launcher-icon.png
-          if-no-files-found: error
-          retention-days: 7
-
       - name: Publish debug APK for device smoke testing
         uses: actions/upload-artifact@v7
         with:

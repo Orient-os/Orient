@@ -1,5 +1,6 @@
 {
   "canvas": 1024,
+  "androidDp": 108,
   "center": {
     "x": 512,
     "y": 512

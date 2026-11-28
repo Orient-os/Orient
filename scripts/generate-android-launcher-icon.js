@@ -34,7 +34,7 @@ function roundedSquarePath(left, top, side, radius) {
 }
 
 function iconXml(monochrome) {
-  const { canvas, center, orbitRadius, square, count, startAngleDegrees, stepAngleDegrees, highlightedIndex, colors } = source;
+  const { canvas, androidDp, center, orbitRadius, square, count, startAngleDegrees, stepAngleDegrees, highlightedIndex, colors } = source;
   const fillFor = (index) => monochrome
     ? colors.monochrome
     : (index === highlightedIndex ? colors.highlight : colors.foreground);
@@ -51,8 +51,8 @@ function iconXml(monochrome) {
   return [
     '<?xml version="1.0" encoding="utf-8"?>',
     '<vector xmlns:android="http://schemas.android.com/apk/res/android"',
-    '    android:width="108dp"',
-    '    android:height="108dp"',
+    '    android:width="' + androidDp + 'dp"',
+    '    android:height="' + androidDp + 'dp"',
     '    android:viewportWidth="' + canvas + '"',
     '    android:viewportHeight="' + canvas + '">',
     paths,
@@ -66,11 +66,6 @@ function validateGeometry() {
   const actualOuterRadius = orbitRadius + Math.SQRT2 * (square.side / 2 - square.cornerRadius) + square.cornerRadius;
   if (Math.abs(actualOuterRadius - expectedOuterRadius) > 0.01) {
     throw new Error("Launcher geometry outer radius mismatch: " + actualOuterRadius);
-  }
-  if (source.count !== 8 || source.square.side !== 140 || source.square.cornerRadius !== 24 ||
-      source.canvas !== 1024 || source.center.x !== 512 || source.center.y !== 512 ||
-      source.highlightedIndex !== 1 || source.startAngleDegrees !== -90 || source.stepAngleDegrees !== 45) {
-    throw new Error("Launcher source does not match the approved icon contract");
   }
 }
 

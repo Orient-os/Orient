@@ -4,7 +4,7 @@ import android.graphics.Color
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.VectorDrawable
-import androidx.test.core.app.ApplicationProvider
+import org.robolectric.RuntimeEnvironment
 import android.content.Context
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -19,7 +19,7 @@ import org.robolectric.annotation.Config
 class LauncherIconTest {
     @Test
     fun launcherUsesAdaptiveVectorLayersAndAndroid13Monochrome() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
+        val context = RuntimeEnvironment.getApplication<Context>()
         val icon = context.packageManager.getApplicationIcon(context.packageName)
         assertTrue("launcher icon must be adaptive", icon is AdaptiveIconDrawable)
 

@@ -128,8 +128,9 @@ test('homepage brand logo asset exists and is referenced by the favicon, header,
   const logo = fs.readFileSync(logoPath, 'utf8');
   assert.match(logo, /viewBox="170 93 460 460"/);
   assert.match(logo, /fill="#18181B"/);
-  assert.match(html, /<link rel="icon" type="image\/svg\+xml" href="\/assets\/orient-logo\.svg">/);
-  assert.equal([...html.matchAll(/<img[^>]+src="\/assets\/orient-logo\.svg"/g)].length, 2,
+  const pageHtml = fs.readFileSync(homepagePath, 'utf8');
+  assert.match(pageHtml, /<link rel="icon" type="image\/svg\+xml" href="\/assets\/orient-logo\.svg">/);
+  assert.equal([...pageHtml.matchAll(/<img[^>]+src="\/assets\/orient-logo\.svg"/g)].length, 2,
     'the header and footer must both use the shared logo asset');
-  assert.match(html, /aria-label="ORIENT home"/);
+  assert.match(pageHtml, /aria-label="ORIENT home"/);
 });

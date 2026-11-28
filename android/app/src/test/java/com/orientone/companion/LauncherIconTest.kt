@@ -1,5 +1,7 @@
 package com.orientone.companion
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.ColorDrawable
@@ -8,6 +10,8 @@ import org.robolectric.RuntimeEnvironment
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import java.io.File
+import java.io.FileOutputStream
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -31,5 +35,15 @@ class LauncherIconTest {
             (adaptive.background as ColorDrawable).color
         )
         assertNotNull("Android 13+ monochrome layer must be present", adaptive.monochrome)
+
+        val preview = File(System.getProperty("user.dir"), "build/reports/launcher-icon/launcher-icon.png")
+        preview.parentFile?.mkdirs()
+        val bitmap = Bitmap.createBitmap(432, 432, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        adaptive.setBounds(0, 0, bitmap.width, bitmap.height)
+        adaptive.draw(canvas)
+        FileOutputStream(preview).use { output ->
+            assertTrue("launcher preview must be written", bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
+        }
     }
 }

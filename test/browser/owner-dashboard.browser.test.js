@@ -25,10 +25,14 @@ test('real Chromium owner first-run flow, dashboard runtime failure state, and p
   const ownerPage = await ownerContext.newPage();
 
   await ownerPage.goto(baseUrl + '/auth');
+  await ownerPage.waitForFunction(() => { const image = document.querySelector('.brand-logo'); return image && image.complete && image.naturalWidth > 0; });
+  assert.ok(await ownerPage.locator('.brand-logo').evaluate(image => image.naturalWidth > 0), 'auth page brand logo must load');
   await ownerPage.getByLabel('البريد الإلكتروني أو اسم المستخدم').fill(['elsaadani40','gmail.com'].join('@'));
   await ownerPage.getByLabel('كلمة المرور', { exact: true }).fill(bootstrapPassword);
   await ownerPage.locator('#submit').click();
   await ownerPage.waitForURL('**/account.html');
+  await ownerPage.waitForFunction(() => { const image = document.querySelector('.brand-logo'); return image && image.complete && image.naturalWidth > 0; });
+  assert.ok(await ownerPage.locator('.brand-logo').evaluate(image => image.naturalWidth > 0), 'account page brand logo must load');
 
   await ownerPage.locator('#ownerNewPassword').fill(rotatedPassword);
   await ownerPage.locator('#ownerConfirmPassword').fill(rotatedPassword);

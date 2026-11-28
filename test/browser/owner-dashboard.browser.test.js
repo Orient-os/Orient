@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const path = require('node:path');
 const { chromium } = require('playwright');
 
 const baseUrl = process.env.ORIENT_BASE_URL || 'http://127.0.0.1:8080';
@@ -16,6 +17,8 @@ test('real Chromium owner first-run flow, dashboard runtime failure state, and p
 
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
+
+  fs.mkdirSync(path.join(process.cwd(), 'artifacts', 'website-brand'), { recursive: true });
 
   const ownerContext = await browser.newContext({ serviceWorkers: 'block' });
   t.after(() => ownerContext.close());
@@ -36,6 +39,18 @@ test('real Chromium owner first-run flow, dashboard runtime failure state, and p
 
   await ownerPage.getByRole('heading', { name: 'لوحة تحكم المالك' }).waitFor();
   await ownerPage.getByRole('heading', { name: 'اتصال محرك ORIENT' }).waitFor();
+
+  const ownerDashboardResponse = await ownerPage.goto(baseUrl + '/owner');
+  assert.match(ownerDashboardResponse.headers()['content-security-policy'] || '', /img-src 'self'/);
+  const ownerLogo = ownerPage.locator('.brand-logo');
+  await ownerLogo.waitFor({ state: 'visible' });
+  await ownerPage.waitForFunction(() => {
+    const image = document.querySelector('.brand-logo');
+    return image && image.complete && image.naturalWidth > 0;
+  });
+  assert.ok(await ownerLogo.evaluate(image => image.naturalWidth > 0), 'the owner dashboard logo must load in Chromium');
+  await ownerPage.screenshot({ path: path.join(process.cwd(), 'artifacts', 'website-brand', 'owner-dashboard-mobile.png'), fullPage: true });
+  await ownerPage.goto(baseUrl + '/dashboard.html');
   await ownerPage.getByRole('button', { name: 'فحص الاتصال' }).waitFor();
   await ownerPage.waitForFunction(() => {
     const status = document.querySelector('#runtime-status');

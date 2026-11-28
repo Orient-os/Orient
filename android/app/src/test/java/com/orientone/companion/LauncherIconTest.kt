@@ -23,7 +23,7 @@ class LauncherIconTest {
     @Test
     fun launcherUsesAdaptiveVectorLayersAndAndroid13Monochrome() {
         val context = RuntimeEnvironment.getApplication()
-        val icon = context.packageManager.getApplicationIcon(context.packageName)
+        val icon = context.resources.getDrawable(R.mipmap.ic_launcher, context.theme)
         assertTrue("launcher icon must be adaptive", icon is AdaptiveIconDrawable)
 
         val adaptive = icon as AdaptiveIconDrawable

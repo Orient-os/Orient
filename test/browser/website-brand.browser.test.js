@@ -21,12 +21,13 @@ test('mobile website header and footer render the ORIENT logo in English and Ara
   const outputDir = path.join(process.cwd(), 'artifacts', 'website-brand');
   fs.mkdirSync(outputDir, { recursive: true });
 
-  await page.goto(baseUrl + '/', { waitUntil: 'networkidle' });
+  await page.goto(baseUrl + '/', { waitUntil: 'domcontentloaded' });
   const headerLogo = page.locator('header.topbar .brand-mark');
   const footerLogo = page.locator('footer .brand-mark');
   await headerLogo.waitFor({ state: 'visible' });
-  assert.equal(await headerLogo.evaluate(image => image.complete && image.naturalWidth > 0), true);
-  assert.equal(await footerLogo.evaluate(image => image.complete && image.naturalWidth > 0), true);
+  await page.waitForFunction(() => [...document.querySelectorAll('.brand-mark')].every(image => image.complete && image.naturalWidth > 0));
+  assert.equal(await headerLogo.evaluate(image => image.naturalWidth > 0), true);
+  assert.equal(await footerLogo.evaluate(image => image.naturalWidth > 0), true);
   assert.equal(await page.locator('html').getAttribute('dir'), 'ltr');
 
   await page.locator('header.topbar').screenshot({ path: path.join(outputDir, 'header-en-mobile.png') });

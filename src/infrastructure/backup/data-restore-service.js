@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { TextDecoder } = require('node:util');
+const { assertRestorePlatformSupported } = require('./restore-platform-guard');
 const {
   MAGIC, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES, MAX_MANIFEST_BYTES, MAX_ENTRIES,
   readRegularFile, validateOwnedRecords, assertDataRootLayout
@@ -963,6 +964,7 @@ function verifyTargetsAgainstJournal(context, journal, expectedState) {
 }
 
 function recoverRestoreJournal(context) {
+  assertRestorePlatformSupported();
   const journal = readJournal(context);
   const directory = stageDirectory(context.agentDataDirectory, journal.restoreId);
   const stageParent = stageRoot(context.agentDataDirectory);
@@ -1021,7 +1023,7 @@ function restoreArchive({
   repoRoot, ownerDataRoot, dataFile, agentDataDirectory, tenantId,
   archivePath, password
 }) {
-  if (process.platform !== 'linux') fail('BACKUP_PLATFORM_UNSUPPORTED', 'User Data Restore v1 is supported on Linux only');
+  assertRestorePlatformSupported();
   const context = buildContext({ repoRoot, ownerDataRoot, dataFile, agentDataDirectory, tenantId });
   const parsed = parseArchive(archivePath, tenantId);
   const inspected = inspectRestoreTargets({ ...context });

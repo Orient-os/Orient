@@ -888,7 +888,7 @@ test('a concurrent restore process is rejected by the shared maintenance lock', 
       "const { acquireMaintenanceLock } = require(" + JSON.stringify(lockModule) + ");",
       "try { acquireMaintenanceLock({ repoRoot: process.env.ORIENT_TARGET_REPO, kind: 'maintenance' }); process.exit(0); }",
       "catch (error) { process.stderr.write(error.code || error.message); process.exit(9); }"
-    ].join('\\n');
+    ].join('\n');
     const result = spawnSync(process.execPath, ['-e', script], {
       encoding: 'utf8',
       env: { ...process.env, ORIENT_TARGET_REPO: target.repoRoot }

@@ -27,9 +27,84 @@ function assertExportSupportedBeforeIo() {
   }
 }
 
+function assertRestoreSupportedBeforeIo() {
+  if (process.platform !== 'linux' ||
+      process.env.ANDROID_ROOT || process.env.ANDROID_DATA || process.env.ANDROID_ART_ROOT ||
+      process.env.ANDROID_I18N_ROOT || process.env.ANDROID_RUNTIME_ROOT ||
+      process.env.PROOT_ROOT || process.env.PROOT_TMP_DIR || process.env.PROOT_LOADER ||
+      process.env.PROOT_LOADER_PATH || process.env.PROOT_LOADER_32 || process.env.PROOT_LOADER_64 ||
+      process.env.PROOT_NO_SECCOMP || process.env.TERMUX_VERSION ||
+      (process.env.PREFIX && process.env.PREFIX.includes('/com.termux'))) {
+    fail('BACKUP_PLATFORM_UNSUPPORTED',
+      'User Data Restore v1 supports native Linux only; Android, Termux, and proot are unsupported. No files were read or changed.');
+  }
+  const engine = process.env.ORIENT_PERSISTENCE || 'json';
+  if (engine !== 'json') {
+    fail('BACKUP_STORAGE_ENGINE_UNSUPPORTED',
+      'User Data Restore v1 supports JSON only. Current engine is ' + engine + '; no data files were read or changed.');
+  }
+  if (!process.stdin.isTTY || typeof process.stdin.setRawMode !== 'function') {
+    fail('BACKUP_OWNER_PASSWORD_TTY_REQUIRED',
+      'Restore requires an interactive TTY for hidden owner-password entry; no files were read or changed.');
+  }
+}
+
+function readHiddenPassword() {
+  const input = process.stdin;
+  return new Promise((resolve, reject) => {
+    const previousRaw = Boolean(input.isRaw);
+    let answer = '';
+    let settled = false;
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      input.removeListener('data', onData);
+      try { input.setRawMode(previousRaw); } catch {}
+      input.pause();
+      process.stderr.write('\n');
+      if (error) reject(error); else resolve(value);
+    };
+    const onData = chunk => {
+      for (const character of chunk.toString('utf8')) {
+        if (character === '\u0003' || character === '\u0004') {
+          return finish(Object.assign(new Error('Restore cancelled'), { code: 'BACKUP_RESTORE_CANCELLED' }));
+        }
+        if (character === '\r' || character === '\n') return finish(null, answer);
+        if (character === '\u007f' || character === '\b') {
+          answer = answer.slice(0, -1);
+          continue;
+        }
+        if (character >= ' ' && character !== '\u007f') {
+          if (answer.length >= 1024) {
+            return finish(Object.assign(new Error('Owner password exceeds the 1024-character limit'), {
+              code: 'BACKUP_OWNER_PASSWORD_INVALID'
+            }));
+          }
+          answer += character;
+        }
+      }
+    };
+    process.stderr.write('Current owner password (input hidden): ');
+    try {
+      input.setRawMode(true);
+      input.resume();
+      input.on('data', onData);
+    } catch (error) {
+      finish(error);
+    }
+  });
+}
+
 function parseArgs(argv) {
   const [command, ...rest] = argv;
   if (command === 'inspect' && rest.length === 0) return { command };
+  if (command === 'restore' && rest[0] === 'inspect') {
+    if (rest.length === 2 && rest[1] === '--json') return { command: 'restore-inspect' };
+    fail('BACKUP_USAGE', 'Usage: orient-data restore inspect --json');
+  }
+  if (command === 'restore' && rest.length === 1 && rest[0] && !rest[0].startsWith('--')) {
+    return { command, archive: rest[0] };
+  }
   if (command === 'export' && rest.length === 1 && rest[0] && !rest[0].startsWith('--')) {
     return { command, destination: rest[0] };
   }
@@ -49,6 +124,8 @@ function parseArgs(argv) {
     'Usage:',
     '  orient-data inspect',
     '  orient-data export <archive-file>',
+    '  orient-data restore <archive-file>  (Linux only; requires an interactive owner-password prompt)',
+    '  orient-data restore inspect --json  (read-only recovery journal inspection)',
     '  orient-data maintenance-lock inspect',
     '  orient-data maintenance-lock recover --confirm-recovery RECOVER-ORIENT-MAINTENANCE-LOCK --reason "reason"'
   ].join('\n'));
@@ -56,6 +133,66 @@ function parseArgs(argv) {
 
 function main(argv = process.argv.slice(2)) {
   const args = parseArgs(argv);
+  if (args.command === 'restore-inspect') {
+    const { resolveOwnerDataRoot } = require('../src/core/config/owner-data-root');
+    const ownerDataRoot = resolveOwnerDataRoot({ repoRoot });
+    const config = require('../src/core/config');
+    const { inspectRecoveryJournals } = require('../src/infrastructure/backup/startup-recovery-gate');
+    const inspection = inspectRecoveryJournals({ repoRoot, config, ownerDataRoot });
+    if (inspection.journals.restore.present) {
+      try {
+        const { inspectRestoreJournal } = require('../src/infrastructure/backup/data-restore-service');
+        inspection.journals.restore.details = inspectRestoreJournal({
+          repoRoot, ownerDataRoot, dataFile: config.dataFile,
+          agentDataDirectory: config.agentDataDirectory,
+          tenantId: config.defaultTenantId
+        });
+        inspection.journals.restore.valid = true;
+      } catch (error) {
+        inspection.journals.restore.valid = false;
+        inspection.journals.restore.errorCode = error.code || 'BACKUP_RESTORE_JOURNAL_INVALID';
+      }
+    }
+    process.stdout.write(JSON.stringify({
+      repositoryRoot: repoRoot,
+      ownerDataRoot,
+      persistenceMode: config.persistenceMode,
+      ...inspection
+    }, null, 2) + '\n');
+    return;
+  }
+  if (args.command === 'restore') {
+    // Platform, storage-engine, and TTY checks precede all filesystem access.
+    assertRestoreSupportedBeforeIo();
+    return readHiddenPassword().then(password => {
+      if (!password) fail('BACKUP_OWNER_PASSWORD_INVALID', 'Owner password cannot be empty');
+      const { resolveOwnerDataRoot } = require('../src/core/config/owner-data-root');
+      const ownerDataRoot = resolveOwnerDataRoot({ repoRoot });
+      const config = require('../src/core/config');
+      const { assertDataRootLayout } = require('../src/infrastructure/backup/data-export-service');
+      assertDataRootLayout(repoRoot, ownerDataRoot);
+      const { acquireMaintenanceLock } = require('../src/infrastructure/backup/maintenance-lock');
+      const lock = acquireMaintenanceLock({ repoRoot, kind: 'maintenance' });
+      try {
+        const { runStartupRecoveryGate } = require('../src/infrastructure/backup/startup-recovery-gate');
+        runStartupRecoveryGate({
+          repoRoot, config, ownerDataRoot, persistenceMode: config.persistenceMode
+        });
+        const { restoreArchive } = require('../src/infrastructure/backup/data-restore-service');
+        const result = restoreArchive({
+          repoRoot, ownerDataRoot,
+          dataFile: config.dataFile,
+          agentDataDirectory: config.agentDataDirectory,
+          tenantId: config.defaultTenantId,
+          archivePath: args.archive,
+          password
+        });
+        process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+      } finally {
+        lock.release();
+      }
+    });
+  }
   if (args.command === 'inspect') {
     const { resolveOwnerDataRoot } = require('../src/core/config/owner-data-root');
     const ownerDataRoot = resolveOwnerDataRoot({ repoRoot });
@@ -122,11 +259,19 @@ function main(argv = process.argv.slice(2)) {
 }
 
 if (require.main === module) {
-  try { main(); }
-  catch (error) {
+  const reportError = error => {
     process.stderr.write('orient-data: [' + (error.code || 'BACKUP_FAILED') + '] ' + error.message + '\n');
     process.exitCode = 1;
+  };
+  try {
+    const result = main();
+    if (result && typeof result.then === 'function') result.catch(reportError);
+  } catch (error) {
+    reportError(error);
   }
 }
 
-module.exports = { main, parseArgs, assertLinuxPlatform, assertExportSupportedBeforeIo };
+module.exports = {
+  main, parseArgs, assertLinuxPlatform, assertExportSupportedBeforeIo,
+  assertRestoreSupportedBeforeIo, readHiddenPassword
+};

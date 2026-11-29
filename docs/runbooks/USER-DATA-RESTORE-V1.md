@@ -1,0 +1,94 @@
+# ORIENT User Data Restore v1
+
+**Status:** B2 implementation is under review in draft PR #436. Do not treat restore as released until the PR is approved, all required CI and acceptance evidence passes on its final HEAD, and it is merged.
+
+## Supported environment
+
+- Native Linux only. Android, Termux, proot, Windows, and macOS are unsupported.
+- JSON persistence only. SQLite and PostgreSQL restore are rejected before data-file access.
+- Repository data and the configured owner data root must be separate, non-overlapping directories on the same filesystem.
+- The Runtime, standalone website, workers, and every other ORIENT writer must be stopped before restore. The shared maintenance lock rejects cooperating ORIENT processes; it cannot stop an external process that ignores the lock.
+- Restore operates on an existing installation's local data roots. It is not a full installation, database, credential, or device migration.
+
+## Required target-owner preparation
+
+Restore never imports the source device's owner identity.
+
+1. Install the same supported ORIENT release on the target device.
+2. Configure `ORIENT_OWNER_BOOTSTRAP_PASSWORD` through the protected local secret mechanism described in [Owner Identity Bootstrap](../security/OWNER-IDENTITY-BOOTSTRAP.md).
+3. Start ORIENT once so the target device creates its own local owner identity.
+4. Sign in through the normal owner sign-in flow and complete the mandatory password change. Confirm the identity state has `mustChangePassword: false`.
+5. Stop Runtime, standalone website, workers, and all other ORIENT processes.
+6. Run the restore command below and enter the target device's current owner password at the hidden interactive prompt.
+7. Start ORIENT normally after the command completes successfully.
+
+The password entered is the target device's current owner password, not the source device's password. Restore verifies it locally and read-only. This offline verification does not run the web login rate limiter or login lockout policy; it does not create a session or change owner identity state.
+
+## Commands
+
+From the target checkout:
+
+    npm run orient-data -- restore inspect --json
+    npm run orient-data -- restore /safe/external/path/orient-user-data.orient
+
+The inspection command is read-only. It reports the active restore and memory-transaction journal paths, their presence, and whether both journals conflict. If a restore journal is present, it also validates and reports its state and target metadata when possible. It does not recover, delete, rename, or repair journals.
+
+The restore command requires a real interactive TTY. Passwords are never accepted through command-line arguments, environment variables, or piped standard input, and the prompt does not echo the password. A non-TTY invocation is rejected before data-file access.
+
+## Archive and ownership contract
+
+Restore accepts only the version-1 `ORIENTUE1` archive produced by User Data Export v1. It validates the complete archive and all four allowlisted payloads before creating a restore journal or staging data:
+
+| Payload | Required validation |
+| --- | --- |
+| `memories.json` | JSON array; every record has `tenantId === config.defaultTenantId` and `scope === "personal"` |
+| `memory-audit.json` | JSON array; every event has the same configured tenant and personal scope |
+| `owner-work-profile.json` | Supported version-1 owner profile schema |
+| `owner-chat-conversation.json` | Supported version-1 chat schema; historical task IDs remain opaque and do not recreate tasks |
+
+Unknown entries, duplicate entries, invalid schema, checksum mismatch, missing ownership, wrong tenant, or non-personal records reject the entire archive. Restore never filters, normalizes, or partially imports records.
+
+## Empty-target contract
+
+The target must be empty for all four destinations before staging:
+
+- Memory and audit must both be absent, or both exist as empty JSON arrays. One present without the other is rejected.
+- Owner work profile and chat history must each be absent or exactly equal to their documented defaults.
+- Inspection does not create default files.
+- Before-images include both existing bytes and the absence of each target. Any destination that is non-empty, customized, out of scope, or otherwise unknown rejects the entire restore before staging or live writes.
+
+## Atomicity, recovery, and receipts
+
+The restore process uses the shared maintenance lock and a durable restore journal. It validates the complete archive and destination state, stages every payload and every existing before-image, verifies staged bytes, durably records PREPARED, and only then enters APPLYING. Each target replacement uses an exclusive same-directory temporary file and an atomic rename.
+
+Restore Journal v1 remains readable exactly as written: it has no per-file progress field, and recovery never infers progress for it. New restores write Journal v2, which retains the v1 fields and adds exactly four ordered progress records (`memory`, `audit`, `profile`, `chat`). Each record is `PENDING`, `STARTED`, or `APPLIED`; its `startedSequence` and `appliedSequence` identify the exact durable journal writes that recorded those transitions. Sequence values strictly increase, `appliedSequence` is greater than `startedSequence`, and the journal sequence is at least the last progress sequence. The progress records do not duplicate hashes: before existence/hash and after hash are derived from the corresponding target metadata. Final receipts use the same v1/v2 reader rules.
+
+For each v2 target, restore first verifies that the live target still matches its before-image, durably records `STARTED`, writes and fsyncs an exclusive same-directory target temporary, renames it over the target, fsyncs the target directory, verifies the resulting payload hash, and durably records `APPLIED` before starting the next target. Recovery reconciles the durable progress state with the live before/after hashes. A third state or an impossible progress/hash combination blocks recovery without overwriting the target. During rollback, an already-restored before-image is skipped. When a target did not exist before restore, rollback removes it only when its current contents match the recorded payload hash; an absent target is already restored, and any other contents stop rollback.
+
+If an apply is interrupted or fails, recovery restores and verifies every before-image. If the restore reaches COMMITTED, recovery finalizes the completion receipt and never rolls committed data back. Recovery is idempotent; an unknown or corrupt journal, unsafe temporary, conflicting journal, or unverified rollback blocks startup rather than guessing.
+
+The Runtime and standalone website inspect both recovery journals under the maintenance lock before creating persistence adapters, repositories, or listeners. If both `restore-journal.json` and `memory-transaction-journal.json` exist, startup fails closed without changing either journal. Use the read-only inspection command to see the paths and state. Do not manually delete journals or temporary files. The maintenance-lock recovery command repairs only the maintenance lock; it does not repair restore or memory journals.
+
+A final receipt is retained at:
+
+    data/agent/.orient-restore/RESTORE_ID/final-journal.json
+
+Receipts accumulate and are not automatically deleted by v1. They contain journal metadata and hashes, not imported payload bytes. A receipt-retention policy requires a separate reviewed change.
+
+## Explicit exclusions
+
+Restore does not import or modify:
+
+- `.orient-data/owner.json`, owner password verifiers, sessions, login failures, or `owner.json.lockout-key`;
+- public user accounts or credentials;
+- source device identity, tokens, sessions, runtime executions, tasks, events, workflows, approvals, or checkpoints;
+- SQLite databases/sidecars, PostgreSQL data, runtime configuration, repository code, or Android application data;
+- backup archives, maintenance locks, lock recovery claims, or quarantine evidence.
+
+The target owner's identity bytes are verified unchanged across restore. The archive is not encrypted and contains private personal data; protect it accordingly.
+
+## Evidence and limitations
+
+The implementation includes unit coverage for archive integrity, tenant/scope validation, destination empty-state, owner password verification, real owner bootstrap/login/password rotation, journal recovery, and a SIGKILL sweep across instrumented filesystem durability operations. CI evidence must be read from the final PR HEAD; a green run on an earlier commit is not evidence for a later change.
+
+The SIGKILL sweep is not a physical power-loss test. Directory-fsync behavior, storage-controller caches, filesystem-specific crash semantics, and recovery after actual device power loss remain unproven on every supported target filesystem. No physical-device or Termux restore test is claimed. Cross-filesystem roots are rejected; a dedicated multi-device mount fixture has not yet been demonstrated in CI.

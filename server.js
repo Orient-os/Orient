@@ -552,10 +552,15 @@ function createOwnerServer(options = {}) {
 
 if (require.main === module) {
   // Standalone website startup shares the same barrier as Runtime and backup.
+  const config = require('./src/core/config');
   const { resolveOwnerDataRoot } = require('./src/core/config/owner-data-root');
   const { acquireMaintenanceLock } = require('./src/infrastructure/backup/maintenance-lock');
+  const { runStartupRecoveryGate } = require('./src/infrastructure/backup/startup-recovery-gate');
   const ownerDataRoot = resolveOwnerDataRoot({ repoRoot: ROOT });
   const maintenanceLock = acquireMaintenanceLock({ repoRoot: ROOT, kind: 'runtime' });
+  runStartupRecoveryGate({
+    repoRoot: ROOT, config, ownerDataRoot, persistenceMode: config.persistenceMode
+  });
   const { server } = createOwnerServer({ dataDir: ownerDataRoot });
   server.once('close', () => {
     try { maintenanceLock.release(); } catch (error) {

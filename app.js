@@ -138,6 +138,13 @@ const { resolveOwnerDataRoot } = require('./src/core/config/owner-data-root');
 const { acquireMaintenanceLock } = require('./src/infrastructure/backup/maintenance-lock');
 const websiteDataDir = resolveOwnerDataRoot({ repoRoot: __dirname });
 const maintenanceLock = acquireMaintenanceLock({ repoRoot: __dirname, kind: 'runtime' });
+const { runStartupRecoveryGate } = require('./src/infrastructure/backup/startup-recovery-gate');
+runStartupRecoveryGate({
+  repoRoot: __dirname,
+  config,
+  ownerDataRoot: websiteDataDir,
+  persistenceMode: config.persistenceMode
+});
 
 // Select the persistence adapter before constructing memory services so the
 // configured SQLite mode is the actual source of memory and audit data.
@@ -159,9 +166,10 @@ const memoryTransactionCoordinator = sqliteMemoryEnabled
       journalFile: path.join(config.agentDataDirectory, 'memory-transaction-journal.json')
     });
 
-// SQLite uses database transactions and performs crash recovery through SQLite/WAL.
-// JSON keeps the explicit before-image journal and recovers before repository reads.
-memoryTransactionCoordinator.recover();
+// The startup gate already recovered JSON journals before adapter creation.
+// SQLite has no JSON journal to recover here; its adapter-owned transaction/WAL
+// coordinator must still run after adapter creation and before repositories compose.
+if (sqliteMemoryEnabled) memoryTransactionCoordinator.recover();
 
 const repository = sqliteMemoryEnabled
   ? persistence.memory

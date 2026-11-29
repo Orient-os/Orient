@@ -157,6 +157,80 @@ test('rejects a customized owner profile or chat destination', t => {
 });
 
 
+
+function createApplyingRecoveryFixture(t) {
+  const source = fixture(t);
+  const target = targetFixture(source);
+  const parsed = parseArchive(source.archivePath, 'tenant-a');
+  const restoreId = '9d9db5c2-b5c9-4e0e-a88d-5d2a4f4a4c01';
+  const stageDir = path.join(target.agentDataDirectory, '.orient-restore', restoreId);
+  fs.mkdirSync(stageDir, { recursive: true, mode: 0o700 });
+  const names = { memory: 'memories.json', audit: 'memory-audit.json',
+    profile: 'owner-work-profile.json', chat: 'owner-chat-conversation.json' };
+  const ids = { memory: 'memory.personal.v1', audit: 'memory.audit.personal.v1',
+    profile: 'owner.work-profile.v1', chat: 'owner.chat-conversation.v1' };
+  const targetPaths = { memory: target.dataFile,
+    audit: path.join(target.agentDataDirectory, 'memory-audit.json'),
+    profile: path.join(target.ownerDataRoot, 'owner-work-profile.json'),
+    chat: path.join(target.ownerDataRoot, 'owner-chat-conversation.json') };
+  const before = { memory: Buffer.from('[]\n'), audit: Buffer.from('[]\n'),
+    profile: Buffer.from(JSON.stringify(DEFAULT_PROFILE) + '\n'),
+    chat: Buffer.from(JSON.stringify(DEFAULT_CHAT) + '\n') };
+  const targets = Object.keys(targetPaths).map(key => {
+    const payload = parsed.payloads.get(names[key]);
+    const entry = parsed.manifest.entries.find(item => item.name === names[key]);
+    const beforeFile = 'before.' + key + '.' + restoreId + '.tmp';
+    const payloadFile = 'payload.' + ids[key] + '.' + restoreId + '.tmp';
+    fs.writeFileSync(path.join(stageDir, beforeFile), before[key], { mode: 0o600 });
+    fs.writeFileSync(path.join(stageDir, payloadFile), payload, { mode: 0o600 });
+    fs.writeFileSync(targetPaths[key], key === 'chat' ? payload : before[key], { mode: 0o600 });
+    return { key, path: targetPaths[key], existed: true, beforeFile,
+      beforeSize: before[key].length,
+      beforeSha256: crypto.createHash('sha256').update(before[key]).digest('hex'),
+      payloadFile, payloadSize: entry.size, payloadSha256: entry.sha256 };
+  });
+  const journal = withChecksum({ version: 1, restoreId, state: 'APPLYING', sequence: 3,
+    createdAt: '2026-11-29T10:00:00.000Z', archiveSha256: parsed.archiveSha256,
+    tenantId: 'tenant-a', targets });
+  fs.writeFileSync(path.join(target.agentDataDirectory, 'restore-journal.json'),
+    canonicalStringify(journal), { mode: 0o600 });
+  return { ...target, root: source.root, restoreId, stageDir, targetPaths, before };
+}
+
+function killDuringRecovery(target, operation, occurrence = 1) {
+  const preload = path.join(target.root, 'kill-recovery-preload.cjs');
+  fs.writeFileSync(preload, [
+    "const fs = require('node:fs');",
+    "let count = 0;",
+    "const name = process.env.ORIENT_KILL_OPERATION;",
+    "const original = fs[name];",
+    "fs[name] = function(...args) {",
+    "  const result = original.apply(this, args);",
+    "  if (global.__ORIENT_RECOVERY_ARMED && ++count === Number(process.env.ORIENT_KILL_OCCURRENCE || 1)) process.kill(process.pid, 'SIGKILL');",
+    "  return result;",
+    "};"
+  ].join('\n'));
+  const script = [
+    "global.__ORIENT_RECOVERY_ARMED = true;",
+    "const { recoverRestoreJournal } = require(process.env.ORIENT_RESTORE_SERVICE);",
+    "recoverRestoreJournal({",
+    "  repoRoot: process.env.ORIENT_TARGET_REPO,",
+    "  ownerDataRoot: process.env.ORIENT_TARGET_OWNER_ROOT,",
+    "  dataFile: process.env.ORIENT_TARGET_MEMORY_FILE,",
+    "  agentDataDirectory: process.env.ORIENT_TARGET_AGENT_DIR,",
+    "  tenantId: 'tenant-a'",
+    "});"
+  ].join('\n');
+  return spawnSync(process.execPath, ['-e', script], {
+    encoding: 'utf8', timeout: 15000,
+    env: { ...process.env, NODE_OPTIONS: '--require=' + preload,
+      ORIENT_KILL_OPERATION: operation, ORIENT_KILL_OCCURRENCE: String(occurrence),
+      ORIENT_RESTORE_SERVICE: path.resolve(__dirname, '../../../../src/infrastructure/backup/data-restore-service.js'),
+      ORIENT_TARGET_REPO: target.repoRoot, ORIENT_TARGET_OWNER_ROOT: target.ownerDataRoot,
+      ORIENT_TARGET_MEMORY_FILE: target.dataFile, ORIENT_TARGET_AGENT_DIR: target.agentDataDirectory }
+  });
+}
+
 function targetFixture(state) {
   const repoRoot = path.join(state.root, 'target-repo');
   const dataRoot = path.join(repoRoot, 'data');
@@ -437,7 +511,7 @@ test('restore CLI completes the owner-authenticated restore through a hidden TTY
     '        except OSError: break',
     'if b"Current owner password" in output and proc.poll() is None:',
     '    time.sleep(0.1)',
-    '    os.write(master, sys.argv[4].encode() + b"\\n")',
+    '    os.write(master, sys.argv[4].encode() + b"\n")',
     'while proc.poll() is None:',
     '    ready, _, _ = select.select([master], [], [], 0.2)',
     '    if ready:',
@@ -504,6 +578,13 @@ test('SIGKILL sweep across restore durability boundaries always recovers to all-
       version: 1, username: 'Admin', email: 'owner@example.test',
       passwordHash, mustChangePassword: false, sessions: [], loginFailures: []
     }) + '\n', { mode: 0o600 });
+    // Exercise beforeExists=true for every target in the crash sweep.
+    fs.writeFileSync(path.join(dataRoot, 'memories.json'), '[]\n', { mode: 0o600 });
+    fs.writeFileSync(path.join(agentDataDirectory, 'memory-audit.json'), '[]\n', { mode: 0o600 });
+    fs.writeFileSync(path.join(ownerDataRoot, 'owner-work-profile.json'),
+      JSON.stringify(DEFAULT_PROFILE) + '\n', { mode: 0o600 });
+    fs.writeFileSync(path.join(ownerDataRoot, 'owner-chat-conversation.json'),
+      JSON.stringify(DEFAULT_CHAT) + '\n', { mode: 0o600 });
     return {
       repoRoot, dataFile: path.join(dataRoot, 'memories.json'),
       agentDataDirectory, ownerDataRoot, identityPath,
@@ -592,11 +673,18 @@ test('SIGKILL sweep across restore durability boundaries always recovers to all-
     });
 
     const paths = payloadPaths(target);
-    const allAbsent = [...paths.values()].every(file => !fs.existsSync(file));
+    const beforeImages = new Map([
+      ['memory', Buffer.from('[]\n')],
+      ['audit', Buffer.from('[]\n')],
+      ['profile', Buffer.from(JSON.stringify(DEFAULT_PROFILE) + '\n')],
+      ['chat', Buffer.from(JSON.stringify(DEFAULT_CHAT) + '\n')]
+    ]);
+    const allBefore = [...paths.entries()].every(([key, file]) =>
+      fs.existsSync(file) && fs.readFileSync(file).equals(beforeImages.get(key)));
     const allRestored = [...paths.entries()].every(([key, file]) =>
       fs.existsSync(file) && fs.readFileSync(file).equals(expectedPayloads.get(key)));
-    assert.ok(allAbsent || allRestored,
-      'boundary ' + boundary + ' left a mixed live-data state');
+    assert.ok(allBefore || allRestored,
+      'boundary ' + boundary + ' left a third or mixed live-data state');
     assert.equal(fs.existsSync(path.join(target.agentDataDirectory, 'restore-journal.json')), false);
     assert.deepEqual(fs.readFileSync(target.identityPath), target.identityBytes);
     assert.equal(fs.readdirSync(target.agentDataDirectory).some(name =>
@@ -607,5 +695,209 @@ test('SIGKILL sweep across restore durability boundaries always recovers to all-
       assert.equal(fs.readdirSync(directory).some(name =>
         name.startsWith('.orient-restore.') && name.endsWith('.tmp')), false);
     }
+  }
+});
+
+
+test('terminal COMMITTED recovery re-verifies every live target against payload hashes', t => {
+  const source = fixture(t);
+  const target = targetFixture(source);
+  const restored = restoreArchive({
+    repoRoot: target.repoRoot, ownerDataRoot: target.ownerDataRoot,
+    dataFile: target.dataFile, agentDataDirectory: target.agentDataDirectory,
+    tenantId: 'tenant-a', archivePath: source.archivePath, password: target.password
+  });
+  const receipt = fs.readFileSync(restored.receiptPath);
+  fs.writeFileSync(path.join(target.agentDataDirectory, 'restore-journal.json'), receipt, { mode: 0o600 });
+  fs.writeFileSync(target.dataFile, '[]\n', { mode: 0o600 });
+  assert.throws(() => recoverRestoreJournal({
+    repoRoot: target.repoRoot, ownerDataRoot: target.ownerDataRoot,
+    dataFile: target.dataFile, agentDataDirectory: target.agentDataDirectory,
+    tenantId: 'tenant-a'
+  }), { code: 'BACKUP_RESTORE_TARGET_STATE_MISMATCH' });
+  assert.equal(fs.existsSync(path.join(target.agentDataDirectory, 'restore-journal.json')), true);
+});
+
+test('terminal ROLLED_BACK recovery re-verifies before-image hashes before receipt cleanup', t => {
+  const source = fixture(t);
+  const target = targetFixture(source);
+  const parsed = parseArchive(source.archivePath, 'tenant-a');
+  const restoreId = '9d9db5c2-b5c9-4e0e-a88d-5d2a4f4a4c01';
+  const stageDir = path.join(target.agentDataDirectory, '.orient-restore', restoreId);
+  fs.mkdirSync(stageDir, { recursive: true, mode: 0o700 });
+  const targetPaths = {
+    memory: target.dataFile,
+    audit: path.join(target.agentDataDirectory, 'memory-audit.json'),
+    profile: path.join(target.ownerDataRoot, 'owner-work-profile.json'),
+    chat: path.join(target.ownerDataRoot, 'owner-chat-conversation.json')
+  };
+  const names = { memory: 'memories.json', audit: 'memory-audit.json',
+    profile: 'owner-work-profile.json', chat: 'owner-chat-conversation.json' };
+  const ids = { memory: 'memory.personal.v1', audit: 'memory.audit.personal.v1',
+    profile: 'owner.work-profile.v1', chat: 'owner.chat-conversation.v1' };
+  const before = {
+    memory: Buffer.from('[]\n'), audit: Buffer.from('[]\n'),
+    profile: Buffer.from(JSON.stringify(DEFAULT_PROFILE) + '\n'),
+    chat: Buffer.from(JSON.stringify(DEFAULT_CHAT) + '\n')
+  };
+  const targets = Object.keys(targetPaths).map(key => {
+    const payload = parsed.payloads.get(names[key]);
+    const entry = parsed.manifest.entries.find(item => item.name === names[key]);
+    const beforeFile = 'before.' + key + '.' + restoreId + '.tmp';
+    const payloadFile = 'payload.' + ids[key] + '.' + restoreId + '.tmp';
+    fs.writeFileSync(path.join(stageDir, beforeFile), before[key], { mode: 0o600 });
+    fs.writeFileSync(path.join(stageDir, payloadFile), payload, { mode: 0o600 });
+    fs.writeFileSync(targetPaths[key], before[key], { mode: 0o600 });
+    return { key, path: targetPaths[key], existed: true, beforeFile,
+      beforeSize: before[key].length, beforeSha256: crypto.createHash('sha256').update(before[key]).digest('hex'),
+      payloadFile, payloadSize: entry.size, payloadSha256: entry.sha256 };
+  });
+  const journal = withChecksum({ version: 1, restoreId, state: 'ROLLED_BACK', sequence: 4,
+    createdAt: '2026-11-29T10:00:00.000Z', archiveSha256: parsed.archiveSha256,
+    tenantId: 'tenant-a', targets });
+  fs.writeFileSync(path.join(target.agentDataDirectory, 'restore-journal.json'),
+    canonicalStringify(journal), { mode: 0o600 });
+  fs.writeFileSync(targetPaths.memory, 'tampered\n', { mode: 0o600 });
+  assert.throws(() => recoverRestoreJournal({
+    repoRoot: target.repoRoot, ownerDataRoot: target.ownerDataRoot,
+    dataFile: target.dataFile, agentDataDirectory: target.agentDataDirectory,
+    tenantId: 'tenant-a'
+  }), { code: 'BACKUP_RESTORE_TARGET_STATE_MISMATCH' });
+  assert.equal(fs.existsSync(path.join(target.agentDataDirectory, 'restore-journal.json')), true);
+});
+
+test('VALIDATING recovery verifies original target state and publishes a receipt', t => {
+  const source = fixture(t);
+  const target = targetFixture(source);
+  const parsed = parseArchive(source.archivePath, 'tenant-a');
+  const restoreId = '9d9db5c2-b5c9-4e0e-a88d-5d2a4f4a4c01';
+  const stageDir = path.join(target.agentDataDirectory, '.orient-restore', restoreId);
+  fs.mkdirSync(stageDir, { recursive: true, mode: 0o700 });
+  const names = { memory: 'memories.json', audit: 'memory-audit.json',
+    profile: 'owner-work-profile.json', chat: 'owner-chat-conversation.json' };
+  const ids = { memory: 'memory.personal.v1', audit: 'memory.audit.personal.v1',
+    profile: 'owner.work-profile.v1', chat: 'owner.chat-conversation.v1' };
+  const targetPaths = { memory: target.dataFile,
+    audit: path.join(target.agentDataDirectory, 'memory-audit.json'),
+    profile: path.join(target.ownerDataRoot, 'owner-work-profile.json'),
+    chat: path.join(target.ownerDataRoot, 'owner-chat-conversation.json') };
+  const targets = Object.keys(targetPaths).map(key => {
+    const payload = parsed.payloads.get(names[key]);
+    const entry = parsed.manifest.entries.find(item => item.name === names[key]);
+    const payloadFile = 'payload.' + ids[key] + '.' + restoreId + '.tmp';
+    fs.writeFileSync(path.join(stageDir, payloadFile), payload, { mode: 0o600 });
+    return { key, path: targetPaths[key], existed: false, beforeFile: null,
+      beforeSize: null, beforeSha256: null, payloadFile,
+      payloadSize: entry.size, payloadSha256: entry.sha256 };
+  });
+  const journal = withChecksum({ version: 1, restoreId, state: 'VALIDATING', sequence: 1,
+    createdAt: '2026-11-29T10:00:00.000Z', archiveSha256: parsed.archiveSha256,
+    tenantId: 'tenant-a', targets });
+  fs.writeFileSync(path.join(target.agentDataDirectory, 'restore-journal.json'),
+    canonicalStringify(journal), { mode: 0o600 });
+  // A crash in VALIDATING can happen before the per-restore staging directory is created.
+  fs.rmSync(stageDir, { recursive: true, force: true });
+  const result = recoverRestoreJournal({ repoRoot: target.repoRoot,
+    ownerDataRoot: target.ownerDataRoot, dataFile: target.dataFile,
+    agentDataDirectory: target.agentDataDirectory, tenantId: 'tenant-a' });
+  assert.equal(result.action, 'discard-unapplied-restore');
+  const receiptPath = path.join(stageDir, 'final-journal.json');
+  assert.equal(fs.existsSync(receiptPath), true);
+  assert.equal(JSON.parse(fs.readFileSync(receiptPath, 'utf8')).state, 'ROLLED_BACK');
+  for (const file of Object.values(targetPaths)) assert.equal(fs.existsSync(file), false);
+  assert.equal(fs.existsSync(path.join(target.agentDataDirectory, 'restore-journal.json')), false);
+});
+
+test('unapplied recovery fails closed when a target has moved to a third state', t => {
+  const source = fixture(t);
+  const target = targetFixture(source);
+  const parsed = parseArchive(source.archivePath, 'tenant-a');
+  const restoreId = '9d9db5c2-b5c9-4e0e-a88d-5d2a4f4a4c01';
+  const stageDir = path.join(target.agentDataDirectory, '.orient-restore', restoreId);
+  fs.mkdirSync(stageDir, { recursive: true, mode: 0o700 });
+  const names = { memory: 'memories.json', audit: 'memory-audit.json',
+    profile: 'owner-work-profile.json', chat: 'owner-chat-conversation.json' };
+  const ids = { memory: 'memory.personal.v1', audit: 'memory.audit.personal.v1',
+    profile: 'owner.work-profile.v1', chat: 'owner.chat-conversation.v1' };
+  const targetPaths = { memory: target.dataFile,
+    audit: path.join(target.agentDataDirectory, 'memory-audit.json'),
+    profile: path.join(target.ownerDataRoot, 'owner-work-profile.json'),
+    chat: path.join(target.ownerDataRoot, 'owner-chat-conversation.json') };
+  const targets = Object.keys(targetPaths).map(key => {
+    const payload = parsed.payloads.get(names[key]);
+    const entry = parsed.manifest.entries.find(item => item.name === names[key]);
+    const payloadFile = 'payload.' + ids[key] + '.' + restoreId + '.tmp';
+    fs.writeFileSync(path.join(stageDir, payloadFile), payload, { mode: 0o600 });
+    return { key, path: targetPaths[key], existed: false, beforeFile: null,
+      beforeSize: null, beforeSha256: null, payloadFile,
+      payloadSize: entry.size, payloadSha256: entry.sha256 };
+  });
+  const journal = withChecksum({ version: 1, restoreId, state: 'PREPARED', sequence: 3,
+    createdAt: '2026-11-29T10:00:00.000Z', archiveSha256: parsed.archiveSha256,
+    tenantId: 'tenant-a', targets });
+  fs.writeFileSync(path.join(target.agentDataDirectory, 'restore-journal.json'),
+    canonicalStringify(journal), { mode: 0o600 });
+  fs.writeFileSync(targetPaths.memory, 'unexpected external write\n', { mode: 0o600 });
+  assert.throws(() => recoverRestoreJournal({ repoRoot: target.repoRoot,
+    ownerDataRoot: target.ownerDataRoot, dataFile: target.dataFile,
+    agentDataDirectory: target.agentDataDirectory, tenantId: 'tenant-a' }),
+  { code: 'BACKUP_RESTORE_TARGET_CHANGED' });
+  assert.equal(fs.existsSync(path.join(target.agentDataDirectory, 'restore-journal.json')), true);
+});
+
+
+test('SIGKILL during startup recovery is recoverable on the next startup', t => {
+  if (process.platform !== 'linux') return t.skip('SIGKILL recovery fixture requires Linux');
+  const target = createApplyingRecoveryFixture(t);
+  const killed = killDuringRecovery(target, 'fsyncSync');
+  assert.equal(killed.signal, 'SIGKILL');
+  const recovered = recoverRestoreJournal({ repoRoot: target.repoRoot,
+    ownerDataRoot: target.ownerDataRoot, dataFile: target.dataFile,
+    agentDataDirectory: target.agentDataDirectory, tenantId: 'tenant-a' });
+  assert.equal(recovered.action, 'rolled-back-incomplete-restore');
+  for (const [key, file] of Object.entries(target.targetPaths)) {
+    assert.deepEqual(fs.readFileSync(file), target.before[key]);
+  }
+  assert.equal(fs.existsSync(path.join(target.stageDir, 'final-journal.json')), true);
+});
+
+test('SIGKILL during rollback leaves a recoverable journal and restores all before-images', t => {
+  if (process.platform !== 'linux') return t.skip('SIGKILL rollback fixture requires Linux');
+  const target = createApplyingRecoveryFixture(t);
+  const killed = killDuringRecovery(target, 'renameSync', 2);
+  assert.equal(killed.signal, 'SIGKILL');
+  const recovered = recoverRestoreJournal({ repoRoot: target.repoRoot,
+    ownerDataRoot: target.ownerDataRoot, dataFile: target.dataFile,
+    agentDataDirectory: target.agentDataDirectory, tenantId: 'tenant-a' });
+  assert.equal(recovered.action, 'rolled-back-incomplete-restore');
+  for (const [key, file] of Object.entries(target.targetPaths)) {
+    assert.deepEqual(fs.readFileSync(file), target.before[key]);
+  }
+  assert.equal(fs.existsSync(path.join(target.stageDir, 'final-journal.json')), true);
+});
+
+test('a concurrent restore process is rejected by the shared maintenance lock', t => {
+  if (process.platform !== 'linux') return t.skip('maintenance lock concurrency fixture requires Linux');
+  const source = fixture(t);
+  const target = targetFixture(source);
+  const { acquireMaintenanceLock } = require('../../../../src/infrastructure/backup/maintenance-lock');
+  const lock = acquireMaintenanceLock({ repoRoot: target.repoRoot, kind: 'maintenance' });
+  try {
+    const script = [
+      "const { acquireMaintenanceLock } = require(process.env.ORIENT_LOCK_MODULE);",
+      "try { acquireMaintenanceLock({ repoRoot: process.env.ORIENT_TARGET_REPO, kind: 'maintenance' }); process.exit(0); }",
+      "catch (error) { process.stderr.write(error.code || error.message); process.exit(9); }"
+    ].join('\n');
+    const result = spawnSync(process.execPath, ['-e', script], {
+      encoding: 'utf8',
+      env: { ...process.env,
+        ORIENT_LOCK_MODULE: path.resolve(__dirname, '../../../../src/infrastructure/backup/maintenance-lock.js'),
+        ORIENT_TARGET_REPO: target.repoRoot
+      }
+    });
+    assert.equal(result.status, 9);
+    assert.match(result.stderr, /BACKUP_IN_PROGRESS/);
+  } finally {
+    lock.release();
   }
 });

@@ -815,6 +815,44 @@ function removeActiveJournal(context, restoreId) {
   syncDirectory(context.agentDataDirectory);
 }
 
+function verifyTargetsAgainstJournal(context, journal, expectedState) {
+  const directory = stageDirectory(context.agentDataDirectory, journal.restoreId);
+  for (const target of journal.targets) {
+    let expectedHash;
+    let shouldExist;
+    if (expectedState === 'committed') {
+      expectedHash = target.payloadSha256;
+      shouldExist = true;
+    } else if (expectedState === 'before') {
+      expectedHash = target.beforeSha256;
+      shouldExist = target.existed;
+    } else {
+      fail('BACKUP_RESTORE_STATE_INVALID', 'Unknown target verification state');
+    }
+    const current = readOptionalRegularFile(target.path);
+    if (!shouldExist) {
+      if (current !== null) {
+        fail('BACKUP_RESTORE_TARGET_STATE_MISMATCH',
+          'A restore target exists but the journal requires it to remain absent: ' + target.path);
+      }
+      continue;
+    }
+    if (!current || sha256(current).toString('hex') !== expectedHash) {
+      fail('BACKUP_RESTORE_TARGET_STATE_MISMATCH',
+        'A restore target does not match the journaled SHA-256: ' + target.path);
+    }
+    if (expectedState === 'before' && target.existed &&
+        pathEntryExists(path.join(directory, target.beforeFile))) {
+      const before = readStageFile(path.join(directory, target.beforeFile),
+        target.beforeSize, target.beforeSha256);
+      if (!current.equals(before)) {
+        fail('BACKUP_RESTORE_TARGET_STATE_MISMATCH',
+          'A restore target does not match its verified before-image: ' + target.path);
+      }
+    }
+  }
+}
+
 function recoverRestoreJournal(context) {
   const journal = readJournal(context);
   const directory = stageDirectory(context.agentDataDirectory, journal.restoreId);
@@ -824,8 +862,15 @@ function recoverRestoreJournal(context) {
   if (pathEntryExists(directory)) ensurePrivateDirectory(directory, agentStat.dev);
 
   if (journal.state === 'VALIDATING' || journal.state === 'STAGING' || journal.state === 'PREPARED') {
-    safeCleanupStage(context, journal, false);
-    removeActiveJournal(context, journal.restoreId);
+    // These states precede APPLYING: prove every destination is still exactly at its
+    // journaled before-image (including absence), then durably record ROLLED_BACK.
+    verifyTargetsAgainstJournal(context, journal, 'before');
+    const rolledBack = writeJournal(context.agentDataDirectory, { ...journal, state: 'ROLLED_BACK' });
+    // VALIDATING can be interrupted before the per-restore directory exists.
+    // Create its private receipt directory only after proving live targets unchanged.
+    ensurePrivateDirectory(stageParent, agentStat.dev);
+    ensurePrivateDirectory(directory, agentStat.dev);
+    finalizeReceipt(context, rolledBack);
     return { recovered: true, action: 'discard-unapplied-restore' };
   }
   if (journal.state === 'APPLYING' || journal.state === 'ROLLING_BACK') {
@@ -838,6 +883,9 @@ function recoverRestoreJournal(context) {
     return { recovered: true, action: 'rolled-back-incomplete-restore' };
   }
   if (journal.state === 'COMMITTED' || journal.state === 'ROLLED_BACK') {
+    // A terminal journal is not proof that live files still match its outcome.
+    verifyTargetsAgainstJournal(context, journal,
+      journal.state === 'COMMITTED' ? 'committed' : 'before');
     finalizeReceipt(context, journal);
     return { recovered: true, action: 'finalized-completed-restore' };
   }

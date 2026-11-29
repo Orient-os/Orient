@@ -166,9 +166,10 @@ const memoryTransactionCoordinator = sqliteMemoryEnabled
       journalFile: path.join(config.agentDataDirectory, 'memory-transaction-journal.json')
     });
 
-// SQLite uses database transactions and performs crash recovery through SQLite/WAL.
-// JSON keeps the explicit before-image journal and recovers before repository reads.
-memoryTransactionCoordinator.recover();
+// The startup gate already recovered JSON journals before adapter creation.
+// SQLite has no JSON journal to recover here; its adapter-owned transaction/WAL
+// coordinator must still run after adapter creation and before repositories compose.
+if (sqliteMemoryEnabled) memoryTransactionCoordinator.recover();
 
 const repository = sqliteMemoryEnabled
   ? persistence.memory

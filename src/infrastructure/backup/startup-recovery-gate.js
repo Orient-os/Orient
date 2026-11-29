@@ -124,20 +124,73 @@ function inspectRecoveryJournals({ repoRoot, config, ownerDataRoot }) {
   const memoryPresent = memorySnapshot !== null;
   const paths = { restore: restoreJournalPath, memory: memoryJournalPath };
   const details = describeJournalPaths({ restoreJournalPath, memoryJournalPath, repoRoot, ownerDataRoot });
+  const readJournalMetadata = (filePath, snapshot) => {
+    if (!snapshot) return { present: false, path: filePath };
+    let descriptor;
+    try {
+      descriptor = fs.openSync(filePath,
+        fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+      const stat = fs.fstatSync(descriptor);
+      if (!stat.isFile() || stat.nlink !== 1 ||
+          (typeof process.getuid === 'function' && stat.uid !== process.getuid()) ||
+          stat.dev !== snapshot.dev || stat.ino !== snapshot.ino ||
+          stat.size !== snapshot.size || stat.mtimeMs !== snapshot.mtimeMs ||
+          stat.ctimeMs !== snapshot.ctimeMs || stat.size > MAX_JOURNAL_BYTES) {
+        fail('BACKUP_RECOVERY_JOURNAL_CHANGED',
+          'The memory transaction journal changed during read-only inspection: ' + filePath);
+      }
+      const bytes = fs.readFileSync(descriptor);
+      const after = fs.fstatSync(descriptor);
+      if (after.dev !== stat.dev || after.ino !== stat.ino ||
+          after.size !== stat.size || after.mtimeMs !== stat.mtimeMs ||
+          after.ctimeMs !== stat.ctimeMs || bytes.length !== stat.size) {
+        fail('BACKUP_RECOVERY_JOURNAL_CHANGED',
+          'The memory transaction journal changed during read-only inspection: ' + filePath);
+      }
+      let parsed;
+      try { parsed = JSON.parse(bytes.toString('utf8')); }
+      catch {
+        return { present: true, path: filePath, size: stat.size,
+          mode: stat.mode & 0o7777, valid: false,
+          schema: null, checksum: null, errorCode: 'BACKUP_RECOVERY_JOURNAL_INVALID' };
+      }
+      const schema = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? {
+            version: parsed.version ?? null,
+            phase: parsed.phase ?? null,
+            id: parsed.id ?? null,
+            createdAt: parsed.createdAt ?? null,
+            snapshotCount: Array.isArray(parsed.snapshots) ? parsed.snapshots.length : null,
+            fields: Object.keys(parsed).sort()
+          }
+        : null;
+      return {
+        present: true, path: filePath, size: stat.size, mode: stat.mode & 0o7777,
+        schema,
+        checksum: parsed && typeof parsed.checksum === 'string' ? parsed.checksum : null,
+        valid: Boolean(schema)
+      };
+    } finally {
+      if (descriptor !== undefined) fs.closeSync(descriptor);
+    }
+  };
+  const restore = restorePresent
+    ? inspectJournalFile(restoreJournalPath, restoreSnapshot)
+    : { present: false, path: restoreJournalPath };
+  const memory = readJournalMetadata(memoryJournalPath, memorySnapshot);
   if (restorePresent && memoryPresent) {
     return {
       status: 'conflict',
       conflict: true,
       paths,
       journals: {
-        restore: { present: true },
-        memory: { present: true }
+        restore: { present: true, path: restoreJournalPath,
+          size: restoreSnapshot.size, mode: restoreSnapshot.mode & 0o7777 },
+        memory
       },
       diagnostics: details
     };
   }
-  const restore = restorePresent ? inspectJournalFile(restoreJournalPath, restoreSnapshot) : { present: false, path: restoreJournalPath };
-  const memory = memoryPresent ? inspectJournalFile(memoryJournalPath, memorySnapshot) : { present: false, path: memoryJournalPath };
   return {
     status: restore.present ? 'restore-recovery-required' :
       memory.present ? 'memory-recovery-required' : 'clear',
@@ -145,7 +198,7 @@ function inspectRecoveryJournals({ repoRoot, config, ownerDataRoot }) {
     paths,
     journals: {
       restore: restore.present ? { present: true, size: restore.stat.size, mode: restore.stat.mode & 0o7777 } : { present: false },
-      memory: memory.present ? { present: true, size: memory.stat.size, mode: memory.stat.mode & 0o7777 } : { present: false }
+      memory
     },
     diagnostics: details
   };
@@ -177,7 +230,7 @@ function runStartupRecoveryGate({
   // Even an empty or corrupt journal therefore participates in the conflict decision.
   if (restorePresent && memoryPresent) {
     fail('BACKUP_RECOVERY_JOURNALS_CONFLICT',
-      'Both recovery journals exist. Startup is blocked; neither journal was changed.\n' + details);
+      'تعذر تشغيل ORIENT بأمان: يوجد سجل استعادة وسجل معاملة ذاكرة في الوقت نفسه. لم تُعدّل أي بيانات. أوقف كل عمليات ORIENT، واحتفظ بنسخة كاملة من مجلد البيانات الذي يحتوي `config.dataFile` ومجلد `config.agentDataDirectory` وجذر المالك المحدد بواسطة `resolveOwnerDataRoot({ repoRoot })`، مع ملفي السجل وكل أدلة الاستعادة. هذه أسماء رمزية في المواصفة وليست أسماء مجلدات حرفية: في الإعداد الافتراضي الحالي يحل `config.dataFile` إلى `data/memories.json` داخل جذر المستودع، و`config.agentDataDirectory` إلى `data/agent` داخل جذر المستودع، و`resolveOwnerDataRoot({ repoRoot })` إلى قيمة `ORIENT_DATA_DIR` إذا ضُبطت كمسار مطلق، وإلا إلى `.orient-data` داخل جذر المستودع. عند ضبط `ORIENT_DATA_DIR`، اذكر مساره الفعلي عند حفظ النسخة؛ لا تستبدله بمسار افتراضي. لا تحذف أو تعِد تسمية أي سجل. بعد إيقاف العمليات، شغّل `orient-data restore inspect --json` للقراءة فقط واحفظ الناتج مع الأدلة. لا تستخدم `maintenance-lock recover` لحل هذا التعارض. يلزم فحص السجلين معًا وإجراء recovery موثق قبل استئناف التشغيل.\n' + details);
   }
 
   const restoreJournal = restorePresent
@@ -219,7 +272,7 @@ function runStartupRecoveryGate({
     const remainingRestore = inspectJournalFile(restoreJournalPath);
     if (remainingRestore.present) {
       fail('BACKUP_RESTORE_RECOVERY_REQUIRED',
-        'Restore recovery did not remove the active journal; startup remains blocked.\\n' + details);
+        'Restore recovery did not remove the active journal; startup remains blocked.\n' + details);
     }
   }
 

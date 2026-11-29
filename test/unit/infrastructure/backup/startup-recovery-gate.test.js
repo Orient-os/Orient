@@ -178,3 +178,28 @@ test('Runtime and standalone website entrypoints block before persistence files 
     assert.equal(fs.existsSync(path.join(agentDataDirectory, '.orient-maintenance.lock')), false);
   }
 });
+
+
+test('read-only inspection reports memory transaction journal schema and checksum without mutation', t => {
+  const state = setup(t);
+  const journal = {
+    version: 1, id: 'inspect-memory-journal', phase: 'prepared',
+    createdAt: '2026-11-29T10:00:00.000Z',
+    snapshots: [{ path: state.memoryFile, exists: true, content: '[]\n' }],
+    checksum: 'a'.repeat(64)
+  };
+  fs.writeFileSync(state.memoryJournal, JSON.stringify(journal), { mode: 0o600 });
+  const before = fs.readFileSync(state.memoryJournal);
+  const result = inspectRecoveryJournals({
+    repoRoot: state.repoRoot, ownerDataRoot: state.ownerDataRoot, config: state.config
+  });
+  assert.equal(result.journals.memory.present, true);
+  assert.equal(result.journals.memory.valid, true);
+  assert.equal(result.journals.memory.schema.version, 1);
+  assert.equal(result.journals.memory.schema.phase, 'prepared');
+  assert.equal(result.journals.memory.schema.snapshotCount, 1);
+  assert.deepEqual(result.journals.memory.schema.fields,
+    ['checksum', 'createdAt', 'id', 'phase', 'snapshots', 'version']);
+  assert.equal(result.journals.memory.checksum, journal.checksum);
+  assert.deepEqual(fs.readFileSync(state.memoryJournal), before);
+});

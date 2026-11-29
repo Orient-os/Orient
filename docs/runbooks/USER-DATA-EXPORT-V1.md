@@ -1,6 +1,6 @@
 # ORIENT User Data Export v1
 
-**Status:** Export-only release. Restore is not implemented in v1 (tracked separately as B2). This archive is not a full installation backup.
+**Status:** Export v1 is released. Restore v1 is being implemented separately in draft PR #436 and is not released until that PR is approved, fully validated, and merged. This archive is not a full installation backup.
 
 ## Supported environment
 

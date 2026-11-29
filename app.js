@@ -138,6 +138,13 @@ const { resolveOwnerDataRoot } = require('./src/core/config/owner-data-root');
 const { acquireMaintenanceLock } = require('./src/infrastructure/backup/maintenance-lock');
 const websiteDataDir = resolveOwnerDataRoot({ repoRoot: __dirname });
 const maintenanceLock = acquireMaintenanceLock({ repoRoot: __dirname, kind: 'runtime' });
+const { runStartupRecoveryGate } = require('./src/infrastructure/backup/startup-recovery-gate');
+runStartupRecoveryGate({
+  repoRoot: __dirname,
+  config,
+  ownerDataRoot: websiteDataDir,
+  persistenceMode: config.persistenceMode
+});
 
 // Select the persistence adapter before constructing memory services so the
 // configured SQLite mode is the actual source of memory and audit data.

@@ -1,0 +1,139 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { runStartupRecoveryGate, inspectRecoveryJournals } = require('../../../../src/infrastructure/backup/startup-recovery-gate');
+
+function setup(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-startup-gate-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const repoRoot = path.join(root, 'repo');
+  const agentDataDirectory = path.join(repoRoot, 'data', 'agent');
+  const ownerDataRoot = path.join(repoRoot, '.orient-data');
+  fs.mkdirSync(agentDataDirectory, { recursive: true });
+  fs.mkdirSync(ownerDataRoot, { recursive: true });
+  const config = {
+    persistenceMode: 'json',
+    dataFile: path.join(repoRoot, 'data', 'memories.json'),
+    agentDataDirectory
+  };
+  return {
+    root, repoRoot, agentDataDirectory, ownerDataRoot, config,
+    restoreJournal: path.join(agentDataDirectory, 'restore-journal.json'),
+    memoryJournal: path.join(agentDataDirectory, 'memory-transaction-journal.json'),
+    memoryFile: config.dataFile,
+    auditFile: path.join(agentDataDirectory, 'memory-audit.json')
+  };
+}
+
+function run(state, persistenceMode = 'json') {
+  return runStartupRecoveryGate({
+    repoRoot: state.repoRoot, config: state.config,
+    ownerDataRoot: state.ownerDataRoot, persistenceMode
+  });
+}
+
+test('blocks both journals in one snapshot before changing either', t => {
+  const state = setup(t);
+  fs.writeFileSync(state.restoreJournal, '{corrupt restore journal', { mode: 0o600 });
+  fs.writeFileSync(state.memoryJournal, '{corrupt memory journal', { mode: 0o600 });
+  const beforeRestore = fs.readFileSync(state.restoreJournal);
+  const beforeMemory = fs.readFileSync(state.memoryJournal);
+  assert.throws(() => run(state), error => {
+    assert.equal(error.code, 'BACKUP_RECOVERY_JOURNALS_CONFLICT');
+    assert.ok(error.message.includes(state.restoreJournal));
+    assert.ok(error.message.includes(state.memoryJournal));
+    assert.match(error.message, /config\.dataFile default/);
+    assert.match(error.message, /config\.agentDataDirectory default/);
+    return true;
+  });
+  assert.deepEqual(fs.readFileSync(state.restoreJournal), beforeRestore);
+  assert.deepEqual(fs.readFileSync(state.memoryJournal), beforeMemory);
+});
+
+test('rejects a restore journal alone without deleting or modifying it', t => {
+  const state = setup(t);
+  fs.writeFileSync(state.restoreJournal, '{not yet recoverable', { mode: 0o600 });
+  const before = fs.readFileSync(state.restoreJournal);
+  assert.throws(() => run(state), { code: 'BACKUP_RESTORE_JOURNAL_INVALID' });
+  assert.deepEqual(fs.readFileSync(state.restoreJournal), before);
+});
+
+test('rejects a restore journal under SQLite before any JSON recovery and preserves it', t => {
+  const state = setup(t);
+  fs.writeFileSync(state.restoreJournal, '{restore journal bytes}', { mode: 0o600 });
+  const before = fs.readFileSync(state.restoreJournal);
+  assert.throws(() => run(state, 'sqlite'), { code: 'BACKUP_STORAGE_ENGINE_UNSUPPORTED' });
+  assert.deepEqual(fs.readFileSync(state.restoreJournal), before);
+});
+
+test('rejects a JSON memory journal when SQLite is selected and preserves it', t => {
+  const state = setup(t);
+  fs.writeFileSync(state.memoryJournal, '{unexpected json journal', { mode: 0o600 });
+  const before = fs.readFileSync(state.memoryJournal);
+  assert.throws(() => run(state, 'sqlite'), { code: 'BACKUP_SQLITE_JSON_JOURNAL_UNEXPECTED' });
+  assert.deepEqual(fs.readFileSync(state.memoryJournal), before);
+});
+
+test('recovers a prepared JSON memory transaction before adapter creation', t => {
+  const state = setup(t);
+  fs.writeFileSync(state.memoryFile, '[{"id":"partial"}]\n', { mode: 0o600 });
+  fs.writeFileSync(state.auditFile, '[{"id":"partial-audit"}]\n', { mode: 0o600 });
+  const journal = {
+    version: 1,
+    id: 'startup-recovery-test',
+    phase: 'prepared',
+    createdAt: '2026-11-29T10:00:00.000Z',
+    snapshots: [
+      { path: state.memoryFile, exists: true, content: '[]\n' },
+      { path: state.auditFile, exists: true, content: '[]\n' }
+    ]
+  };
+  fs.writeFileSync(state.memoryJournal, JSON.stringify(journal), { mode: 0o600 });
+  const result = run(state);
+  assert.equal(result.recovered, true);
+  assert.equal(result.journal, 'memory-transaction-journal.json');
+  assert.equal(fs.readFileSync(state.memoryFile, 'utf8'), '[]\n');
+  assert.equal(fs.readFileSync(state.auditFile, 'utf8'), '[]\n');
+  assert.equal(fs.existsSync(state.memoryJournal), false);
+});
+
+
+test('removes only a well-formed owned orphan initial journal temporary before adapter startup', t => {
+  const state = setup(t);
+  const temporary = path.join(state.agentDataDirectory,
+    '.restore-journal.9d9db5c2-b5c9-4e0e-a88d-5d2a4f4a4c01.1.tmp');
+  fs.writeFileSync(temporary, '{"partial":true}', { mode: 0o600 });
+  const result = run(state);
+  assert.equal(result.recovered, false);
+  assert.equal(fs.existsSync(temporary), false);
+});
+
+test('fails closed on an unrecognized restore journal temporary name', t => {
+  const state = setup(t);
+  const temporary = path.join(state.agentDataDirectory, '.restore-journal.untrusted.tmp');
+  fs.writeFileSync(temporary, 'untrusted', { mode: 0o600 });
+  assert.throws(() => run(state), { code: 'BACKUP_RESTORE_JOURNAL_TEMP_UNSAFE' });
+  assert.equal(fs.existsSync(temporary), true);
+});
+
+
+test('read-only inspection reports both corrupt journal names as a conflict without changing either', t => {
+  const state = setup(t);
+  fs.writeFileSync(state.restoreJournal, '{corrupt restore', { mode: 0o600 });
+  fs.writeFileSync(state.memoryJournal, '{corrupt memory', { mode: 0o600 });
+  const beforeRestore = fs.readFileSync(state.restoreJournal);
+  const beforeMemory = fs.readFileSync(state.memoryJournal);
+  const result = inspectRecoveryJournals({
+    repoRoot: state.repoRoot, ownerDataRoot: state.ownerDataRoot, config: state.config
+  });
+  assert.equal(result.status, 'conflict');
+  assert.equal(result.conflict, true);
+  assert.equal(result.journals.restore.present, true);
+  assert.equal(result.journals.memory.present, true);
+  assert.deepEqual(fs.readFileSync(state.restoreJournal), beforeRestore);
+  assert.deepEqual(fs.readFileSync(state.memoryJournal), beforeMemory);
+});

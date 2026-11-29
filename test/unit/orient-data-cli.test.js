@@ -214,3 +214,92 @@ test('Runtime and standalone website reject relative owner paths before creating
     assert.equal(fs.existsSync(path.join(cwd, 'relative-owner-root')), false);
   }
 });
+
+
+test('restore CLI rejects password-like extra arguments', () => {
+  const { parseArgs } = require(path.join(repoRoot, 'bin', 'orient-data.js'));
+  assert.throws(() => parseArgs(['restore', '/tmp/archive.orient', 'secret']), {
+    code: 'BACKUP_USAGE'
+  });
+  assert.throws(() => parseArgs(['restore', '/tmp/archive.orient', '--password=secret']), {
+    code: 'BACKUP_USAGE'
+  });
+});
+
+test('restore CLI rejects piped stdin before touching the working directory', t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-restore-no-tty-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const cliPath = path.join(repoRoot, 'bin', 'orient-data.js');
+  const script = [
+    "Object.defineProperty(process.stdin, 'isTTY', { value: false });",
+    "const cli = require(process.argv[1]);",
+    "try { cli.assertRestoreSupportedBeforeIo(); process.exit(0); }",
+    "catch (error) { process.stderr.write(error.code); process.exit(4); }"
+  ].join('\n');
+  const result = spawnSync(process.execPath, ['-e', script, cliPath], {
+    cwd, encoding: 'utf8', env: { ...process.env, ORIENT_PERSISTENCE: 'json' }
+  });
+  assert.equal(result.status, 4);
+  assert.match(result.stderr, /BACKUP_OWNER_PASSWORD_TTY_REQUIRED/);
+  assert.deepEqual(fs.readdirSync(cwd), []);
+});
+
+test('restore CLI rejects Termux and proot environments before TTY or filesystem work', t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-restore-platform-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const cliPath = path.join(repoRoot, 'bin', 'orient-data.js');
+  const script = [
+    "const cli = require(process.argv[1]);",
+    "try { cli.assertRestoreSupportedBeforeIo(); process.exit(0); }",
+    "catch (error) { process.stderr.write(error.code); process.exit(4); }"
+  ].join('\n');
+  const result = spawnSync(process.execPath, ['-e', script, cliPath], {
+    cwd, encoding: 'utf8',
+    env: { ...process.env, PREFIX: '/data/data/com.termux/files/usr', PROOT_ROOT: '/tmp/proot-root', ORIENT_PERSISTENCE: 'json' }
+  });
+  assert.equal(result.status, 4);
+  assert.match(result.stderr, /BACKUP_PLATFORM_UNSUPPORTED/);
+  assert.deepEqual(fs.readdirSync(cwd), []);
+});
+
+test('hidden owner password input uses a real TTY and does not echo the secret', t => {
+  const cliPath = path.join(repoRoot, 'bin', 'orient-data.js');
+  const python = [
+    'import os, pty, select, subprocess, sys, time',
+    'master, slave = pty.openpty()',
+    'script = "const cli=require(process.argv[1]); cli.readHiddenPassword().then(p=>process.stdout.write(\'OK:\'+p)).catch(e=>{process.stderr.write(e.message);process.exitCode=1})"',
+    'proc = subprocess.Popen([sys.argv[1], "-e", script, sys.argv[2]], stdin=slave, stdout=slave, stderr=slave, close_fds=True)',
+    'os.close(slave)',
+    'time.sleep(0.25)',
+    'os.write(master, b"CurrentOwnerPassword123!\\n")',
+    'output = bytearray()',
+    'while proc.poll() is None:',
+    '    ready, _, _ = select.select([master], [], [], 0.2)',
+    '    if ready:',
+    '        try: output.extend(os.read(master, 4096))',
+    '        except OSError: break',
+    'while True:',
+    '    ready, _, _ = select.select([master], [], [], 0.1)',
+    '    if not ready: break',
+    '    try: output.extend(os.read(master, 4096))',
+    '    except OSError: break',
+    'os.close(master)',
+    'sys.stdout.buffer.write(output)',
+    'sys.exit(proc.returncode)'
+  ].join('\n');
+  const result = spawnSync('python3', ['-c', python, process.execPath, cliPath], {
+    encoding: 'utf8', timeout: 10000
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /OK:CurrentOwnerPassword123!/);
+  assert.doesNotMatch(result.stdout, /Current owner password.*CurrentOwnerPassword123!/);
+  assert.doesNotMatch(result.stdout, /\\r?\\nCurrentOwnerPassword123!/);
+});
+
+
+test('restore inspect command accepts only the explicit read-only JSON form', () => {
+  const { parseArgs } = require(path.join(repoRoot, 'bin', 'orient-data.js'));
+  assert.deepEqual(parseArgs(['restore', 'inspect', '--json']), { command: 'restore-inspect' });
+  assert.throws(() => parseArgs(['restore', 'inspect']), { code: 'BACKUP_USAGE' });
+  assert.throws(() => parseArgs(['restore', 'inspect', '--json', 'extra']), { code: 'BACKUP_USAGE' });
+});

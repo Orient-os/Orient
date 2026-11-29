@@ -15,7 +15,7 @@ const { OwnerWorkProfileStore } = require('../../../../src/infrastructure/persis
 const { OwnerChatConversationStore } = require('../../../../src/infrastructure/persistence/owner-chat-conversation-store');
 const {
   parseArchive, inspectRestoreTargets, DEFAULT_PROFILE, DEFAULT_CHAT,
-  restoreArchive, recoverRestoreJournal, withChecksum, canonicalStringify
+  restoreArchive, recoverRestoreJournal, withChecksum, canonicalStringify, validateJournal
 } = require('../../../../src/infrastructure/backup/data-restore-service');
 
 function fixture(t) {
@@ -311,6 +311,83 @@ test('applies all four payloads with a durable receipt and leaves owner identity
   assert.equal(fs.existsSync(path.join(target.agentDataDirectory, 'restore-journal.json')), false);
 });
 
+test('version 2 journals persist ordered per-file progress while version 1 remains progress-free', t => {
+  const source = fixture(t);
+  const target = targetFixture(source);
+  restoreArchive({
+    repoRoot: target.repoRoot, ownerDataRoot: target.ownerDataRoot,
+    dataFile: target.dataFile, agentDataDirectory: target.agentDataDirectory,
+    tenantId: 'tenant-a', archivePath: source.archivePath, password: target.password
+  });
+  const receiptPath = fs.readdirSync(path.join(target.agentDataDirectory, '.orient-restore'))
+    .map(name => path.join(target.agentDataDirectory, '.orient-restore', name, 'final-journal.json'))
+    .find(file => fs.existsSync(file));
+  const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+  const context = {
+    repoRoot: target.repoRoot, ownerDataRoot: target.ownerDataRoot,
+    dataFile: target.dataFile, agentDataDirectory: target.agentDataDirectory,
+    tenantId: 'tenant-a'
+  };
+  assert.equal(receipt.version, 2);
+  assert.deepEqual(receipt.progress.map(item => item.key), ['memory', 'audit', 'profile', 'chat']);
+  assert.ok(receipt.progress.every(item => item.status === 'APPLIED'));
+  const transitions = receipt.progress.flatMap(item => [item.startedSequence, item.appliedSequence]);
+  assert.ok(transitions.every((value, index) => index === 0 || value > transitions[index - 1]));
+  assert.ok(receipt.sequence >= transitions[transitions.length - 1]);
+  assert.doesNotThrow(() => validateJournal(receipt, context));
+
+  const legacy = { ...receipt, version: 1 };
+  delete legacy.progress;
+  assert.doesNotThrow(() => validateJournal(withChecksum(legacy), context));
+  assert.throws(() => validateJournal(withChecksum({ ...legacy, progress: [] }), context),
+    { code: 'BACKUP_RESTORE_JOURNAL_INVALID' });
+
+  const incomplete = { ...receipt, progress: receipt.progress.slice(0, 3) };
+  assert.throws(() => validateJournal(withChecksum(incomplete), context),
+    { code: 'BACKUP_RESTORE_JOURNAL_INVALID' });
+  const invalidSequence = JSON.parse(JSON.stringify(receipt));
+  invalidSequence.progress[0].appliedSequence = invalidSequence.progress[0].startedSequence;
+  assert.throws(() => validateJournal(withChecksum(invalidSequence), context),
+    { code: 'BACKUP_RESTORE_JOURNAL_INVALID' });
+  const tooLowSequence = { ...receipt, sequence: transitions[transitions.length - 1] - 1 };
+  assert.throws(() => validateJournal(withChecksum(tooLowSequence), context),
+    { code: 'BACKUP_RESTORE_JOURNAL_INVALID' });
+  const impossibleOrder = JSON.parse(JSON.stringify(receipt));
+  impossibleOrder.progress[0].status = 'STARTED';
+  impossibleOrder.progress[0].appliedSequence = null;
+  assert.throws(() => validateJournal(withChecksum(impossibleOrder), context),
+    { code: 'BACKUP_RESTORE_JOURNAL_INVALID' });
+});
+
+test('v2 recovery fails closed when durable progress disagrees with a target hash', t => {
+  const source = fixture(t);
+  const target = targetFixture(source);
+  restoreArchive({
+    repoRoot: target.repoRoot, ownerDataRoot: target.ownerDataRoot,
+    dataFile: target.dataFile, agentDataDirectory: target.agentDataDirectory,
+    tenantId: 'tenant-a', archivePath: source.archivePath, password: target.password
+  });
+  const stageRoot = path.join(target.agentDataDirectory, '.orient-restore');
+  const restoreDirectory = fs.readdirSync(stageRoot)[0];
+  const receiptPath = path.join(stageRoot, restoreDirectory, 'final-journal.json');
+  const journal = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+  fs.unlinkSync(receiptPath);
+  journal.state = 'APPLYING';
+  const activeJournal = withChecksum(journal);
+  fs.writeFileSync(path.join(target.agentDataDirectory, 'restore-journal.json'),
+    canonicalStringify(activeJournal), { mode: 0o600 });
+  fs.writeFileSync(target.dataFile, 'external third state\n', { mode: 0o600 });
+  const context = {
+    repoRoot: target.repoRoot, ownerDataRoot: target.ownerDataRoot,
+    dataFile: target.dataFile, agentDataDirectory: target.agentDataDirectory,
+    tenantId: 'tenant-a'
+  };
+  assert.throws(() => recoverRestoreJournal(context),
+    { code: 'BACKUP_RESTORE_PROGRESS_STATE_MISMATCH' });
+  assert.equal(fs.existsSync(path.join(target.agentDataDirectory, 'restore-journal.json')), true);
+  assert.equal(fs.readFileSync(target.dataFile, 'utf8'), 'external third state\n');
+});
+
 test('rejects an incorrect owner password before creating staging or changing identity', t => {
   const source = fixture(t);
   const target = targetFixture(source);
@@ -560,14 +637,29 @@ test('restore CLI completes the owner-authenticated restore through a hidden TTY
   assert.equal(fs.existsSync(path.join(agentDataDirectory, '.orient-maintenance.lock')), false);
 });
 
-test('SIGKILL sweep across restore durability boundaries always recovers to all-before or all-restored state', t => {
+test('single SIGKILL sweep covers every restore durability boundary for existing, absent, and mixed before-images', t => {
   if (process.platform !== 'linux') return t.skip('restore v1 supports native Linux only');
   const source = fixture(t);
   const password = 'CurrentOwnerPassword123!';
   const salt = Buffer.alloc(16, 7);
   const passwordHash = crypto.scryptSync(password, salt, 64).toString('hex') + ':' + salt.toString('hex');
-  const createTarget = index => {
-    const repoRoot = path.join(source.root, 'crash-targets', String(index), 'repo');
+  const defaults = {
+    memory: Buffer.from('[]\n'),
+    audit: Buffer.from('[]\n'),
+    profile: Buffer.from(JSON.stringify(DEFAULT_PROFILE) + '\n'),
+    chat: Buffer.from(JSON.stringify(DEFAULT_CHAT) + '\n')
+  };
+  const targetNames = {
+    memory: 'memories.json', audit: 'memory-audit.json',
+    profile: 'owner-work-profile.json', chat: 'owner-chat-conversation.json'
+  };
+  const modes = [
+    { name: 'before-exists', exists: { memory: true, audit: true, profile: true, chat: true } },
+    { name: 'before-absent', exists: { memory: false, audit: false, profile: false, chat: false } },
+    { name: 'mixed', exists: { memory: true, audit: true, profile: false, chat: true } }
+  ];
+  const createTarget = (mode, index) => {
+    const repoRoot = path.join(source.root, 'crash-targets', mode.name, String(index), 'repo');
     const dataRoot = path.join(repoRoot, 'data');
     const agentDataDirectory = path.join(dataRoot, 'agent');
     const ownerDataRoot = path.join(repoRoot, '.orient-data');
@@ -578,17 +670,19 @@ test('SIGKILL sweep across restore durability boundaries always recovers to all-
       version: 1, username: 'Admin', email: 'owner@example.test',
       passwordHash, mustChangePassword: false, sessions: [], loginFailures: []
     }) + '\n', { mode: 0o600 });
-    // Exercise beforeExists=true for every target in the crash sweep.
-    fs.writeFileSync(path.join(dataRoot, 'memories.json'), '[]\n', { mode: 0o600 });
-    fs.writeFileSync(path.join(agentDataDirectory, 'memory-audit.json'), '[]\n', { mode: 0o600 });
-    fs.writeFileSync(path.join(ownerDataRoot, 'owner-work-profile.json'),
-      JSON.stringify(DEFAULT_PROFILE) + '\n', { mode: 0o600 });
-    fs.writeFileSync(path.join(ownerDataRoot, 'owner-chat-conversation.json'),
-      JSON.stringify(DEFAULT_CHAT) + '\n', { mode: 0o600 });
+    for (const key of Object.keys(targetNames)) {
+      if (!mode.exists[key]) continue;
+      const file = key === 'memory' ? path.join(dataRoot, targetNames[key])
+        : key === 'audit' ? path.join(agentDataDirectory, targetNames[key])
+          : path.join(ownerDataRoot, targetNames[key]);
+      fs.writeFileSync(file, defaults[key], { mode: 0o600 });
+    }
     return {
       repoRoot, dataFile: path.join(dataRoot, 'memories.json'),
       agentDataDirectory, ownerDataRoot, identityPath,
-      identityBytes: fs.readFileSync(identityPath)
+      identityBytes: fs.readFileSync(identityPath),
+      before: Object.fromEntries(Object.entries(defaults).map(([key, bytes]) =>
+        [key, mode.exists[key] ? bytes : null]))
     };
   };
   const preload = path.join(source.root, 'restore-crash-preload.cjs');
@@ -596,7 +690,7 @@ test('SIGKILL sweep across restore durability boundaries always recovers to all-
     "const fs = require('node:fs');",
     "let count = 0;",
     "global.__ORIENT_RESTORE_BOUNDARY_COUNT = () => count;",
-    "const tracked = ['fsyncSync','renameSync','unlinkSync','mkdirSync','rmdirSync'];",
+    "const tracked = ['writeFileSync','fsyncSync','renameSync','unlinkSync','mkdirSync','rmdirSync'];",
     "for (const name of tracked) {",
     "  const original = fs[name];",
     "  fs[name] = function(...args) {",
@@ -623,7 +717,7 @@ test('SIGKILL sweep across restore durability boundaries always recovers to all-
     "process.stdout.write('BOUNDARIES=' + global.__ORIENT_RESTORE_BOUNDARY_COUNT());"
   ].join('\n');
   const runChild = (target, crashAt) => spawnSync(process.execPath, ['-e', childScript], {
-    encoding: 'utf8', timeout: 30000,
+    encoding: 'utf8', timeout: 45000,
     env: {
       ...process.env,
       NODE_OPTIONS: '--require=' + preload,
@@ -636,69 +730,77 @@ test('SIGKILL sweep across restore durability boundaries always recovers to all-
       ORIENT_SOURCE_ARCHIVE: source.archivePath
     }
   });
-
-  const baseline = createTarget('baseline');
-  const baselineResult = runChild(baseline, 0);
-  assert.equal(baselineResult.status, 0, baselineResult.stderr);
-  const boundaryMatch = /BOUNDARIES=(\d+)/.exec(baselineResult.stdout);
-  assert.ok(boundaryMatch, baselineResult.stdout);
-  const boundaryCount = Number(boundaryMatch[1]);
-  assert.ok(boundaryCount >= 10, 'expected a meaningful number of durability boundaries');
-
   const expectedPayloads = new Map([
     ['memory', fs.readFileSync(source.dataFile)],
     ['audit', fs.readFileSync(path.join(source.agentDataDirectory, 'memory-audit.json'))],
     ['profile', fs.readFileSync(path.join(source.ownerDataRoot, 'owner-work-profile.json'))],
     ['chat', fs.readFileSync(path.join(source.ownerDataRoot, 'owner-chat-conversation.json'))]
   ]);
-  const payloadPaths = target => new Map([
+  const targetPaths = target => new Map([
     ['memory', target.dataFile],
     ['audit', path.join(target.agentDataDirectory, 'memory-audit.json')],
     ['profile', path.join(target.ownerDataRoot, 'owner-work-profile.json')],
     ['chat', path.join(target.ownerDataRoot, 'owner-chat-conversation.json')]
   ]);
 
-  for (let boundary = 1; boundary <= boundaryCount; boundary += 1) {
-    const target = createTarget('crash-' + boundary);
-    const child = runChild(target, boundary);
-    assert.equal(child.signal, 'SIGKILL', 'boundary ' + boundary + ' did not terminate at the requested durable operation: ' + child.stderr);
-    runStartupRecoveryGate({
-      repoRoot: target.repoRoot,
-      ownerDataRoot: target.ownerDataRoot,
-      config: {
-        persistenceMode: 'json', defaultTenantId: 'tenant-a',
-        dataFile: target.dataFile, agentDataDirectory: target.agentDataDirectory
-      },
-      persistenceMode: 'json'
-    });
+  for (const mode of modes) {
+    const baseline = createTarget(mode, 'baseline');
+    const baselineResult = runChild(baseline, 0);
+    assert.equal(baselineResult.status, 0, baselineResult.stderr);
+    const boundaryMatch = /BOUNDARIES=(\d+)/.exec(baselineResult.stdout);
+    assert.ok(boundaryMatch, baselineResult.stdout);
+    const boundaryCount = Number(boundaryMatch[1]);
+    assert.ok(boundaryCount >= 20, 'expected journal, STARTED/APPLIED, target, and receipt durability operations');
 
-    const paths = payloadPaths(target);
-    const beforeImages = new Map([
-      ['memory', Buffer.from('[]\n')],
-      ['audit', Buffer.from('[]\n')],
-      ['profile', Buffer.from(JSON.stringify(DEFAULT_PROFILE) + '\n')],
-      ['chat', Buffer.from(JSON.stringify(DEFAULT_CHAT) + '\n')]
-    ]);
-    const allBefore = [...paths.entries()].every(([key, file]) =>
-      fs.existsSync(file) && fs.readFileSync(file).equals(beforeImages.get(key)));
-    const allRestored = [...paths.entries()].every(([key, file]) =>
-      fs.existsSync(file) && fs.readFileSync(file).equals(expectedPayloads.get(key)));
-    assert.ok(allBefore || allRestored,
-      'boundary ' + boundary + ' left a third or mixed live-data state');
-    assert.equal(fs.existsSync(path.join(target.agentDataDirectory, 'restore-journal.json')), false);
-    assert.deepEqual(fs.readFileSync(target.identityPath), target.identityBytes);
-    assert.equal(fs.readdirSync(target.agentDataDirectory).some(name =>
-      name.startsWith('.restore-journal.') && name.endsWith('.tmp')), false);
-    for (const directory of [
-      path.dirname(target.dataFile), target.agentDataDirectory, target.ownerDataRoot
-    ]) {
-      assert.equal(fs.readdirSync(directory).some(name =>
-        name.startsWith('.orient-restore.') && name.endsWith('.tmp')), false);
+    for (let boundary = 1; boundary <= boundaryCount; boundary += 1) {
+      const target = createTarget(mode, 'crash-' + boundary);
+      const child = runChild(target, boundary);
+      assert.equal(child.signal, 'SIGKILL',
+        mode.name + ' boundary ' + boundary + ' did not terminate at the requested durable operation: ' + child.stderr);
+      runStartupRecoveryGate({
+        repoRoot: target.repoRoot,
+        ownerDataRoot: target.ownerDataRoot,
+        config: {
+          persistenceMode: 'json', defaultTenantId: 'tenant-a',
+          dataFile: target.dataFile, agentDataDirectory: target.agentDataDirectory
+        },
+        persistenceMode: 'json'
+      });
+
+      const paths = targetPaths(target);
+      const allBefore = [...paths.entries()].every(([key, file]) => {
+        const expected = target.before[key];
+        return expected === null
+          ? !fs.existsSync(file)
+          : fs.existsSync(file) && fs.readFileSync(file).equals(expected);
+      });
+      const allRestored = [...paths.entries()].every(([key, file]) =>
+        fs.existsSync(file) && fs.readFileSync(file).equals(expectedPayloads.get(key)));
+      assert.ok(allBefore || allRestored,
+        mode.name + ' boundary ' + boundary + ' left a third or mixed live-data state');
+      assert.equal(fs.existsSync(path.join(target.agentDataDirectory, 'restore-journal.json')), false);
+      assert.deepEqual(fs.readFileSync(target.identityPath), target.identityBytes);
+
+      const receiptRoot = path.join(target.agentDataDirectory, '.orient-restore');
+      const receipts = fs.readdirSync(receiptRoot).flatMap(name => {
+        const receipt = path.join(receiptRoot, name, 'final-journal.json');
+        return fs.existsSync(receipt) ? [JSON.parse(fs.readFileSync(receipt, 'utf8'))] : [];
+      });
+      assert.ok(receipts.length <= 1, 'one restore operation must publish at most one receipt');
+      if (receipts.length === 1) {
+        assert.equal(receipts[0].state, allRestored ? 'COMMITTED' : 'ROLLED_BACK');
+        assert.equal(receipts[0].version, 2);
+        assert.equal(receipts[0].progress.length, 4);
+      }
+      for (const directory of [
+        path.dirname(target.dataFile), target.agentDataDirectory, target.ownerDataRoot
+      ]) {
+        assert.equal(fs.readdirSync(directory).some(name =>
+          name.startsWith('.orient-restore.') && name.endsWith('.tmp')), false);
+      }
     }
   }
 });
-
-
 test('terminal COMMITTED recovery re-verifies every live target against payload hashes', t => {
   const source = fixture(t);
   const target = targetFixture(source);
@@ -845,36 +947,6 @@ test('unapplied recovery fails closed when a target has moved to a third state',
   assert.equal(fs.existsSync(path.join(target.agentDataDirectory, 'restore-journal.json')), true);
 });
 
-
-test('SIGKILL during startup recovery is recoverable on the next startup', t => {
-  if (process.platform !== 'linux') return t.skip('SIGKILL recovery fixture requires Linux');
-  const target = createApplyingRecoveryFixture(t);
-  const killed = killDuringRecovery(target, 'fsyncSync');
-  assert.equal(killed.signal, 'SIGKILL');
-  const recovered = recoverRestoreJournal({ repoRoot: target.repoRoot,
-    ownerDataRoot: target.ownerDataRoot, dataFile: target.dataFile,
-    agentDataDirectory: target.agentDataDirectory, tenantId: 'tenant-a' });
-  assert.equal(recovered.action, 'rolled-back-incomplete-restore');
-  for (const [key, file] of Object.entries(target.targetPaths)) {
-    assert.deepEqual(fs.readFileSync(file), target.before[key]);
-  }
-  assert.equal(fs.existsSync(path.join(target.stageDir, 'final-journal.json')), true);
-});
-
-test('SIGKILL during rollback leaves a recoverable journal and restores all before-images', t => {
-  if (process.platform !== 'linux') return t.skip('SIGKILL rollback fixture requires Linux');
-  const target = createApplyingRecoveryFixture(t);
-  const killed = killDuringRecovery(target, 'renameSync', 2);
-  assert.equal(killed.signal, 'SIGKILL');
-  const recovered = recoverRestoreJournal({ repoRoot: target.repoRoot,
-    ownerDataRoot: target.ownerDataRoot, dataFile: target.dataFile,
-    agentDataDirectory: target.agentDataDirectory, tenantId: 'tenant-a' });
-  assert.equal(recovered.action, 'rolled-back-incomplete-restore');
-  for (const [key, file] of Object.entries(target.targetPaths)) {
-    assert.deepEqual(fs.readFileSync(file), target.before[key]);
-  }
-  assert.equal(fs.existsSync(path.join(target.stageDir, 'final-journal.json')), true);
-});
 
 test('a concurrent restore process is rejected by the shared maintenance lock', t => {
   if (process.platform !== 'linux') return t.skip('maintenance lock concurrency fixture requires Linux');

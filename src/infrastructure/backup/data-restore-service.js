@@ -516,9 +516,12 @@ function writeJournal(agentDataDirectory, journal) {
 }
 
 function validateJournal(journal, { repoRoot, ownerDataRoot, dataFile, agentDataDirectory, tenantId }) {
-  const journalKeys = new Set(['version', 'restoreId', 'state', 'sequence', 'createdAt', 'archiveSha256', 'tenantId', 'targets', 'checksum']);
+  const version = journal && journal.version;
+  const journalKeys = version === 1
+    ? new Set(['version', 'restoreId', 'state', 'sequence', 'createdAt', 'archiveSha256', 'tenantId', 'targets', 'checksum'])
+    : new Set(['version', 'restoreId', 'state', 'sequence', 'createdAt', 'archiveSha256', 'tenantId', 'targets', 'progress', 'checksum']);
   if (!journal || Object.keys(journal).some(key => !journalKeys.has(key)) ||
-      !verifyJournalChecksum(journal) || journal.version !== 1 ||
+      !verifyJournalChecksum(journal) || ![1, 2].includes(version) ||
       !UUID.test(journal.restoreId || '') || !STATES.has(journal.state) ||
       !Number.isSafeInteger(journal.sequence) || journal.sequence < 1 ||
       typeof journal.archiveSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(journal.archiveSha256) ||
@@ -553,7 +556,65 @@ function validateJournal(journal, { repoRoot, ownerDataRoot, dataFile, agentData
       fail('BACKUP_RESTORE_JOURNAL_INVALID', 'Restore journal target metadata is invalid');
     }
   }
+  if (version === 2) validateProgressSchema(journal);
   return journal;
+}
+
+function validateProgressSchema(journal) {
+  if (!Array.isArray(journal.progress) || journal.progress.length !== TARGET_ORDER.length) {
+    fail('BACKUP_RESTORE_JOURNAL_INVALID', 'Version 2 restore journal requires four ordered progress records');
+  }
+  let previousSequence = 0;
+  let pendingSeen = false;
+  let activeStarted = false;
+  let allApplied = true;
+  for (let index = 0; index < TARGET_ORDER.length; index += 1) {
+    const item = journal.progress[index];
+    const keys = new Set(['key', 'status', 'startedSequence', 'appliedSequence']);
+    if (!item || Object.keys(item).some(key => !keys.has(key)) ||
+        item.key !== TARGET_ORDER[index] ||
+        !['PENDING', 'STARTED', 'APPLIED'].includes(item.status)) {
+      fail('BACKUP_RESTORE_JOURNAL_INVALID', 'Version 2 progress record is invalid or out of target order');
+    }
+    if (item.status === 'PENDING') {
+      pendingSeen = true;
+      allApplied = false;
+      if (item.startedSequence !== null || item.appliedSequence !== null) {
+        fail('BACKUP_RESTORE_JOURNAL_INVALID', 'PENDING progress cannot contain transition sequences');
+      }
+      continue;
+    }
+    if (pendingSeen || !Number.isSafeInteger(item.startedSequence) ||
+        item.startedSequence < 1 || item.startedSequence > journal.sequence ||
+        item.startedSequence <= previousSequence) {
+      fail('BACKUP_RESTORE_JOURNAL_INVALID', 'Progress startedSequence values must increase in target order');
+    }
+    previousSequence = item.startedSequence;
+    if (item.status === 'STARTED') {
+      allApplied = false;
+      if (activeStarted || item.appliedSequence !== null) {
+        fail('BACKUP_RESTORE_JOURNAL_INVALID', 'Only the next unapplied target may be STARTED');
+      }
+      activeStarted = true;
+      continue;
+    }
+    if (activeStarted) {
+      fail('BACKUP_RESTORE_JOURNAL_INVALID', 'A later target cannot be applied before the started target');
+    }
+    if (!Number.isSafeInteger(item.appliedSequence) ||
+        item.appliedSequence <= item.startedSequence ||
+        item.appliedSequence > journal.sequence ||
+        item.appliedSequence <= previousSequence) {
+      fail('BACKUP_RESTORE_JOURNAL_INVALID', 'APPLIED progress requires a later durable appliedSequence');
+    }
+    previousSequence = item.appliedSequence;
+  }
+  if (journal.sequence < previousSequence ||
+      (journal.state === 'COMMITTED' && !allApplied) ||
+      (['VALIDATING', 'STAGING', 'PREPARED'].includes(journal.state) &&
+        journal.progress.some(item => item.status !== 'PENDING'))) {
+    fail('BACKUP_RESTORE_JOURNAL_INVALID', 'Progress sequences or states conflict with the journal phase');
+  }
 }
 
 function readJournal(context) {
@@ -568,6 +629,8 @@ function readJournal(context) {
 function inspectRestoreJournal(context) {
   const journal = readJournal(context);
   return {
+    version: journal.version,
+    progress: journal.version === 2 ? journal.progress.map(item => ({ ...item })) : null,
     restoreId: journal.restoreId,
     state: journal.state,
     sequence: journal.sequence,
@@ -614,6 +677,34 @@ function assertTargetUnchanged(target, beforeBytes, payloadBytes) {
     if (current !== null) fail('BACKUP_RESTORE_TARGET_CHANGED', 'A restore target appeared after preflight; refusing to overwrite it');
   } else if (!current || !current.equals(beforeBytes)) {
     fail('BACKUP_RESTORE_TARGET_CHANGED', 'A restore target changed after preflight; refusing to overwrite it');
+  }
+}
+
+function assertProgressMatchesTargets(context, journal, phase = journal.state) {
+  if (journal.version === 1) return;
+  const progressByKey = new Map(journal.progress.map(item => [item.key, item]));
+  for (const target of journal.targets) {
+    const progress = progressByKey.get(target.key);
+    const current = readOptionalRegularFile(target.path);
+    const beforeMatches = target.existed
+      ? current !== null && sha256(current).toString('hex') === target.beforeSha256
+      : current === null;
+    const afterMatches = current !== null &&
+      sha256(current).toString('hex') === target.payloadSha256;
+    let accepted = false;
+    if (progress.status === 'PENDING') {
+      accepted = beforeMatches;
+    } else if (phase === 'APPLYING') {
+      accepted = progress.status === 'STARTED'
+        ? beforeMatches || afterMatches
+        : progress.status === 'APPLIED' && afterMatches;
+    } else if (phase === 'ROLLING_BACK') {
+      accepted = beforeMatches || afterMatches;
+    }
+    if (!accepted) {
+      fail('BACKUP_RESTORE_PROGRESS_STATE_MISMATCH',
+        'A restore target does not match the durable per-file progress record: ' + target.path);
+    }
   }
 }
 
@@ -874,6 +965,7 @@ function recoverRestoreJournal(context) {
     return { recovered: true, action: 'discard-unapplied-restore' };
   }
   if (journal.state === 'APPLYING' || journal.state === 'ROLLING_BACK') {
+    assertProgressMatchesTargets(context, journal, journal.state);
     const rolling = journal.state === 'ROLLING_BACK'
       ? journal
       : writeJournal(context.agentDataDirectory, { ...journal, state: 'ROLLING_BACK' });
@@ -936,7 +1028,10 @@ function restoreArchive({
   }
   const targets = makeTargets(parsed, inspected, restoreId);
   let journal = {
-    version: 1,
+    version: 2,
+    progress: TARGET_ORDER.map(key => ({
+      key, status: 'PENDING', startedSequence: null, appliedSequence: null
+    })),
     restoreId,
     state: 'VALIDATING',
     sequence: 0,
@@ -985,10 +1080,27 @@ function restoreArchive({
         ? readStageFile(path.join(directory, target.beforeFile), target.beforeSize, target.beforeSha256)
         : null;
       assertTargetUnchanged(target, before, payload);
+      const progressIndex = TARGET_ORDER.indexOf(target.key);
+      if (journal.version === 2) {
+        const startedSequence = journal.sequence + 1;
+        const progress = journal.progress.map(item => ({ ...item }));
+        progress[progressIndex] = {
+          ...progress[progressIndex], status: 'STARTED', startedSequence
+        };
+        journal = writeJournal(context.agentDataDirectory, { ...journal, progress });
+      }
       atomicTargetWrite(target, payload, restoreId, journal.sequence + 1);
       const written = readOptionalRegularFile(target.path);
-      if (!written || !written.equals(payload)) {
+      if (!written || sha256(written).toString('hex') !== target.payloadSha256) {
         fail('BACKUP_RESTORE_APPLY_VERIFY_FAILED', 'A restored target did not match its staged payload');
+      }
+      if (journal.version === 2) {
+        const appliedSequence = journal.sequence + 1;
+        const progress = journal.progress.map(item => ({ ...item }));
+        progress[progressIndex] = {
+          ...progress[progressIndex], status: 'APPLIED', appliedSequence
+        };
+        journal = writeJournal(context.agentDataDirectory, { ...journal, progress });
       }
     }
     const afterIdentity = readRegularFile(identity.stateFile, MAX_OWNER_STATE_BYTES);
@@ -1018,6 +1130,7 @@ function restoreArchive({
     }
     if (current.state === 'APPLYING' || current.state === 'ROLLING_BACK') {
       try {
+        assertProgressMatchesTargets(context, current, current.state);
         const rolling = current.state === 'ROLLING_BACK'
           ? current
           : writeJournal(context.agentDataDirectory, { ...current, state: 'ROLLING_BACK' });
@@ -1053,6 +1166,6 @@ function restoreArchive({
 module.exports = {
   parseArchive, inspectRestoreTargets, inspectRestoreJournal, validateProfile, validateChat,
   verifyOwnerPasswordReadOnly, restoreArchive, recoverRestoreJournal,
-  canonicalStringify, withChecksum, verifyJournalChecksum,
+  canonicalStringify, withChecksum, verifyJournalChecksum, validateJournal,
   DEFAULT_PROFILE, DEFAULT_CHAT
 };

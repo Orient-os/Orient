@@ -5,6 +5,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const repoRoot = path.resolve(__dirname, '../../../../');
 const { runStartupRecoveryGate, inspectRecoveryJournals } = require('../../../../src/infrastructure/backup/startup-recovery-gate');
 
 function setup(t) {
@@ -136,4 +138,43 @@ test('read-only inspection reports both corrupt journal names as a conflict with
   assert.equal(result.journals.memory.present, true);
   assert.deepEqual(fs.readFileSync(state.restoreJournal), beforeRestore);
   assert.deepEqual(fs.readFileSync(state.memoryJournal), beforeMemory);
+});
+
+test('Runtime and standalone website entrypoints block before persistence files or listeners on a corrupt restore journal', t => {
+  if (process.platform !== 'linux') return t.skip('startup recovery integration fixture requires native Linux');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-startup-entrypoint-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.cpSync(path.join(repoRoot, 'src'), path.join(root, 'src'), { recursive: true });
+  for (const file of ['app.js', 'server.js', 'package.json']) {
+    fs.copyFileSync(path.join(repoRoot, file), path.join(root, file));
+  }
+  const agentDataDirectory = path.join(root, 'data', 'agent');
+  fs.mkdirSync(agentDataDirectory, { recursive: true });
+  const ownerDataRoot = path.join(root, '.orient-data');
+  const restoreJournal = path.join(agentDataDirectory, 'restore-journal.json');
+  fs.writeFileSync(restoreJournal, '{"broken":', { mode: 0o600 });
+
+  for (const entrypoint of ['app.js', 'server.js']) {
+    const result = spawnSync(process.execPath, [path.join(root, entrypoint)], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 15000,
+      env: {
+        ...process.env,
+        NODE_PATH: path.join(repoRoot, 'node_modules'),
+        ORIENT_DATA_DIR: '',
+        ORIENT_PERSISTENCE: 'json',
+        ORIENT_TENANT_ID: 'tenant-a',
+        PORT: '0'
+      }
+    });
+    assert.notEqual(result.status, 0, entrypoint + ' unexpectedly started with a corrupt restore journal');
+    assert.match(result.stderr + result.stdout, /BACKUP_RESTORE_JOURNAL_INVALID/,
+      entrypoint + ' did not fail through the restore recovery gate');
+    assert.equal(fs.existsSync(path.join(root, 'data', 'memories.json')), false);
+    assert.equal(fs.existsSync(path.join(agentDataDirectory, 'memory-audit.json')), false);
+    assert.equal(fs.existsSync(path.join(ownerDataRoot, 'owner-work-profile.json')), false);
+    assert.equal(fs.existsSync(path.join(ownerDataRoot, 'owner-chat-conversation.json')), false);
+    assert.equal(fs.existsSync(path.join(agentDataDirectory, '.orient-maintenance.lock')), false);
+  }
 });

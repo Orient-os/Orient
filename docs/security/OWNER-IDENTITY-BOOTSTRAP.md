@@ -34,9 +34,9 @@ A bootstrap secret supplied after the owner-state file has already been initiali
 
 ## Lockout key and backup integrity
 
-The owner state file is accompanied by a separate `owner.json.lockout-key` file in the same protected data directory. The sidecar contains a randomly generated 256-bit key used only to HMAC source-address identifiers in persisted login-failure records. It is not derived from the owner password verifier and is not stored in the owner JSON. Protect it with owner-only filesystem permissions and include it in every encrypted backup/restore operation together with `owner.json`.
+The owner state file is accompanied by a separate `owner.json.lockout-key` file in the same protected data directory. The sidecar contains a randomly generated 256-bit key used only to HMAC source-address identifiers in persisted login-failure records. It is not derived from the owner password verifier and is not stored in the owner JSON. Protect it with owner-only filesystem permissions. It is deliberately excluded from ORIENT User Data Export v1, which does not export owner credentials, sessions, or lockout key material. Any future full-identity recovery/backup procedure must define a separate encrypted, access-controlled contract for this key and its matching `owner.json`; this user-data archive is not that procedure.
 
-Existing version-1 failure records created by older builds remain enforced during migration. If the sidecar is missing while version-2 lockout records exist, ORIENT fails startup closed; do not delete or regenerate the key as a recovery shortcut. Restore the matching sidecar from the same backup as the owner state. Password rotation clears active lockout records but does not replace the sidecar key.
+Existing version-1 failure records created by older builds remain enforced during migration. If the sidecar is missing while version-2 lockout records exist, ORIENT fails startup closed; do not delete or regenerate the key as a recovery shortcut. Restore the matching sidecar only from a separately protected owner-identity recovery backup that also contains the matching owner state; ORIENT User Data Export v1 does not contain either file. Password rotation clears active lockout records but does not replace the sidecar key.
 
 ## Android boundary
 

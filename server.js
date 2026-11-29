@@ -551,7 +551,18 @@ function createOwnerServer(options = {}) {
 }
 
 if (require.main === module) {
-  const { server } = createOwnerServer();
+  // Standalone website startup shares the same barrier as Runtime and backup.
+  const { resolveOwnerDataRoot } = require('./src/core/config/owner-data-root');
+  const { acquireMaintenanceLock } = require('./src/infrastructure/backup/maintenance-lock');
+  const ownerDataRoot = resolveOwnerDataRoot({ repoRoot: ROOT });
+  const maintenanceLock = acquireMaintenanceLock({ repoRoot: ROOT, kind: 'runtime' });
+  const { server } = createOwnerServer({ dataDir: ownerDataRoot });
+  server.once('close', () => {
+    try { maintenanceLock.release(); } catch (error) {
+      process.stderr.write('ORIENT maintenance lock release failed: ' + (error.code || error.message) + '\n');
+      process.exitCode = 1;
+    }
+  });
   const host = process.env.ORIENT_HOST || '127.0.0.1';
   const port = Number(process.env.PORT || 8080);
   server.listen(port, host, () => {

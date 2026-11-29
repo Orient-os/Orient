@@ -29,7 +29,7 @@
 | External personal-workflow integrations (messaging, bookings, contacts across providers) | Planned | No end-to-end adapter set was demonstrated in this baseline. Each integration needs explicit permissions, offline/error behavior, and contract tests. |
 | Developer setup instructions | Implemented but unverified end to end | README setup instructions exist; this is not a supported non-developer installer or a verified clean-install experience. |
 | Release-grade installation for non-developers | Planned | No supported installer, tagged end-user release flow, or first-run diagnostics has been demonstrated. |
-| Backup and export of local user data | Planned | No supported backup/export command or owner route, consistent archive snapshot, manifest, or checksum-verified export workflow has been demonstrated. |
+| Backup and export of local user data | Partial (B1 export only; under validation) | A local CLI export is implemented for Linux + JSON persistence only, with an explicit owner-scope allowlist, manifest, per-entry hashes, and archive SHA-256. SQLite/PostgreSQL, non-Linux export, and restore are not supported. |
 | Restore of local user data | Planned | No archive validation and staged, crash-recoverable restore workflow has been demonstrated. Component persistence tests do not establish end-to-end user data restoration. |
 | Release-grade upgrade and rollback workflow | Planned | No reproducible clean-install → upgrade → rollback lifecycle has been demonstrated. Component migration or test rollback behavior is not equivalent to a release-grade user workflow. |
 

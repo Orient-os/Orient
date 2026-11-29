@@ -51,8 +51,11 @@ function rejectOrphanJournalTemps(agentDataDirectory) {
   const prefix = '.restore-journal.';
   const names = fs.readdirSync(agentDataDirectory);
   for (const name of names) {
-    if (!name.startsWith(prefix) || !name.endsWith('.tmp')) continue;
+    if (!name.startsWith(prefix)) continue;
     const filePath = path.join(agentDataDirectory, name);
+    if (!name.endsWith('.tmp')) {
+      fail('BACKUP_RESTORE_JOURNAL_TEMP_UNSAFE', 'An unexpected restore-journal artifact blocks startup: ' + filePath);
+    }
     const match = /^\.restore-journal\.([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.(\d+)\.tmp$/i.exec(name);
     if (!match) {
       fail('BACKUP_RESTORE_JOURNAL_TEMP_UNSAFE', 'An unrecognized restore-journal temporary file blocks startup: ' + filePath);

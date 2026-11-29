@@ -24,10 +24,15 @@ function unsupported(reason) {
 function readProcFile(fsImpl, procRoot, relativePath) {
   const filePath = path.join(procRoot, relativePath);
   const stat = fsImpl.lstatSync(filePath);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size < 1 || stat.size > MAX_PROC_BYTES) {
-    throw new Error('proc metadata is not a bounded regular file');
+  if (!stat.isFile() || stat.isSymbolicLink()) {
+    throw new Error('proc metadata is not a regular file');
   }
-  const value = fsImpl.readFileSync(filePath, 'utf8').trim();
+  // procfs commonly reports st_size === 0 even when the file yields content.
+  const bytes = fsImpl.readFileSync(filePath);
+  if (!bytes.length || bytes.length > MAX_PROC_BYTES) {
+    throw new Error('proc metadata is empty or exceeds its fixed bound');
+  }
+  const value = bytes.toString('utf8').trim();
   if (!value) throw new Error('proc metadata is empty');
   return value;
 }

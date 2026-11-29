@@ -626,7 +626,7 @@ test('restore CLI completes the owner-authenticated restore through a hidden TTY
   assert.equal(fs.existsSync(path.join(agentDataDirectory, '.orient-maintenance.lock')), false);
 });
 
-test('single SIGKILL sweep covers every restore durability boundary for existing, absent, and mixed before-images', t => {
+test('single SIGKILL sweep covers restore durability boundaries and blocks pre-journal orphan temporaries', t => {
   if (process.platform !== 'linux') return t.skip('restore v1 supports native Linux only');
   const source = fixture(t);
   const password = 'CurrentOwnerPassword123!';
@@ -750,17 +750,33 @@ test('single SIGKILL sweep covers every restore durability boundary for existing
       const child = runChild(target, boundary);
       assert.equal(child.signal, 'SIGKILL',
         mode.name + ' boundary ' + boundary + ' did not terminate at the requested durable operation: ' + child.stderr);
-      runStartupRecoveryGate({
-        repoRoot: target.repoRoot,
-        ownerDataRoot: target.ownerDataRoot,
-        config: {
-          persistenceMode: 'json', defaultTenantId: 'tenant-a',
-          dataFile: target.dataFile, agentDataDirectory: target.agentDataDirectory
-        },
-        persistenceMode: 'json'
-      });
-
       const paths = targetPaths(target);
+      try {
+        runStartupRecoveryGate({
+          repoRoot: target.repoRoot,
+          ownerDataRoot: target.ownerDataRoot,
+          config: {
+            persistenceMode: 'json', defaultTenantId: 'tenant-a',
+            dataFile: target.dataFile, agentDataDirectory: target.agentDataDirectory
+          },
+          persistenceMode: 'json'
+        });
+      } catch (error) {
+        if (error.code !== 'BACKUP_RESTORE_JOURNAL_TEMP_UNOWNED') throw error;
+        const orphanTemps = fs.readdirSync(target.agentDataDirectory)
+          .filter(name => name.startsWith('.restore-journal.'));
+        assert.ok(orphanTemps.length > 0, 'the unowned initial journal temporary must remain as evidence');
+        assert.equal(fs.existsSync(path.join(target.agentDataDirectory, 'restore-journal.json')), false);
+        const allBefore = [...paths.entries()].every(([key, file]) => {
+          const expected = target.before[key];
+          return expected === null
+            ? !fs.existsSync(file)
+            : fs.existsSync(file) && fs.readFileSync(file).equals(expected);
+        });
+        assert.equal(allBefore, true, 'a crash before publishing the initial journal must not modify targets');
+        assert.deepEqual(fs.readFileSync(target.identityPath), target.identityBytes);
+        continue;
+      }
       const allBefore = [...paths.entries()].every(([key, file]) => {
         const expected = target.before[key];
         return expected === null

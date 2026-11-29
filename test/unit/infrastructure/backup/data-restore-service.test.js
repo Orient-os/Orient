@@ -158,9 +158,9 @@ test('rejects a customized owner profile or chat destination', t => {
 
 
 
-function createApplyingRecoveryFixture(t) {
+function createApplyingRecoveryFixture(t, mode = 'before-exists', index = 'one') {
   const source = fixture(t);
-  const target = targetFixture(source);
+  const target = targetFixture(source, 'rollback-' + mode + '-' + index);
   const parsed = parseArchive(source.archivePath, 'tenant-a');
   const restoreId = '9d9db5c2-b5c9-4e0e-a88d-5d2a4f4a4c01';
   const stageDir = path.join(target.agentDataDirectory, '.orient-restore', restoreId);
@@ -176,63 +176,52 @@ function createApplyingRecoveryFixture(t) {
   const before = { memory: Buffer.from('[]\n'), audit: Buffer.from('[]\n'),
     profile: Buffer.from(JSON.stringify(DEFAULT_PROFILE) + '\n'),
     chat: Buffer.from(JSON.stringify(DEFAULT_CHAT) + '\n') };
+  const exists = mode === 'before-absent'
+    ? { memory: false, audit: false, profile: false, chat: false }
+    : mode === 'mixed'
+      ? { memory: true, audit: true, profile: false, chat: true }
+      : { memory: true, audit: true, profile: true, chat: true };
   const targets = Object.keys(targetPaths).map(key => {
     const payload = parsed.payloads.get(names[key]);
     const entry = parsed.manifest.entries.find(item => item.name === names[key]);
-    const beforeFile = 'before.' + key + '.' + restoreId + '.tmp';
+    const beforeFile = exists[key] ? 'before.' + key + '.' + restoreId + '.tmp' : null;
     const payloadFile = 'payload.' + ids[key] + '.' + restoreId + '.tmp';
-    fs.writeFileSync(path.join(stageDir, beforeFile), before[key], { mode: 0o600 });
     fs.writeFileSync(path.join(stageDir, payloadFile), payload, { mode: 0o600 });
-    fs.writeFileSync(targetPaths[key], key === 'chat' ? payload : before[key], { mode: 0o600 });
-    return { key, path: targetPaths[key], existed: true, beforeFile,
-      beforeSize: before[key].length,
-      beforeSha256: crypto.createHash('sha256').update(before[key]).digest('hex'),
-      payloadFile, payloadSize: entry.size, payloadSha256: entry.sha256 };
+    if (exists[key]) {
+      fs.writeFileSync(path.join(stageDir, beforeFile), before[key], { mode: 0o600 });
+    }
+    if (key === 'memory') {
+      fs.writeFileSync(targetPaths[key], payload, { mode: 0o600 });
+    } else if (exists[key]) {
+      fs.writeFileSync(targetPaths[key], before[key], { mode: 0o600 });
+    }
+    return {
+      key, path: targetPaths[key], existed: exists[key],
+      beforeFile, beforeSize: exists[key] ? before[key].length : null,
+      beforeSha256: exists[key] ? crypto.createHash('sha256').update(before[key]).digest('hex') : null,
+      payloadFile, payloadSize: entry.size, payloadSha256: entry.sha256
+    };
   });
-  const journal = withChecksum({ version: 1, restoreId, state: 'APPLYING', sequence: 3,
-    createdAt: '2026-11-29T10:00:00.000Z', archiveSha256: parsed.archiveSha256,
-    tenantId: 'tenant-a', targets });
+  const progress = [
+    { key: 'memory', status: 'APPLIED', startedSequence: 1, appliedSequence: 2 },
+    { key: 'audit', status: 'PENDING', startedSequence: null, appliedSequence: null },
+    { key: 'profile', status: 'PENDING', startedSequence: null, appliedSequence: null },
+    { key: 'chat', status: 'PENDING', startedSequence: null, appliedSequence: null }
+  ];
+  const journal = withChecksum({
+    version: 2, restoreId, state: 'APPLYING', sequence: 3,
+    createdAt: '2026-11-29T10:00:00.000Z',
+    archiveSha256: parsed.archiveSha256, tenantId: 'tenant-a', targets, progress
+  });
   fs.writeFileSync(path.join(target.agentDataDirectory, 'restore-journal.json'),
     canonicalStringify(journal), { mode: 0o600 });
-  return { ...target, root: source.root, restoreId, stageDir, targetPaths, before };
+  return {
+    ...target, root: source.root, restoreId, stageDir, targetPaths, before, exists
+  };
 }
 
-function killDuringRecovery(target, operation, occurrence = 1) {
-  const preload = path.join(target.root, 'kill-recovery-preload.cjs');
-  fs.writeFileSync(preload, [
-    "const fs = require('node:fs');",
-    "let count = 0;",
-    "const name = process.env.ORIENT_KILL_OPERATION;",
-    "const original = fs[name];",
-    "fs[name] = function(...args) {",
-    "  const result = original.apply(this, args);",
-    "  if (global.__ORIENT_RECOVERY_ARMED && ++count === Number(process.env.ORIENT_KILL_OCCURRENCE || 1)) process.kill(process.pid, 'SIGKILL');",
-    "  return result;",
-    "};"
-  ].join('\n'));
-  const script = [
-    "global.__ORIENT_RECOVERY_ARMED = true;",
-    "const { recoverRestoreJournal } = require(process.env.ORIENT_RESTORE_SERVICE);",
-    "recoverRestoreJournal({",
-    "  repoRoot: process.env.ORIENT_TARGET_REPO,",
-    "  ownerDataRoot: process.env.ORIENT_TARGET_OWNER_ROOT,",
-    "  dataFile: process.env.ORIENT_TARGET_MEMORY_FILE,",
-    "  agentDataDirectory: process.env.ORIENT_TARGET_AGENT_DIR,",
-    "  tenantId: 'tenant-a'",
-    "});"
-  ].join('\n');
-  return spawnSync(process.execPath, ['-e', script], {
-    encoding: 'utf8', timeout: 15000,
-    env: { ...process.env, NODE_OPTIONS: '--require=' + preload,
-      ORIENT_KILL_OPERATION: operation, ORIENT_KILL_OCCURRENCE: String(occurrence),
-      ORIENT_RESTORE_SERVICE: path.resolve(__dirname, '../../../../src/infrastructure/backup/data-restore-service.js'),
-      ORIENT_TARGET_REPO: target.repoRoot, ORIENT_TARGET_OWNER_ROOT: target.ownerDataRoot,
-      ORIENT_TARGET_MEMORY_FILE: target.dataFile, ORIENT_TARGET_AGENT_DIR: target.agentDataDirectory }
-  });
-}
-
-function targetFixture(state) {
-  const repoRoot = path.join(state.root, 'target-repo');
+function targetFixture(state, directoryName = 'target-repo') {
+  const repoRoot = path.join(state.root, directoryName);
   const dataRoot = path.join(repoRoot, 'data');
   const agentDataDirectory = path.join(dataRoot, 'agent');
   const ownerDataRoot = path.join(repoRoot, '.orient-data');
@@ -802,6 +791,108 @@ test('single SIGKILL sweep covers every restore durability boundary for existing
         assert.equal(fs.readdirSync(directory).some(name =>
           name.startsWith('.orient-restore.') && name.endsWith('.tmp')), false);
       }
+    }
+  }
+
+  // Continue the same sweep through recovery itself: ROLLING_BACK, per-target
+  // before-image restoration, ROLLED_BACK, cleanup, and final-journal archival.
+  const recoveryModes = ['before-exists', 'before-absent', 'mixed'];
+  const makeRecoveryPreload = root => {
+    const preloadPath = path.join(root, 'restore-recovery-sweep-preload.cjs');
+    fs.writeFileSync(preloadPath, [
+      "const fs = require('node:fs');",
+      "let count = 0;",
+      "global.__ORIENT_RESTORE_BOUNDARY_COUNT = () => count;",
+      "const tracked = ['writeFileSync','fsyncSync','renameSync','unlinkSync','mkdirSync','rmdirSync'];",
+      "for (const name of tracked) {",
+      "  const original = fs[name];",
+      "  fs[name] = function(...args) {",
+      "    if (name === 'writeFileSync' && global.__ORIENT_RESTORE_ARMED) {",
+      "      count += 1;",
+      "      if (Number(process.env.ORIENT_RESTORE_CRASH_AT) === count) process.kill(process.pid, 'SIGKILL');",
+      "    }",
+      "    const result = original.apply(this, args);",
+      "    if (global.__ORIENT_RESTORE_ARMED) {",
+      "      count += 1;",
+      "      if (Number(process.env.ORIENT_RESTORE_CRASH_AT) === count) process.kill(process.pid, 'SIGKILL');",
+      "    }",
+      "    return result;",
+      "  };",
+      "}"
+    ].join('\n'));
+    return preloadPath;
+  };
+  const recoveryScript = [
+    "global.__ORIENT_RESTORE_ARMED = true;",
+    "const { recoverRestoreJournal } = require(process.env.ORIENT_RESTORE_SERVICE);",
+    "recoverRestoreJournal({",
+    "  repoRoot: process.env.ORIENT_TARGET_REPO,",
+    "  ownerDataRoot: process.env.ORIENT_TARGET_OWNER_ROOT,",
+    "  dataFile: process.env.ORIENT_TARGET_MEMORY_FILE,",
+    "  agentDataDirectory: process.env.ORIENT_TARGET_AGENT_DIR,",
+    "  tenantId: 'tenant-a'",
+    "});",
+    "process.stdout.write('BOUNDARIES=' + global.__ORIENT_RESTORE_BOUNDARY_COUNT());"
+  ].join('\n');
+  const runRecoveryChild = (target, crashAt) => {
+    const preload = makeRecoveryPreload(target.root);
+    return spawnSync(process.execPath, ['-e', recoveryScript], {
+      encoding: 'utf8', timeout: 45000,
+      env: {
+        ...process.env,
+        NODE_OPTIONS: '--require=' + preload,
+        ORIENT_RESTORE_CRASH_AT: String(crashAt),
+        ORIENT_RESTORE_SERVICE: path.resolve(__dirname, '../../../../src/infrastructure/backup/data-restore-service.js'),
+        ORIENT_TARGET_REPO: target.repoRoot,
+        ORIENT_TARGET_OWNER_ROOT: target.ownerDataRoot,
+        ORIENT_TARGET_MEMORY_FILE: target.dataFile,
+        ORIENT_TARGET_AGENT_DIR: target.agentDataDirectory
+      }
+    });
+  };
+  for (const mode of recoveryModes) {
+    const baseline = createApplyingRecoveryFixture(t, mode, 'baseline');
+    const baselineResult = runRecoveryChild(baseline, 0);
+    assert.equal(baselineResult.status, 0, baselineResult.stderr);
+    const boundaryMatch = /BOUNDARIES=(\d+)/.exec(baselineResult.stdout);
+    assert.ok(boundaryMatch, baselineResult.stdout);
+    const boundaryCount = Number(boundaryMatch[1]);
+    assert.ok(boundaryCount >= 10, 'expected rollback and terminal-archive durability boundaries');
+
+    for (let boundary = 1; boundary <= boundaryCount; boundary += 1) {
+      const target = createApplyingRecoveryFixture(t, mode, 'crash-' + boundary);
+      const killed = runRecoveryChild(target, boundary);
+      assert.equal(killed.signal, 'SIGKILL',
+        mode + ' recovery boundary ' + boundary + ' did not terminate: ' + killed.stderr);
+      const activePath = path.join(target.agentDataDirectory, 'restore-journal.json');
+      if (fs.existsSync(activePath)) {
+        const repeatedKill = runRecoveryChild(target, 1);
+        assert.equal(repeatedKill.signal, 'SIGKILL',
+          mode + ' repeated recovery interruption did not terminate: ' + repeatedKill.stderr);
+      }
+      runStartupRecoveryGate({
+        repoRoot: target.repoRoot,
+        ownerDataRoot: target.ownerDataRoot,
+        config: {
+          persistenceMode: 'json', defaultTenantId: 'tenant-a',
+          dataFile: target.dataFile, agentDataDirectory: target.agentDataDirectory
+        },
+        persistenceMode: 'json'
+      });
+      const allBefore = Object.entries(target.targetPaths).every(([key, file]) => {
+        const expected = target.exists[key] ? target.before[key] : null;
+        return expected === null
+          ? !fs.existsSync(file)
+          : fs.existsSync(file) && fs.readFileSync(file).equals(expected);
+      });
+      assert.ok(allBefore, mode + ' recovery boundary ' + boundary + ' did not restore every before-image');
+      assert.equal(fs.existsSync(activePath), false);
+      const receiptPath = path.join(target.stageDir, 'final-journal.json');
+      assert.equal(fs.existsSync(receiptPath), true);
+      const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+      assert.equal(receipt.version, 2);
+      assert.equal(receipt.state, 'ROLLED_BACK');
+      assert.equal(receipt.progress.length, 4);
     }
   }
 });

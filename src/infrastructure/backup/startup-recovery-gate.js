@@ -151,7 +151,7 @@ function inspectRecoveryJournals({ repoRoot, config, ownerDataRoot }) {
       try { parsed = JSON.parse(bytes.toString('utf8')); }
       catch {
         return { present: true, path: filePath, size: stat.size,
-          mode: stat.mode & 0o7777, valid: false,
+          mode: stat.mode & 0o7777, parsed: false,
           schema: null, checksum: null, errorCode: 'BACKUP_RECOVERY_JOURNAL_INVALID' };
       }
       const schema = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
@@ -168,7 +168,7 @@ function inspectRecoveryJournals({ repoRoot, config, ownerDataRoot }) {
         present: true, path: filePath, size: stat.size, mode: stat.mode & 0o7777,
         schema,
         checksum: parsed && typeof parsed.checksum === 'string' ? parsed.checksum : null,
-        valid: Boolean(schema)
+        parsed: Boolean(schema)
       };
     } finally {
       if (descriptor !== undefined) fs.closeSync(descriptor);

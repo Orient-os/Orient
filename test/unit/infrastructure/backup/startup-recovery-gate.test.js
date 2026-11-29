@@ -194,7 +194,7 @@ test('read-only inspection reports memory transaction journal schema and checksu
     repoRoot: state.repoRoot, ownerDataRoot: state.ownerDataRoot, config: state.config
   });
   assert.equal(result.journals.memory.present, true);
-  assert.equal(result.journals.memory.valid, true);
+  assert.equal(result.journals.memory.parsed, true);
   assert.equal(result.journals.memory.schema.version, 1);
   assert.equal(result.journals.memory.schema.phase, 'prepared');
   assert.equal(result.journals.memory.schema.snapshotCount, 1);

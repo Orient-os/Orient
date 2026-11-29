@@ -883,19 +883,17 @@ test('a concurrent restore process is rejected by the shared maintenance lock', 
   const { acquireMaintenanceLock } = require('../../../../src/infrastructure/backup/maintenance-lock');
   const lock = acquireMaintenanceLock({ repoRoot: target.repoRoot, kind: 'maintenance' });
   try {
+    const lockModule = path.resolve(__dirname, '../../../../src/infrastructure/backup/maintenance-lock.js');
     const script = [
-      "const { acquireMaintenanceLock } = require(process.env.ORIENT_LOCK_MODULE);",
+      "const { acquireMaintenanceLock } = require(" + JSON.stringify(lockModule) + ");",
       "try { acquireMaintenanceLock({ repoRoot: process.env.ORIENT_TARGET_REPO, kind: 'maintenance' }); process.exit(0); }",
       "catch (error) { process.stderr.write(error.code || error.message); process.exit(9); }"
     ].join('\\n');
     const result = spawnSync(process.execPath, ['-e', script], {
       encoding: 'utf8',
-      env: { ...process.env,
-        ORIENT_LOCK_MODULE: path.resolve(__dirname, '../../../../src/infrastructure/backup/maintenance-lock.js'),
-        ORIENT_TARGET_REPO: target.repoRoot
-      }
+      env: { ...process.env, ORIENT_TARGET_REPO: target.repoRoot }
     });
-    assert.equal(result.status, 9);
+    assert.equal(result.status, 9, result.error?.message || result.stderr + result.stdout);
     assert.match(result.stderr, /BACKUP_IN_PROGRESS/);
   } finally {
     lock.release();

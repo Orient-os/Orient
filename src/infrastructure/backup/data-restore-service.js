@@ -907,7 +907,6 @@ function removeActiveJournal(context, restoreId) {
 }
 
 function verifyTargetsAgainstJournal(context, journal, expectedState) {
-  const directory = stageDirectory(context.agentDataDirectory, journal.restoreId);
   for (const target of journal.targets) {
     let expectedHash;
     let shouldExist;
@@ -931,15 +930,6 @@ function verifyTargetsAgainstJournal(context, journal, expectedState) {
     if (!current || sha256(current).toString('hex') !== expectedHash) {
       fail('BACKUP_RESTORE_TARGET_STATE_MISMATCH',
         'A restore target does not match the journaled SHA-256: ' + target.path);
-    }
-    if (expectedState === 'before' && target.existed &&
-        pathEntryExists(path.join(directory, target.beforeFile))) {
-      const before = readStageFile(path.join(directory, target.beforeFile),
-        target.beforeSize, target.beforeSha256);
-      if (!current.equals(before)) {
-        fail('BACKUP_RESTORE_TARGET_STATE_MISMATCH',
-          'A restore target does not match its verified before-image: ' + target.path);
-      }
     }
   }
 }

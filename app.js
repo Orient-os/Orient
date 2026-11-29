@@ -132,6 +132,13 @@ const createAgentRoutes =
 const createServer =
   require('./src/interfaces/http/server');
 
+// Resolve owner storage and acquire the shared process barrier before any
+// persistence adapter, journal recovery, repository migration, or owner store.
+const { resolveOwnerDataRoot } = require('./src/core/config/owner-data-root');
+const { acquireMaintenanceLock } = require('./src/infrastructure/backup/maintenance-lock');
+const websiteDataDir = resolveOwnerDataRoot({ repoRoot: __dirname });
+const maintenanceLock = acquireMaintenanceLock({ repoRoot: __dirname, kind: 'runtime' });
+
 // Select the persistence adapter before constructing memory services so the
 // configured SQLite mode is the actual source of memory and audit data.
 // Persistence adapter was initialized before memory service composition.
@@ -184,7 +191,6 @@ const accessAuditRepository =
     require('path').join(config.agentDataDirectory, 'access-audit.jsonl')
   );
 
-const websiteDataDir = process.env.ORIENT_DATA_DIR || path.join(__dirname, '.orient-data');
 const ownerBootstrapPassword = process.env.ORIENT_OWNER_BOOTSTRAP_PASSWORD || process.env.ORIENT_OWNER_PASSWORD;
 const ownerEmail = (process.env.ORIENT_OWNER_EMAIL || 'elsaadani40@gmail.com').trim().toLowerCase();
 const ownerStateFile = path.join(websiteDataDir, 'owner.json');
@@ -591,6 +597,9 @@ start().catch(async (error) => {
       });
     }
   });
+  try { maintenanceLock.release(); } catch (releaseError) {
+    logger.error('Maintenance lock release failed', { code: releaseError?.code || 'BACKUP_LOCK_RELEASE_FAILED' });
+  }
   process.exitCode = 1;
 });
 
@@ -620,6 +629,10 @@ function shutdown(signal) {
     logger
   })).then((failures) => {
     clearTimeout(forceExit);
+    try { maintenanceLock.release(); } catch (error) {
+      logger.error('Maintenance lock release failed', { code: error?.code || 'BACKUP_LOCK_RELEASE_FAILED' });
+      failures.push({ stage: 'maintenance-lock', error });
+    }
     process.exit(failures.length > 0 ? 1 : 0);
   }).catch((error) => {
     clearTimeout(forceExit);

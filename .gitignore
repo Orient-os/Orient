@@ -16,6 +16,7 @@ secrets/
 *.crt
 
 # Local runtime state and user data
+.orient-data/
 data/
 memories.json
 orient-one/
@@ -24,6 +25,7 @@ orient-one/
 *.db
 
 # Logs and temporary files
+/orient.log
 *.log
 *.tmp
 .DS_Store

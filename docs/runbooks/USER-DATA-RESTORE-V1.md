@@ -1,10 +1,10 @@
 # ORIENT User Data Restore v1
 
-**Status:** B2 implementation is under review in draft PR #436. Do not treat restore as released until the PR is approved, all required CI and acceptance evidence passes on its final HEAD, and it is merged.
+**Status:** B2 was merged in PR #436. Follow-up hardening for restore temporary ownership and conservative runtime detection is reviewed separately; do not treat any follow-up as released before its own PR is approved, required CI and acceptance evidence passes on its final HEAD, and it is merged.
 
 ## Supported environment
 
-- Native Linux only. Android, Termux, proot, Windows, and macOS are unsupported.
+- Native Linux only. Android, Termux, proot, Windows, and macOS are unsupported. Restore checks environment markers, kernel metadata, `/proc` mount information, and known filesystem markers; unclear or inconsistent evidence is rejected before data access. This is detection, not a guarantee against a runtime that can spoof those signals.
 - JSON persistence only. SQLite and PostgreSQL restore are rejected before data-file access.
 - Repository data and the configured owner data root must be separate, non-overlapping directories on the same filesystem.
 - The Runtime, standalone website, workers, and every other ORIENT writer must be stopped before restore. The shared maintenance lock rejects cooperating ORIENT processes; it cannot stop an external process that ignores the lock.
@@ -65,7 +65,7 @@ Restore Journal v1 remains readable exactly as written: it has no per-file progr
 
 For each v2 target, restore first verifies that the live target still matches its before-image, durably records `STARTED`, writes and fsyncs an exclusive same-directory target temporary, renames it over the target, fsyncs the target directory, verifies the resulting payload hash, and durably records `APPLIED` before starting the next target. Recovery reconciles the durable progress state with the live before/after hashes. A third state or an impossible progress/hash combination blocks recovery without overwriting the target. During rollback, an already-restored before-image is skipped. When a target did not exist before restore, rollback removes it only when its current contents match the recorded payload hash; an absent target is already restored, and any other contents stop rollback.
 
-If an apply is interrupted or fails, recovery restores and verifies every before-image. If the restore reaches COMMITTED, recovery finalizes the completion receipt and never rolls committed data back. Recovery is idempotent; an unknown or corrupt journal, unsafe temporary, conflicting journal, or unverified rollback blocks startup rather than guessing.
+If an apply is interrupted or fails, recovery restores and verifies every before-image. If the restore reaches COMMITTED, recovery finalizes the completion receipt and never rolls committed data back. Recovery is idempotent; an unknown or corrupt journal, unsafe temporary, conflicting journal, or unverified rollback blocks startup rather than guessing. Journal temporary files are removed only when a validated active restore journal authorizes the same `restoreId`. If no such active record exists, a matching temporary is preserved and startup is blocked; filename shape alone never authorizes deletion.
 
 The Runtime and standalone website inspect both recovery journals under the maintenance lock before creating persistence adapters, repositories, or listeners. If both `restore-journal.json` and `memory-transaction-journal.json` exist, startup fails closed without changing either journal. Use the read-only inspection command to see the paths and state. Do not manually delete journals or temporary files. The maintenance-lock recovery command repairs only the maintenance lock; it does not repair restore or memory journals.
 
@@ -91,4 +91,4 @@ The target owner's identity bytes are verified unchanged across restore. The arc
 
 The implementation includes unit coverage for archive integrity, tenant/scope validation, destination empty-state, owner password verification, real owner bootstrap/login/password rotation, journal recovery, and a SIGKILL sweep across instrumented filesystem durability operations. CI evidence must be read from the final PR HEAD; a green run on an earlier commit is not evidence for a later change.
 
-The SIGKILL sweep is not a physical power-loss test. Directory-fsync behavior, storage-controller caches, filesystem-specific crash semantics, and recovery after actual device power loss remain unproven on every supported target filesystem. No physical-device or Termux restore test is claimed. Cross-filesystem roots are rejected; a dedicated multi-device mount fixture has not yet been demonstrated in CI.
+The SIGKILL sweep is not a physical power-loss test. Directory-fsync behavior, storage-controller caches, filesystem-specific crash semantics, and recovery after actual device power loss remain unproven on every supported target filesystem. No physical-device or Termux restore test is claimed. Conservative platform checks improve detection but cannot prove that a sufficiently capable runtime has not spoofed environment, kernel, procfs, or filesystem evidence. Cross-filesystem roots are rejected; a dedicated multi-device mount fixture has not yet been demonstrated in CI.

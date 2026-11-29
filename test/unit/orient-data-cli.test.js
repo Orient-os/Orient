@@ -26,6 +26,7 @@ const sourceFiles = new Map([
   'src/core/config/owner-data-root.js',
   'src/infrastructure/backup/data-export-service.js',
   'src/infrastructure/backup/maintenance-lock.js',
+  'src/infrastructure/backup/restore-platform-guard.js',
   'package.json'
 ].map(relativePath => [relativePath, fs.readFileSync(path.join(repoRoot, relativePath))]));
 
@@ -40,6 +41,10 @@ function createCliSnapshot(t) {
   fs.mkdirSync(configDirectory, { recursive: true });
   fs.writeFileSync(path.join(configDirectory, 'owner-data-root.js'),
     sourceFiles.get('src/core/config/owner-data-root.js'));
+  const backupDirectory = path.join(snapshotRoot, 'src', 'infrastructure', 'backup');
+  fs.mkdirSync(backupDirectory, { recursive: true });
+  fs.writeFileSync(path.join(backupDirectory, 'restore-platform-guard.js'),
+    sourceFiles.get('src/infrastructure/backup/restore-platform-guard.js'));
   return snapshotPath;
 }
 

@@ -828,22 +828,8 @@ function cleanupJournalTemps(context, journal) {
       fail('BACKUP_RESTORE_TEMP_UNSAFE',
         'A restore journal temporary file failed ownership or type verification');
     }
-    const bytes = readRegularFile(filePath, MAX_JOURNAL_BYTES);
-    let temporary;
-    try {
-      temporary = JSON.parse(decodeUtf8Strict(bytes, 'BACKUP_RESTORE_JOURNAL_INVALID', 'Restore journal temporary'));
-    } catch {
-      fail('BACKUP_RESTORE_TEMP_UNSAFE', 'A restore journal temporary is not a valid journal');
-    }
-    const validated = validateJournal(temporary, context);
-    if (validated.restoreId !== active.restoreId ||
-        validated.sequence !== active.sequence + 1 ||
-        validated.archiveSha256 !== active.archiveSha256 ||
-        validated.tenantId !== active.tenantId ||
-        canonicalStringify(validated.targets) !== canonicalStringify(active.targets)) {
-      fail('BACKUP_RESTORE_TEMP_UNSAFE',
-        'A restore journal temporary does not belong to the validated active restore transition');
-    }
+    // The active journal and exact next sequence authorize this crash artifact.
+    // Its contents may be partial if the process died during the write.
     const current = fs.lstatSync(filePath);
     if (current.dev !== stat.dev || current.ino !== stat.ino ||
         current.size !== stat.size || current.mtimeMs !== stat.mtimeMs ||

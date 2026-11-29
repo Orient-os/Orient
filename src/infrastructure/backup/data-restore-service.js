@@ -795,10 +795,12 @@ function restoreBeforeImages(context, journal) {
 function cleanupJournalTemps(context, journal) {
   const activePath = journalPath(context.agentDataDirectory);
   const hasActiveJournal = pathEntryExists(activePath);
+  let active = null;
   if (hasActiveJournal) {
-    const active = readJournal(context);
-    if (active.restoreId !== journal.restoreId) {
-      fail('BACKUP_RESTORE_JOURNAL_OWNERSHIP_LOST', 'A different restore owns the active journal; temporary cleanup refused');
+    active = readJournal(context);
+    if (active.restoreId !== journal.restoreId || active.sequence !== journal.sequence) {
+      fail('BACKUP_RESTORE_JOURNAL_OWNERSHIP_LOST',
+        'The validated active journal does not authorize this restore id and sequence; temporary cleanup refused');
     }
   }
   const prefix = '.restore-journal.' + journal.restoreId + '.';
@@ -807,19 +809,47 @@ function cleanupJournalTemps(context, journal) {
   catch (error) { if (error.code === 'ENOENT') return; throw error; }
   const candidates = names.filter(name => name.startsWith(prefix));
   if (!hasActiveJournal && candidates.length) {
-    fail('BACKUP_RESTORE_TEMP_UNOWNED', 'Restore journal temporaries cannot be cleaned without a validated active journal for the same restore id');
+    fail('BACKUP_RESTORE_TEMP_UNOWNED',
+      'Restore journal temporaries cannot be cleaned without a validated active journal for the same restore id');
   }
+  const expectedName = active
+    ? makeJournalFile({ restoreId: active.restoreId, sequence: active.sequence + 1 })
+    : null;
   for (const name of candidates) {
-    if (!name.startsWith(prefix)) continue;
-    if (!name.endsWith('.tmp')) fail('BACKUP_RESTORE_TEMP_UNSAFE', 'An unexpected restore journal artifact blocks cleanup');
-    const sequence = name.slice(prefix.length, -4);
-    if (!/^\d+$/.test(sequence)) fail('BACKUP_RESTORE_TEMP_UNSAFE', 'A restore journal temporary has an invalid sequence name');
+    if (name !== expectedName) {
+      fail('BACKUP_RESTORE_TEMP_UNEXPECTED',
+        'A restore journal temporary is not the exact next sequence authorized by the active journal');
+    }
     const filePath = path.join(context.agentDataDirectory, name);
     const stat = fs.lstatSync(filePath);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 ||
         (typeof process.getuid === 'function' && stat.uid !== process.getuid()) ||
         (process.platform !== 'win32' && (stat.mode & 0o7777) !== 0o600)) {
-      fail('BACKUP_RESTORE_TEMP_UNSAFE', 'A restore journal temporary file failed ownership or type verification');
+      fail('BACKUP_RESTORE_TEMP_UNSAFE',
+        'A restore journal temporary file failed ownership or type verification');
+    }
+    const bytes = readRegularFile(filePath, MAX_JOURNAL_BYTES);
+    let temporary;
+    try {
+      temporary = JSON.parse(decodeUtf8Strict(bytes, 'BACKUP_RESTORE_JOURNAL_INVALID', 'Restore journal temporary'));
+    } catch {
+      fail('BACKUP_RESTORE_TEMP_UNSAFE', 'A restore journal temporary is not a valid journal');
+    }
+    const validated = validateJournal(temporary, context);
+    if (validated.restoreId !== active.restoreId ||
+        validated.sequence !== active.sequence + 1 ||
+        validated.archiveSha256 !== active.archiveSha256 ||
+        validated.tenantId !== active.tenantId ||
+        canonicalStringify(validated.targets) !== canonicalStringify(active.targets)) {
+      fail('BACKUP_RESTORE_TEMP_UNSAFE',
+        'A restore journal temporary does not belong to the validated active restore transition');
+    }
+    const current = fs.lstatSync(filePath);
+    if (current.dev !== stat.dev || current.ino !== stat.ino ||
+        current.size !== stat.size || current.mtimeMs !== stat.mtimeMs ||
+        current.ctimeMs !== stat.ctimeMs) {
+      fail('BACKUP_RESTORE_TEMP_UNSAFE',
+        'A restore journal temporary changed during verification');
     }
     fs.unlinkSync(filePath);
     syncDirectory(context.agentDataDirectory);

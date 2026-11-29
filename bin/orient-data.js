@@ -3,7 +3,6 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { assertRestorePlatformSupported } = require('../src/infrastructure/backup/restore-platform-guard');
 
 const repoRoot = path.resolve(__dirname, '..');
 
@@ -29,9 +28,16 @@ function assertExportSupportedBeforeIo() {
 }
 
 function assertRestoreSupportedBeforeIo() {
-  // Conservative checks across environment markers, kernel, procfs, and filesystem paths.
-  // These checks improve detection; they are not proof against spoofing.
-  assertRestorePlatformSupported();
+  if (process.platform !== 'linux' ||
+      process.env.ANDROID_ROOT || process.env.ANDROID_DATA || process.env.ANDROID_ART_ROOT ||
+      process.env.ANDROID_I18N_ROOT || process.env.ANDROID_RUNTIME_ROOT ||
+      process.env.PROOT_ROOT || process.env.PROOT_TMP_DIR || process.env.PROOT_LOADER ||
+      process.env.PROOT_LOADER_PATH || process.env.PROOT_LOADER_32 || process.env.PROOT_LOADER_64 ||
+      process.env.PROOT_NO_SECCOMP || process.env.TERMUX_VERSION ||
+      (process.env.PREFIX && process.env.PREFIX.includes('/com.termux'))) {
+    fail('BACKUP_PLATFORM_UNSUPPORTED',
+      'User Data Restore v1 supports native Linux only; Android, Termux, and proot are unsupported. No files were read or changed.');
+  }
   const engine = process.env.ORIENT_PERSISTENCE || 'json';
   if (engine !== 'json') {
     fail('BACKUP_STORAGE_ENGINE_UNSUPPORTED',

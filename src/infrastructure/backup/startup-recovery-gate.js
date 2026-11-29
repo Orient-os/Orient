@@ -47,20 +47,51 @@ function inspectJournalFile(filePath, expectedStat = null) {
   }
 }
 
-function rejectOrphanJournalTemps(agentDataDirectory) {
+function cleanupOrphanJournalTemps(agentDataDirectory, { allowCleanup = true } = {}) {
   const prefix = '.restore-journal.';
   const names = fs.readdirSync(agentDataDirectory);
+  let removed = 0;
   for (const name of names) {
     if (!name.startsWith(prefix) || !name.endsWith('.tmp')) continue;
-    const filePath = path.join(agentDataDirectory, name);
+    if (!allowCleanup) {
+      fail('BACKUP_RESTORE_JOURNAL_TEMP_UNEXPECTED', 'A restore-journal temporary for an unrelated restore id blocks startup: ' + path.join(agentDataDirectory, name));
+    }
     const match = /^\.restore-journal\.([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.(\d+)\.tmp$/i.exec(name);
     if (!match) {
-      fail('BACKUP_RESTORE_JOURNAL_TEMP_UNSAFE', 'An unrecognized restore-journal temporary file blocks startup: ' + filePath);
+      fail('BACKUP_RESTORE_JOURNAL_TEMP_UNSAFE', 'An unrecognized restore-journal temporary file blocks startup: ' + path.join(agentDataDirectory, name));
     }
-    // No active journal exists at this point, so no restoreId can authorize deletion.
-    fail('BACKUP_RESTORE_JOURNAL_TEMP_UNOWNED', 'A restore-journal temporary has no validated active restore record and was preserved: ' + filePath);
+    const filePath = path.join(agentDataDirectory, name);
+    let descriptor;
+    try {
+      descriptor = fs.openSync(filePath,
+        fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+      const stat = fs.fstatSync(descriptor);
+      if (!stat.isFile() || stat.nlink !== 1 ||
+          (typeof process.getuid === 'function' && stat.uid !== process.getuid()) ||
+          stat.size > MAX_JOURNAL_BYTES ||
+          (process.platform !== 'win32' && (stat.mode & 0o7777) !== 0o600)) {
+        fail('BACKUP_RESTORE_JOURNAL_TEMP_UNSAFE', 'A restore-journal temporary file failed ownership, type, or permission checks');
+      }
+      const current = fs.lstatSync(filePath);
+      if (current.dev !== stat.dev || current.ino !== stat.ino) {
+        fail('BACKUP_RESTORE_JOURNAL_TEMP_UNSAFE', 'A restore-journal temporary file changed while being inspected');
+      }
+    } catch (error) {
+      if (error.code === 'ELOOP' || error.code === 'EMLINK' || error.code === 'ENOENT') {
+        fail('BACKUP_RESTORE_JOURNAL_TEMP_UNSAFE', 'A restore-journal temporary file is unsafe or changed while being inspected');
+      }
+      throw error;
+    } finally {
+      if (descriptor !== undefined) fs.closeSync(descriptor);
+    }
+    fs.unlinkSync(filePath);
+    removed += 1;
   }
-  return 0;
+  if (removed) {
+    const directoryFd = fs.openSync(agentDataDirectory, 'r');
+    try { fs.fsyncSync(directoryFd); } finally { fs.closeSync(directoryFd); }
+  }
+  return removed;
 }
 
 function describeJournalPaths({ restoreJournalPath, memoryJournalPath, repoRoot, ownerDataRoot }) {
@@ -245,7 +276,7 @@ function runStartupRecoveryGate({
     }
   }
 
-  rejectOrphanJournalTemps(config.agentDataDirectory);
+  cleanupOrphanJournalTemps(config.agentDataDirectory, { allowCleanup: !restorePresent });
 
   const remainingMemory = inspectJournalFile(memoryJournalPath);
   if (remainingMemory.present) {
@@ -266,4 +297,4 @@ function runStartupRecoveryGate({
   return { recovered: false, journal: null };
 }
 
-module.exports = { runStartupRecoveryGate, inspectRecoveryJournals, inspectJournalFile, describeJournalPaths, rejectOrphanJournalTemps };
+module.exports = { runStartupRecoveryGate, inspectRecoveryJournals, inspectJournalFile, describeJournalPaths, cleanupOrphanJournalTemps };

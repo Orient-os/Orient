@@ -21,6 +21,12 @@ function fixture(t, options = {}) {
   return { rootPath, release };
 }
 
+test('accepts the actual Linux CI host when its kernel and proc evidence are consistent', t => {
+  if (process.platform !== 'linux') return t.skip('native Linux runtime detection is exercised on Linux CI');
+  const result = inspectRestorePlatform();
+  assert.equal(result.supported, true, result.reason);
+});
+
 test('accepts a consistent native Linux kernel and proc fixture', t => {
   const state = fixture(t);
   const result = inspectRestorePlatform({

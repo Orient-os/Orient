@@ -876,27 +876,54 @@ test('SIGKILL during rollback leaves a recoverable journal and restores all befo
   assert.equal(fs.existsSync(path.join(target.stageDir, 'final-journal.json')), true);
 });
 
-test('a concurrent restore process is rejected by the shared maintenance lock', t => {
+test('a concurrent restore CLI attempt is rejected by the shared maintenance lock', t => {
   if (process.platform !== 'linux') return t.skip('maintenance lock concurrency fixture requires Linux');
   const source = fixture(t);
   const target = targetFixture(source);
+  const repoRoot = path.resolve(__dirname, '../../../../');
+  fs.mkdirSync(path.join(target.repoRoot, 'bin'), { recursive: true });
+  fs.cpSync(path.join(repoRoot, 'src'), path.join(target.repoRoot, 'src'), { recursive: true });
+  fs.copyFileSync(path.join(repoRoot, 'bin', 'orient-data.js'),
+    path.join(target.repoRoot, 'bin', 'orient-data.js'));
+  const cliPath = path.join(target.repoRoot, 'bin', 'orient-data.js');
   const { acquireMaintenanceLock } = require('../../../../src/infrastructure/backup/maintenance-lock');
   const lock = acquireMaintenanceLock({ repoRoot: target.repoRoot, kind: 'maintenance' });
   try {
-    const script = [
-      "const { acquireMaintenanceLock } = require(process.env.ORIENT_LOCK_MODULE);",
-      "try { acquireMaintenanceLock({ repoRoot: process.env.ORIENT_TARGET_REPO, kind: 'maintenance' }); process.exit(0); }",
-      "catch (error) { process.stderr.write(error.code || error.message); process.exit(9); }"
+    const python = [
+      'import os, pty, select, subprocess, sys, time',
+      'master, slave = pty.openpty()',
+      'proc = subprocess.Popen([sys.argv[1], sys.argv[2], "restore", sys.argv[3]], stdin=slave, stdout=slave, stderr=slave, close_fds=True, env=os.environ.copy())',
+      'os.close(slave)',
+      'output = bytearray()',
+      'deadline = time.monotonic() + 10',
+      'while b"Current owner password" not in output and proc.poll() is None and time.monotonic() < deadline:',
+      '    ready, _, _ = select.select([master], [], [], 0.1)',
+      '    if ready:',
+      '        try: output.extend(os.read(master, 4096))',
+      '        except OSError: break',
+      'os.write(master, sys.argv[4].encode() + b"\\\\n")',
+      'while proc.poll() is None:',
+      '    ready, _, _ = select.select([master], [], [], 0.1)',
+      '    if ready:',
+      '        try: output.extend(os.read(master, 4096))',
+      '        except OSError: break',
+      'try:',
+      '    while True: output.extend(os.read(master, 4096))',
+      'except OSError: pass',
+      'os.close(master)',
+      'sys.stdout.buffer.write(output)',
+      'sys.exit(proc.returncode if proc.returncode is not None else 124)'
     ].join('\n');
-    const result = spawnSync(process.execPath, ['-e', script], {
-      encoding: 'utf8',
-      env: { ...process.env,
-        ORIENT_LOCK_MODULE: path.resolve(__dirname, '../../../../src/infrastructure/backup/maintenance-lock.js'),
-        ORIENT_TARGET_REPO: target.repoRoot
-      }
+    const result = spawnSync('python3', ['-c', python, process.execPath, cliPath,
+      source.archivePath, target.password], {
+      encoding: 'utf8', timeout: 15000,
+      env: { ...process.env, NODE_PATH: path.join(repoRoot, 'node_modules'),
+        ORIENT_DATA_DIR: target.ownerDataRoot, ORIENT_PERSISTENCE: 'json',
+        ORIENT_TENANT_ID: 'tenant-a' }
     });
-    assert.equal(result.status, 9);
-    assert.match(result.stderr, /BACKUP_IN_PROGRESS/);
+    assert.notEqual(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout + result.stderr, /BACKUP_IN_PROGRESS/);
+    assert.equal(fs.existsSync(path.join(target.agentDataDirectory, '.orient-maintenance.lock')), true);
   } finally {
     lock.release();
   }

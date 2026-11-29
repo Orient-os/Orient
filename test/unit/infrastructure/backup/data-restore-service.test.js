@@ -511,7 +511,7 @@ test('restore CLI completes the owner-authenticated restore through a hidden TTY
     '        except OSError: break',
     'if b"Current owner password" in output and proc.poll() is None:',
     '    time.sleep(0.1)',
-    '    os.write(master, sys.argv[4].encode() + b"\n")',
+    '    os.write(master, sys.argv[4].encode() + b"\\n")',
     'while proc.poll() is None:',
     '    ready, _, _ = select.select([master], [], [], 0.2)',
     '    if ready:',
@@ -841,7 +841,7 @@ test('unapplied recovery fails closed when a target has moved to a third state',
   assert.throws(() => recoverRestoreJournal({ repoRoot: target.repoRoot,
     ownerDataRoot: target.ownerDataRoot, dataFile: target.dataFile,
     agentDataDirectory: target.agentDataDirectory, tenantId: 'tenant-a' }),
-  { code: 'BACKUP_RESTORE_TARGET_CHANGED' });
+  { code: 'BACKUP_RESTORE_TARGET_STATE_MISMATCH' });
   assert.equal(fs.existsSync(path.join(target.agentDataDirectory, 'restore-journal.json')), true);
 });
 

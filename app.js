@@ -108,6 +108,10 @@ const ModelRouter =
   require('./src/core/model/model-router');
 const ModelRoutingPolicy =
   require('./src/core/model/model-routing-policy');
+const ProviderConsentPolicy =
+  require('./src/core/model/provider-consent-policy');
+const ProviderConsentRepository =
+  require('./src/infrastructure/persistence/json/provider-consent.repository');
 const OllamaProvider =
   require('./src/infrastructure/model/ollama.provider');
 
@@ -363,9 +367,17 @@ const modelRoutingPolicy =
     allowRemote: false
   });
 
+const providerConsentRepository = new ProviderConsentRepository(
+  path.join(config.agentDataDirectory, 'provider-consent.json')
+);
+const providerConsentPolicy = new ProviderConsentPolicy({
+  repository: providerConsentRepository
+});
+
 const modelRouter =
   new ModelRouter({
-    policy: modelRoutingPolicy.asFunction()
+    policy: modelRoutingPolicy.asFunction(),
+    consentGate: providerConsentPolicy
   });
 
 if (config.modelProvider === 'ollama') {

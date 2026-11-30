@@ -14,7 +14,7 @@ class ModelRouter {
     if (!provider || !provider.id || typeof provider.complete !== 'function') throw new TypeError('Invalid model provider');
     if (this.#providers.has(provider.id)) throw new Error('Model provider already registered');
     this.#providers.set(provider.id, provider);
-    return Object.freeze({ id: provider.id });
+    return this.providerFor(provider.id);
   }
 
   list() {
@@ -44,11 +44,15 @@ class ModelRouter {
 
   route(request = {}) {
     const capable = [...this.#providers.values()].filter(provider => this.supports(provider, request));
-    const consented = capable.filter(provider => this.consentAllowed(provider));
+    const consented = [];
+    const denied = [];
+    for (const provider of capable) {
+      if (this.consentAllowed(provider)) consented.push(provider);
+      else if (provider.locality !== 'local') denied.push(provider);
+    }
     const candidates = consented.filter(provider => this.policy(provider, request) !== false);
     if (!candidates.length) {
-      const denied = capable.find(provider => provider.locality !== 'local' && !this.consentAllowed(provider));
-      if (denied) throw this.consentError(denied.id);
+      if (denied.length) throw this.consentError(denied[0].id);
       throw Object.assign(new Error('No model provider satisfies the routing policy'), { code: 'MODEL_ROUTE_UNAVAILABLE' });
     }
     const selected = candidates.sort((a, b) => this.score(b, request) - this.score(a, request))[0];

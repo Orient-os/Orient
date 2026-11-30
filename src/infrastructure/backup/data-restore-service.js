@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { TextDecoder } = require('node:util');
+const { assertRestorePlatformSupported } = require('./restore-platform-guard');
 const {
   MAGIC, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES, MAX_MANIFEST_BYTES, MAX_ENTRIES,
   readRegularFile, validateOwnedRecords, assertDataRootLayout
@@ -492,10 +493,10 @@ function makeJournalFile({ restoreId, sequence }) {
   return '.restore-journal.' + restoreId + '.' + sequence + '.tmp';
 }
 
-function writeJournal(agentDataDirectory, journal) {
-  // A process may have died after creating/fsyncing the exact next-sequence temp.
-  // Remove only verified temporary files for this restore id before reusing a sequence.
-  cleanupJournalTemps({ agentDataDirectory }, journal);
+function writeJournal(context, journal) {
+  const agentDataDirectory = context.agentDataDirectory;
+  // Reuse a temporary only when a validated active journal owns this restore id.
+  cleanupJournalTemps(context, journal);
   const activePath = journalPath(agentDataDirectory);
   const next = withChecksum({ ...journal, sequence: journal.sequence + 1 });
   const temporary = path.join(agentDataDirectory, makeJournalFile({
@@ -793,21 +794,49 @@ function restoreBeforeImages(context, journal) {
   }
 }
 function cleanupJournalTemps(context, journal) {
+  const activePath = journalPath(context.agentDataDirectory);
+  const hasActiveJournal = pathEntryExists(activePath);
+  let active = null;
+  if (hasActiveJournal) {
+    active = readJournal(context);
+    if (active.restoreId !== journal.restoreId || active.sequence !== journal.sequence) {
+      fail('BACKUP_RESTORE_JOURNAL_OWNERSHIP_LOST',
+        'The validated active journal does not authorize this restore id and sequence; temporary cleanup refused');
+    }
+  }
   const prefix = '.restore-journal.' + journal.restoreId + '.';
   let names;
   try { names = fs.readdirSync(context.agentDataDirectory); }
   catch (error) { if (error.code === 'ENOENT') return; throw error; }
-  for (const name of names) {
-    if (!name.startsWith(prefix)) continue;
-    if (!name.endsWith('.tmp')) fail('BACKUP_RESTORE_TEMP_UNSAFE', 'An unexpected restore journal artifact blocks cleanup');
-    const sequence = name.slice(prefix.length, -4);
-    if (!/^\d+$/.test(sequence)) fail('BACKUP_RESTORE_TEMP_UNSAFE', 'A restore journal temporary has an invalid sequence name');
+  const candidates = names.filter(name => name.startsWith(prefix));
+  if (!hasActiveJournal && candidates.length) {
+    fail('BACKUP_RESTORE_TEMP_UNOWNED',
+      'Restore journal temporaries cannot be cleaned without a validated active journal for the same restore id');
+  }
+  const expectedName = active
+    ? makeJournalFile({ restoreId: active.restoreId, sequence: active.sequence + 1 })
+    : null;
+  for (const name of candidates) {
+    if (name !== expectedName) {
+      fail('BACKUP_RESTORE_TEMP_UNEXPECTED',
+        'A restore journal temporary is not the exact next sequence authorized by the active journal');
+    }
     const filePath = path.join(context.agentDataDirectory, name);
     const stat = fs.lstatSync(filePath);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 ||
         (typeof process.getuid === 'function' && stat.uid !== process.getuid()) ||
         (process.platform !== 'win32' && (stat.mode & 0o7777) !== 0o600)) {
-      fail('BACKUP_RESTORE_TEMP_UNSAFE', 'A restore journal temporary file failed ownership or type verification');
+      fail('BACKUP_RESTORE_TEMP_UNSAFE',
+        'A restore journal temporary file failed ownership or type verification');
+    }
+    // The active journal and exact next sequence authorize this crash artifact.
+    // Its contents may be partial if the process died during the write.
+    const current = fs.lstatSync(filePath);
+    if (current.dev !== stat.dev || current.ino !== stat.ino ||
+        current.size !== stat.size || current.mtimeMs !== stat.mtimeMs ||
+        current.ctimeMs !== stat.ctimeMs) {
+      fail('BACKUP_RESTORE_TEMP_UNSAFE',
+        'A restore journal temporary changed during verification');
     }
     fs.unlinkSync(filePath);
     syncDirectory(context.agentDataDirectory);
@@ -935,6 +964,7 @@ function verifyTargetsAgainstJournal(context, journal, expectedState) {
 }
 
 function recoverRestoreJournal(context) {
+  assertRestorePlatformSupported();
   const journal = readJournal(context);
   const directory = stageDirectory(context.agentDataDirectory, journal.restoreId);
   const stageParent = stageRoot(context.agentDataDirectory);
@@ -946,7 +976,7 @@ function recoverRestoreJournal(context) {
     // These states precede APPLYING: prove every destination is still exactly at its
     // journaled before-image (including absence), then durably record ROLLED_BACK.
     verifyTargetsAgainstJournal(context, journal, 'before');
-    const rolledBack = writeJournal(context.agentDataDirectory, { ...journal, state: 'ROLLED_BACK' });
+    const rolledBack = writeJournal(context, { ...journal, state: 'ROLLED_BACK' });
     // VALIDATING can be interrupted before the per-restore directory exists.
     // Create its private receipt directory only after proving live targets unchanged.
     ensurePrivateDirectory(stageParent, agentStat.dev);
@@ -958,9 +988,9 @@ function recoverRestoreJournal(context) {
     assertProgressMatchesTargets(context, journal, journal.state);
     const rolling = journal.state === 'ROLLING_BACK'
       ? journal
-      : writeJournal(context.agentDataDirectory, { ...journal, state: 'ROLLING_BACK' });
+      : writeJournal(context, { ...journal, state: 'ROLLING_BACK' });
     restoreBeforeImages(context, rolling);
-    const rolledBack = writeJournal(context.agentDataDirectory, { ...rolling, state: 'ROLLED_BACK' });
+    const rolledBack = writeJournal(context, { ...rolling, state: 'ROLLED_BACK' });
     finalizeReceipt(context, rolledBack);
     return { recovered: true, action: 'rolled-back-incomplete-restore' };
   }
@@ -993,7 +1023,7 @@ function restoreArchive({
   repoRoot, ownerDataRoot, dataFile, agentDataDirectory, tenantId,
   archivePath, password
 }) {
-  if (process.platform !== 'linux') fail('BACKUP_PLATFORM_UNSUPPORTED', 'User Data Restore v1 is supported on Linux only');
+  assertRestorePlatformSupported();
   const context = buildContext({ repoRoot, ownerDataRoot, dataFile, agentDataDirectory, tenantId });
   const parsed = parseArchive(archivePath, tenantId);
   const inspected = inspectRestoreTargets({ ...context });
@@ -1030,10 +1060,10 @@ function restoreArchive({
     tenantId,
     targets
   };
-  journal = writeJournal(context.agentDataDirectory, journal);
+  journal = writeJournal(context, journal);
 
   try {
-    journal = writeJournal(context.agentDataDirectory, { ...journal, state: 'STAGING' });
+    journal = writeJournal(context, { ...journal, state: 'STAGING' });
     fs.mkdirSync(directory, { mode: 0o700 });
     fs.chmodSync(directory, 0o700);
     const stageStat = fs.lstatSync(directory);
@@ -1060,8 +1090,8 @@ function restoreArchive({
       }
     }
     syncDirectory(directory);
-    journal = writeJournal(context.agentDataDirectory, { ...journal, state: 'PREPARED' });
-    journal = writeJournal(context.agentDataDirectory, { ...journal, state: 'APPLYING' });
+    journal = writeJournal(context, { ...journal, state: 'PREPARED' });
+    journal = writeJournal(context, { ...journal, state: 'APPLYING' });
 
     for (const target of targets) {
       const payload = readStageFile(path.join(directory, target.payloadFile),
@@ -1077,7 +1107,7 @@ function restoreArchive({
         progress[progressIndex] = {
           ...progress[progressIndex], status: 'STARTED', startedSequence
         };
-        journal = writeJournal(context.agentDataDirectory, { ...journal, progress });
+        journal = writeJournal(context, { ...journal, progress });
       }
       atomicTargetWrite(target, payload, restoreId, journal.sequence + 1);
       const written = readOptionalRegularFile(target.path);
@@ -1090,14 +1120,14 @@ function restoreArchive({
         progress[progressIndex] = {
           ...progress[progressIndex], status: 'APPLIED', appliedSequence
         };
-        journal = writeJournal(context.agentDataDirectory, { ...journal, progress });
+        journal = writeJournal(context, { ...journal, progress });
       }
     }
     const afterIdentity = readRegularFile(identity.stateFile, MAX_OWNER_STATE_BYTES);
     if (sha256(afterIdentity).toString('hex') !== identity.identitySha256) {
       fail('BACKUP_RESTORE_OWNER_IDENTITY_CHANGED', 'Owner identity changed during restore; refusing to mark the restore committed');
     }
-    journal = writeJournal(context.agentDataDirectory, { ...journal, state: 'COMMITTED' });
+    journal = writeJournal(context, { ...journal, state: 'COMMITTED' });
     finalizeReceipt(context, journal);
     return {
       ok: true, restoreId, archiveSha256: parsed.archiveSha256,
@@ -1123,9 +1153,9 @@ function restoreArchive({
         assertProgressMatchesTargets(context, current, current.state);
         const rolling = current.state === 'ROLLING_BACK'
           ? current
-          : writeJournal(context.agentDataDirectory, { ...current, state: 'ROLLING_BACK' });
+          : writeJournal(context, { ...current, state: 'ROLLING_BACK' });
         restoreBeforeImages(context, rolling);
-        const rolledBack = writeJournal(context.agentDataDirectory, { ...rolling, state: 'ROLLED_BACK' });
+        const rolledBack = writeJournal(context, { ...rolling, state: 'ROLLED_BACK' });
         finalizeReceipt(context, rolledBack);
       } catch (rollbackError) {
         const fatal = new Error('Restore failed and rollback could not be verified; startup must remain blocked');
@@ -1157,5 +1187,5 @@ module.exports = {
   parseArchive, inspectRestoreTargets, inspectRestoreJournal, validateProfile, validateChat,
   verifyOwnerPasswordReadOnly, restoreArchive, recoverRestoreJournal,
   canonicalStringify, withChecksum, verifyJournalChecksum, validateJournal,
-  DEFAULT_PROFILE, DEFAULT_CHAT
+  DEFAULT_PROFILE, DEFAULT_CHAT, cleanupJournalTemps
 };

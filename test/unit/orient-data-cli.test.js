@@ -26,6 +26,7 @@ const sourceFiles = new Map([
   'src/core/config/owner-data-root.js',
   'src/infrastructure/backup/data-export-service.js',
   'src/infrastructure/backup/maintenance-lock.js',
+  'src/infrastructure/backup/restore-platform-guard.js',
   'package.json'
 ].map(relativePath => [relativePath, fs.readFileSync(path.join(repoRoot, relativePath))]));
 
@@ -40,6 +41,10 @@ function createCliSnapshot(t) {
   fs.mkdirSync(configDirectory, { recursive: true });
   fs.writeFileSync(path.join(configDirectory, 'owner-data-root.js'),
     sourceFiles.get('src/core/config/owner-data-root.js'));
+  const backupDirectory = path.join(snapshotRoot, 'src', 'infrastructure', 'backup');
+  fs.mkdirSync(backupDirectory, { recursive: true });
+  fs.writeFileSync(path.join(backupDirectory, 'restore-platform-guard.js'),
+    sourceFiles.get('src/infrastructure/backup/restore-platform-guard.js'));
   return snapshotPath;
 }
 
@@ -85,6 +90,7 @@ test('real export child process never loads app.js or server.js and releases its
   copy('src/core/config/local-bind-policy.js', 'src/core/config/local-bind-policy.js');
   copy('src/core/version.js', 'src/core/version.js');
   copy('src/core/config/owner-data-root.js', 'src/core/config/owner-data-root.js');
+  copy('src/infrastructure/backup/restore-platform-guard.js', 'src/infrastructure/backup/restore-platform-guard.js');
   copy('src/infrastructure/backup/data-export-service.js', 'src/infrastructure/backup/data-export-service.js');
   copy('src/infrastructure/backup/maintenance-lock.js', 'src/infrastructure/backup/maintenance-lock.js');
   copy('package.json', 'package.json');

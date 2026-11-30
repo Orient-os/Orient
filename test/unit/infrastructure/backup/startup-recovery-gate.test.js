@@ -104,14 +104,14 @@ test('recovers a prepared JSON memory transaction before adapter creation', t =>
 });
 
 
-test('removes only a well-formed owned orphan initial journal temporary before adapter startup', t => {
+test('preserves a well-formed temporary whose restoreId has no validated active journal', t => {
   const state = setup(t);
   const temporary = path.join(state.agentDataDirectory,
     '.restore-journal.9d9db5c2-b5c9-4e0e-a88d-5d2a4f4a4c01.1.tmp');
-  fs.writeFileSync(temporary, '{"partial":true}', { mode: 0o600 });
-  const result = run(state);
-  assert.equal(result.recovered, false);
-  assert.equal(fs.existsSync(temporary), false);
+  const original = Buffer.from('{"partial":true}');
+  fs.writeFileSync(temporary, original, { mode: 0o600 });
+  assert.throws(() => run(state), { code: 'BACKUP_RESTORE_JOURNAL_TEMP_UNOWNED' });
+  assert.deepEqual(fs.readFileSync(temporary), original);
 });
 
 test('fails closed on an unrecognized restore journal temporary name', t => {

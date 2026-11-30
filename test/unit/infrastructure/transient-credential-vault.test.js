@@ -112,6 +112,13 @@ test('vault performs no filesystem writes and exposes no secret through serializ
   const methods = ['writeFile', 'writeFileSync', 'appendFile', 'createWriteStream', 'rename', 'mkdir'];
   const originals = new Map();
   const calls = [];
+  const consoleCalls = [];
+  const consoleMethods = ['log', 'warn', 'error'];
+  const originalConsole = new Map();
+  for (const method of consoleMethods) {
+    originalConsole.set(method, console[method]);
+    console[method] = (...args) => consoleCalls.push([method, ...args]);
+  }
   for (const method of methods) {
     originals.set(method, fs[method]);
     fs[method] = function (...args) {
@@ -127,6 +134,7 @@ test('vault performs no filesystem writes and exposes no secret through serializ
     assert.equal(typeof vault.on, 'undefined');
     assert.deepEqual(fs.readdirSync(directory), before);
     assert.deepEqual(calls, []);
+    assert.deepEqual(consoleCalls, []);
     const representations = [JSON.stringify(vault), String(vault), util.inspect(vault)];
     for (const value of representations) assert.equal(value.includes(TEST_SECRET), false);
     assert.throws(() => vault.getSecret('ollama'), error =>
@@ -137,6 +145,7 @@ test('vault performs no filesystem writes and exposes no secret through serializ
     vault.clear();
   } finally {
     for (const method of methods) fs[method] = originals.get(method);
+    for (const method of consoleMethods) console[method] = originalConsole.get(method);
   }
 });
 

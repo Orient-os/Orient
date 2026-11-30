@@ -143,16 +143,35 @@ test('infrastructure and vault cleanup failures preserve infrastructure error an
   });
 });
 
-test('repeated shutdown is idempotent and a runtime without a vault retains prior behavior', async () => {
+test('repeated shutdown clears a real vault once and preserves behavior without a vault', async () => {
+  const vault = createCredentialVault({ allowedProviderIds: ['openai'] });
+  vault.setSecret('openai', TEST_SECRET);
+  let wipeCalls = 0;
+  const originalFill = Buffer.prototype.fill;
+  Buffer.prototype.fill = function (...args) {
+    if (args[0] === 0) wipeCalls += 1;
+    return originalFill.apply(this, args);
+  };
+  try {
+    const { runtime } = createRuntime({ vault });
+    await runtime.shutdown();
+    await runtime.shutdown();
+    assert.equal(vault.closed, true);
+    assert.equal(wipeCalls, 1);
+    assert.equal(runtime.lifecycleState, 'STOPPED');
+  } finally {
+    Buffer.prototype.fill = originalFill;
+  }
+
   let shutdownCalls = 0;
   const scheduler = { async shutdown() { shutdownCalls += 1; return { stopped: true }; } };
-  const runtime = new OrientRuntime({
+  const runtimeWithoutVault = new OrientRuntime({
     toolRegistry: { has: () => false, get: () => null },
     agentOrchestrator: { recover: async error => { throw error; } },
     workflowScheduler: scheduler
   });
-  await runtime.shutdown();
-  await runtime.shutdown();
+  await runtimeWithoutVault.shutdown();
+  await runtimeWithoutVault.shutdown();
   assert.equal(shutdownCalls, 1);
-  assert.equal(runtime.lifecycleState, 'STOPPED');
+  assert.equal(runtimeWithoutVault.lifecycleState, 'STOPPED');
 });

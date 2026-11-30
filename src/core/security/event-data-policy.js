@@ -83,7 +83,7 @@ const EVENT_FIELDS = Object.freeze({
   'memory.accessed': ['memoryId', 'scope', 'accessedAt'],
   'memory.consolidated': ['memoryIds', 'createdAt'],
   'memory.archived': ['memoryId', 'archivedAt', 'reason'],
-  'workflow.created': ['workflowId', 'userId', 'workspaceId', 'createdAt', 'metadata', 'definition', 'input'],
+  'workflow.created': ['workflowId', 'userId', 'workspaceId', 'createdAt', 'deadlineAt', 'metadata', 'definition', 'input'],
   'workflow.state.changed': ['workflowId', 'leaseId', 'from', 'to', 'deadlineAt', 'metadata'],
   'workflow.approval.required': ['workflowId', 'leaseId', 'stepId', 'executionId', 'approvalId', 'approvalRequiredAt'],
   'workflow.snapshot.replaced': ['reason', 'snapshot'],

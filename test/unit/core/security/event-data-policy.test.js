@@ -141,6 +141,7 @@ test('workflow.created preserves every field consumed by mission reconstruction'
     userId: 'owner-a',
     workspaceId: 'workspace-a',
     createdAt: '2026-11-30T12:00:00.000Z',
+    deadlineAt: '2026-11-30T13:00:00.000Z',
     metadata: { approvalBlocked: true, approvalId: 'approval-a' },
     definition: { id: 'definition-a', version: 1, steps: [{ id: 'work' }] },
     input: { text: 'resume this task' },
@@ -154,6 +155,7 @@ test('workflow.created preserves every field consumed by mission reconstruction'
     userId: data.userId,
     workspaceId: data.workspaceId,
     createdAt: data.createdAt,
+    deadlineAt: data.deadlineAt,
     metadata: data.metadata,
     definition: data.definition,
     input: data.input

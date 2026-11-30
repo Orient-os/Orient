@@ -457,6 +457,20 @@ test('SQLite mission events preserve workflow creation and approval reconstructi
     });
     const sink = new DurableMissionEventSink({ eventRepository: persistence.events, tenantId });
     await sink.recordCreated(mission);
+    await sink.append(mission, 'workflow.state.changed', {
+      workflowId,
+      leaseId: 'lease-sqlite-policy',
+      from: 'CREATED',
+      to: 'QUEUED',
+      metadata: {}
+    }, { persist: false });
+    await sink.append(mission, 'workflow.state.changed', {
+      workflowId,
+      leaseId: 'lease-sqlite-policy',
+      from: 'QUEUED',
+      to: 'RUNNING',
+      metadata: {}
+    }, { persist: false });
     await sink.append(mission, 'workflow.approval.required', {
       workflowId,
       leaseId: 'lease-sqlite-policy',

@@ -2073,6 +2073,20 @@ test('PostgreSQL mission events preserve workflow creation and approval reconstr
   const sink = new DurableMissionEventSink({ eventRepository: persistence.events, tenantId });
   try {
     await sink.recordCreated(mission);
+    await sink.append(mission, 'workflow.state.changed', {
+      workflowId,
+      leaseId: 'lease-pg-policy',
+      from: 'CREATED',
+      to: 'QUEUED',
+      metadata: {}
+    }, { persist: false });
+    await sink.append(mission, 'workflow.state.changed', {
+      workflowId,
+      leaseId: 'lease-pg-policy',
+      from: 'QUEUED',
+      to: 'RUNNING',
+      metadata: {}
+    }, { persist: false });
     await sink.append(mission, 'workflow.approval.required', {
       workflowId,
       leaseId: 'lease-pg-policy',

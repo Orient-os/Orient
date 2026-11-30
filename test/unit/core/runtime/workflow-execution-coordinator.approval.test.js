@@ -299,6 +299,20 @@ test('reloaded mission retains approval identity and completes the resumed appro
     });
 
     await coordinator.missionEventSink.recordCreated(instance);
+    await coordinator.missionEventSink.append(instance, 'workflow.state.changed', {
+      workflowId,
+      leaseId: 'lease-policy-reload',
+      from: 'CREATED',
+      to: 'QUEUED',
+      metadata: {}
+    }, { persist: false });
+    await coordinator.missionEventSink.append(instance, 'workflow.state.changed', {
+      workflowId,
+      leaseId: 'lease-policy-reload',
+      from: 'QUEUED',
+      to: 'RUNNING',
+      metadata: {}
+    }, { persist: false });
     await coordinator.missionEventSink.append(instance, 'workflow.approval.required', {
       workflowId,
       leaseId: 'lease-policy-reload',

@@ -47,7 +47,7 @@ test('runtime event persistence carries the authoritative tenant scope', () => {
     input: 'audit',
     tenantId: 'tenant-a'
   });
-  context.record('audit.test', { value: true });
+  context.record('execution.started', { requestId: 'audit-tenant', executionId: context.executionId });
 
   const persisted = runtime.persistEvents(context);
 

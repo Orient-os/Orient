@@ -44,7 +44,7 @@ test('set/get return the secret and overwrite wipes the previous Buffer', () => 
 
 test('malformed provider identifiers use CREDENTIAL_PROVIDER_INVALID', () => {
   const vault = createVault();
-  for (const providerId of ['', null, 1, {}, 'bad/provider', 'x'.repeat(65)]) {
+  for (const providerId of ['', null, 1, {}, 'bad/provider', 'bad\\n', 'x'.repeat(65)]) {
     assert.throws(
       () => vault.hasSecret(providerId),
       error => error.code === 'CREDENTIAL_PROVIDER_INVALID'
@@ -123,6 +123,8 @@ test('vault performs no filesystem writes and exposes no secret through serializ
     const vault = createVault();
     vault.setSecret('openai', TEST_SECRET);
     assert.equal(vault.getSecret('openai'), TEST_SECRET);
+    assert.equal(Object.isExtensible(vault), false);
+    assert.equal(typeof vault.on, 'undefined');
     assert.deepEqual(fs.readdirSync(directory), before);
     assert.deepEqual(calls, []);
     const representations = [JSON.stringify(vault), String(vault), util.inspect(vault)];

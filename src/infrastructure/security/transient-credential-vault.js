@@ -3,7 +3,7 @@
 const util = require('node:util');
 const { CredentialVaultInterface } = require('../../core/security/credential-vault.interface');
 
-const PROVIDER_ID_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
+const PROVIDER_ID_CHARACTER_PATTERN = /^[A-Za-z0-9._-]$/;
 const SECRET_MAX_LENGTH = 4096;
 
 function createVaultError(code, providerId) {
@@ -17,7 +17,8 @@ function createVaultError(code, providerId) {
 }
 
 function isValidProviderId(providerId) {
-  return typeof providerId === 'string' && PROVIDER_ID_PATTERN.test(providerId);
+  return typeof providerId === 'string' && providerId.length >= 1 && providerId.length <= 64 &&
+    Array.from(providerId).every(character => PROVIDER_ID_CHARACTER_PATTERN.test(character));
 }
 
 class TransientCredentialVault extends CredentialVaultInterface {

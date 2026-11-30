@@ -22,7 +22,7 @@ test('factory rejects unsupported modes without fallback or environment lookup',
     'utf8'
   );
   const before = [process.env.ORIENT_MODEL_PROVIDER, process.env.ORIENT_OLLAMA_BASE_URL];
-  assert.doesNotMatch(factorySource, /process\\.env/);
+  assert.equal(factorySource.includes('process.env'), false);
   assert.throws(
     () => createCredentialVault({ mode: 'persistent', allowedProviderIds: ['openai'] }),
     error => error.code === 'CREDENTIAL_VAULT_MODE_UNSUPPORTED'

@@ -1187,5 +1187,5 @@ module.exports = {
   parseArchive, inspectRestoreTargets, inspectRestoreJournal, validateProfile, validateChat,
   verifyOwnerPasswordReadOnly, restoreArchive, recoverRestoreJournal,
   canonicalStringify, withChecksum, verifyJournalChecksum, validateJournal,
-  DEFAULT_PROFILE, DEFAULT_CHAT
+  DEFAULT_PROFILE, DEFAULT_CHAT, cleanupJournalTemps
 };

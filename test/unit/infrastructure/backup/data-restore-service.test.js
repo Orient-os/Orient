@@ -15,7 +15,7 @@ const { OwnerWorkProfileStore } = require('../../../../src/infrastructure/persis
 const { OwnerChatConversationStore } = require('../../../../src/infrastructure/persistence/owner-chat-conversation-store');
 const {
   parseArchive, inspectRestoreTargets, DEFAULT_PROFILE, DEFAULT_CHAT,
-  restoreArchive, recoverRestoreJournal, withChecksum, canonicalStringify, validateJournal
+  restoreArchive, recoverRestoreJournal, withChecksum, canonicalStringify, validateJournal, cleanupJournalTemps
 } = require('../../../../src/infrastructure/backup/data-restore-service');
 
 function fixture(t) {
@@ -737,6 +737,7 @@ test('single SIGKILL sweep covers restore durability boundaries and blocks pre-j
   ]);
 
   for (const mode of modes) {
+    let preJournalOrphanBoundaries = 0;
     const baseline = createTarget(mode, 'baseline');
     const baselineResult = runChild(baseline, 0);
     assert.equal(baselineResult.status, 0, baselineResult.stderr);
@@ -751,6 +752,7 @@ test('single SIGKILL sweep covers restore durability boundaries and blocks pre-j
       assert.equal(child.signal, 'SIGKILL',
         mode.name + ' boundary ' + boundary + ' did not terminate at the requested durable operation: ' + child.stderr);
       const paths = targetPaths(target);
+      let preJournalOrphan = false;
       try {
         runStartupRecoveryGate({
           repoRoot: target.repoRoot,
@@ -763,19 +765,12 @@ test('single SIGKILL sweep covers restore durability boundaries and blocks pre-j
         });
       } catch (error) {
         if (error.code !== 'BACKUP_RESTORE_JOURNAL_TEMP_UNOWNED') throw error;
+        preJournalOrphan = true;
+        preJournalOrphanBoundaries += 1;
         const orphanTemps = fs.readdirSync(target.agentDataDirectory)
           .filter(name => name.startsWith('.restore-journal.'));
         assert.ok(orphanTemps.length > 0, 'the unowned initial journal temporary must remain as evidence');
         assert.equal(fs.existsSync(path.join(target.agentDataDirectory, 'restore-journal.json')), false);
-        const allBefore = [...paths.entries()].every(([key, file]) => {
-          const expected = target.before[key];
-          return expected === null
-            ? !fs.existsSync(file)
-            : fs.existsSync(file) && fs.readFileSync(file).equals(expected);
-        });
-        assert.equal(allBefore, true, 'a crash before publishing the initial journal must not modify targets');
-        assert.deepEqual(fs.readFileSync(target.identityPath), target.identityBytes);
-        continue;
       }
       const allBefore = [...paths.entries()].every(([key, file]) => {
         const expected = target.before[key];
@@ -785,13 +780,13 @@ test('single SIGKILL sweep covers restore durability boundaries and blocks pre-j
       });
       const allRestored = [...paths.entries()].every(([key, file]) =>
         fs.existsSync(file) && fs.readFileSync(file).equals(expectedPayloads.get(key)));
-      assert.ok(allBefore || allRestored,
+      assert.ok(preJournalOrphan ? allBefore : (allBefore || allRestored),
         mode.name + ' boundary ' + boundary + ' left a third or mixed live-data state');
       assert.equal(fs.existsSync(path.join(target.agentDataDirectory, 'restore-journal.json')), false);
       assert.deepEqual(fs.readFileSync(target.identityPath), target.identityBytes);
 
       const receiptRoot = path.join(target.agentDataDirectory, '.orient-restore');
-      const receipts = fs.readdirSync(receiptRoot).flatMap(name => {
+      const receipts = (fs.existsSync(receiptRoot) ? fs.readdirSync(receiptRoot) : []).flatMap(name => {
         const receipt = path.join(receiptRoot, name, 'final-journal.json');
         return fs.existsSync(receipt) ? [JSON.parse(fs.readFileSync(receipt, 'utf8'))] : [];
       });
@@ -808,6 +803,8 @@ test('single SIGKILL sweep covers restore durability boundaries and blocks pre-j
           name.startsWith('.orient-restore.') && name.endsWith('.tmp')), false);
       }
     }
+    assert.equal(preJournalOrphanBoundaries, 2,
+      mode.name + ' must expose exactly the before-write and after-write initial-temp orphan crash points');
   }
 
   // Continue the same sweep through recovery itself: ROLLING_BACK, per-target
@@ -1080,5 +1077,127 @@ test('a concurrent restore process is rejected by the shared maintenance lock', 
     assert.match(result.stderr, /BACKUP_IN_PROGRESS/);
   } finally {
     lock.release();
+  }
+});
+
+
+function makeCleanupJournal(state, restoreId, sequence) {
+  const sourceIds = {
+    memory: 'memory.personal.v1', audit: 'memory.audit.personal.v1',
+    profile: 'owner.work-profile.v1', chat: 'owner.chat-conversation.v1'
+  };
+  const targetPaths = {
+    memory: state.dataFile,
+    audit: path.join(state.agentDataDirectory, 'memory-audit.json'),
+    profile: path.join(state.ownerDataRoot, 'owner-work-profile.json'),
+    chat: path.join(state.ownerDataRoot, 'owner-chat-conversation.json')
+  };
+  const emptyHash = crypto.createHash('sha256').update(Buffer.alloc(0)).digest('hex');
+  const targets = ['memory', 'audit', 'profile', 'chat'].map(key => ({
+    key, path: targetPaths[key], existed: false,
+    beforeFile: null, beforeSize: null, beforeSha256: null,
+    payloadFile: 'payload.' + sourceIds[key] + '.' + restoreId + '.tmp',
+    payloadSize: 0, payloadSha256: emptyHash
+  }));
+  return withChecksum({
+    version: 1, restoreId, state: 'STAGING', sequence,
+    createdAt: '2026-11-30T00:00:00.000Z',
+    archiveSha256: 'a'.repeat(64), tenantId: 'tenant-a', targets
+  });
+}
+
+function writeActiveCleanupJournal(state, journal) {
+  fs.writeFileSync(path.join(state.agentDataDirectory, 'restore-journal.json'),
+    canonicalStringify(journal), { mode: 0o600 });
+}
+
+function cleanupContext(state) {
+  return {
+    repoRoot: state.repoRoot, ownerDataRoot: state.ownerDataRoot,
+    dataFile: state.dataFile, agentDataDirectory: state.agentDataDirectory,
+    tenantId: 'tenant-a'
+  };
+}
+
+test('cleanupJournalTemps rejects a different active restoreId and a different active sequence', t => {
+  const state = fixture(t);
+  const active = makeCleanupJournal(state, '9d9db5c2-b5c9-4e0e-a88d-5d2a4f4a4c01', 7);
+  writeActiveCleanupJournal(state, active);
+  assert.throws(() => cleanupJournalTemps(cleanupContext(state),
+    { ...active, restoreId: '8d9db5c2-b5c9-4e0e-a88d-5d2a4f4a4c01' }),
+  { code: 'BACKUP_RESTORE_JOURNAL_OWNERSHIP_LOST' });
+  assert.throws(() => cleanupJournalTemps(cleanupContext(state),
+    { ...active, sequence: 6 }),
+  { code: 'BACKUP_RESTORE_JOURNAL_OWNERSHIP_LOST' });
+});
+
+test('cleanupJournalTemps preserves a same-prefix temporary that is not exactly sequence n+1', t => {
+  const state = fixture(t);
+  const active = makeCleanupJournal(state, '9d9db5c2-b5c9-4e0e-a88d-5d2a4f4a4c01', 7);
+  writeActiveCleanupJournal(state, active);
+  const unexpected = path.join(state.agentDataDirectory, '.restore-journal.' + active.restoreId + '.9.tmp');
+  fs.writeFileSync(unexpected, 'unexpected sequence', { mode: 0o600 });
+  assert.throws(() => cleanupJournalTemps(cleanupContext(state), active),
+    { code: 'BACKUP_RESTORE_TEMP_UNEXPECTED' });
+  assert.equal(fs.readFileSync(unexpected, 'utf8'), 'unexpected sequence');
+});
+
+test('cleanupJournalTemps deletes the exact n+1 partial temporary when its active journal authorizes it', t => {
+  const state = fixture(t);
+  const active = makeCleanupJournal(state, '9d9db5c2-b5c9-4e0e-a88d-5d2a4f4a4c01', 7);
+  writeActiveCleanupJournal(state, active);
+  const expected = path.join(state.agentDataDirectory, '.restore-journal.' + active.restoreId + '.8.tmp');
+  fs.writeFileSync(expected, '{partial journal bytes', { mode: 0o600 });
+  cleanupJournalTemps(cleanupContext(state), active);
+  assert.equal(fs.existsSync(expected), false);
+});
+
+test('cleanupJournalTemps preserves unsafe symlink, hard-link, and mode variants', t => {
+  for (const kind of ['symlink', 'hardlink', 'mode']) {
+    const state = fixture(t);
+    const active = makeCleanupJournal(state, '9d9db5c2-b5c9-4e0e-a88d-5d2a4f4a4c01', 7);
+    writeActiveCleanupJournal(state, active);
+    const file = path.join(state.agentDataDirectory, '.restore-journal.' + active.restoreId + '.8.tmp');
+    const outside = path.join(state.root, 'outside-temp');
+    fs.writeFileSync(outside, 'evidence', { mode: 0o600 });
+    if (kind === 'symlink') fs.symlinkSync(outside, file);
+    else if (kind === 'hardlink') fs.linkSync(outside, file);
+    else fs.writeFileSync(file, 'unsafe mode', { mode: 0o640 });
+    assert.throws(() => cleanupJournalTemps(cleanupContext(state), active),
+      { code: 'BACKUP_RESTORE_TEMP_UNSAFE' });
+    assert.equal(fs.existsSync(file) || fs.lstatSync(file).isSymbolicLink(), true,
+      kind + ' evidence must be preserved');
+  }
+});
+
+test('startup recovery removes the exact next-sequence temp for every active journal state', t => {
+  const states = ['VALIDATING', 'STAGING', 'PREPARED', 'APPLYING', 'ROLLING_BACK', 'COMMITTED', 'ROLLED_BACK'];
+  for (const journalState of states) {
+    const state = fixture(t);
+    const restoreId = '9d9db5c2-b5c9-4e0e-a88d-5d2a4f4a4c01';
+    const active = makeCleanupJournal(state, restoreId, 7);
+    active.state = journalState;
+    const journal = withChecksum(active);
+    const stageDir = path.join(state.agentDataDirectory, '.orient-restore', restoreId);
+    fs.mkdirSync(stageDir, { recursive: true, mode: 0o700 });
+    for (const target of journal.targets) {
+      fs.writeFileSync(path.join(stageDir, target.payloadFile), Buffer.alloc(0), { mode: 0o600 });
+      if (journalState === 'COMMITTED') fs.writeFileSync(target.path, Buffer.alloc(0), { mode: 0o600 });
+    }
+    writeActiveCleanupJournal(state, journal);
+    const next = path.join(state.agentDataDirectory, '.restore-journal.' + restoreId + '.8.tmp');
+    fs.writeFileSync(next, '{possibly partial next journal', { mode: 0o600 });
+    assert.doesNotThrow(() => runStartupRecoveryGate({
+      repoRoot: state.repoRoot, ownerDataRoot: state.ownerDataRoot,
+      config: {
+        persistenceMode: 'json', defaultTenantId: 'tenant-a',
+        dataFile: state.dataFile, agentDataDirectory: state.agentDataDirectory
+      },
+      persistenceMode: 'json'
+    }), journalState + ' must recover without treating its authorized n+1 temp as an orphan');
+    assert.equal(fs.existsSync(next), false, journalState + ' must resolve the exact n+1 temp');
+    assert.equal(fs.existsSync(path.join(state.agentDataDirectory, 'restore-journal.json')), false);
+    assert.ok(fs.existsSync(path.join(stageDir, 'final-journal.json')),
+      journalState + ' must publish a terminal receipt');
   }
 });

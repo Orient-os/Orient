@@ -74,3 +74,23 @@ test('rejects inconsistent kernel and proc release evidence', t => {
   assert.equal(result.supported, false);
   assert.equal(result.reason, 'kernel-metadata-inconsistent');
 });
+
+test('rejects mount namespaces without an explicit root mount entry', t => {
+  const state = fixture(t, {
+    selfMountinfo: '1 0 0:1 / /workspace rw - overlay overlay rw\\n',
+    initMountinfo: '1 0 0:1 / /workspace rw - overlay overlay rw\\n'
+  });
+  const result = inspectRestorePlatform({
+    platform: 'linux', env: {}, rootPath: state.rootPath, kernelRelease: state.release
+  });
+  assert.deepEqual(result, { supported: false, reason: 'proc-mount-namespace-ambiguous' });
+});
+
+test('rejects Android filesystem markers even when environment markers are absent', t => {
+  const state = fixture(t);
+  fs.mkdirSync(path.join(state.rootPath, 'data/data/com.termux'), { recursive: true });
+  const result = inspectRestorePlatform({
+    platform: 'linux', env: {}, rootPath: state.rootPath, kernelRelease: state.release
+  });
+  assert.deepEqual(result, { supported: false, reason: 'android-or-proot-filesystem-marker' });
+});

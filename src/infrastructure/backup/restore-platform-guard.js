@@ -23,18 +23,31 @@ function unsupported(reason) {
 
 function readProcFile(fsImpl, procRoot, relativePath) {
   const filePath = path.join(procRoot, relativePath);
-  const stat = fsImpl.lstatSync(filePath);
-  if (!stat.isFile() || stat.isSymbolicLink()) {
-    throw new Error('proc metadata is not a regular file');
+  const constants = fsImpl.constants || fs.constants;
+  const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+  let descriptor;
+  try {
+    descriptor = fsImpl.openSync(filePath, flags);
+    const stat = fsImpl.fstatSync(descriptor);
+    if (!stat.isFile()) throw new Error('proc metadata is not a regular file');
+    // procfs commonly reports st_size === 0 even when the file yields content.
+    // Read at most MAX_PROC_BYTES + 1 without trusting st_size or reopening the path.
+    const chunks = [];
+    let total = 0;
+    while (total <= MAX_PROC_BYTES) {
+      const chunk = Buffer.alloc(Math.min(16 * 1024, MAX_PROC_BYTES + 1 - total));
+      const count = fsImpl.readSync(descriptor, chunk, 0, chunk.length, null);
+      if (count === 0) break;
+      chunks.push(chunk.subarray(0, count));
+      total += count;
+    }
+    if (!total || total > MAX_PROC_BYTES) throw new Error('proc metadata is empty or exceeds its fixed bound');
+    const value = Buffer.concat(chunks, total).toString('utf8').trim();
+    if (!value) throw new Error('proc metadata is empty');
+    return value;
+  } finally {
+    if (descriptor !== undefined) fsImpl.closeSync(descriptor);
   }
-  // procfs commonly reports st_size === 0 even when the file yields content.
-  const bytes = fsImpl.readFileSync(filePath);
-  if (!bytes.length || bytes.length > MAX_PROC_BYTES) {
-    throw new Error('proc metadata is empty or exceeds its fixed bound');
-  }
-  const value = bytes.toString('utf8').trim();
-  if (!value) throw new Error('proc metadata is empty');
-  return value;
 }
 
 function inspectRestorePlatform({

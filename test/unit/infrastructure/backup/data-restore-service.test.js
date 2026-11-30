@@ -803,8 +803,8 @@ test('single SIGKILL sweep covers restore durability boundaries and blocks pre-j
           name.startsWith('.orient-restore.') && name.endsWith('.tmp')), false);
       }
     }
-    assert.equal(preJournalOrphanBoundaries, 2,
-      mode.name + ' must expose exactly the before-write and after-write initial-temp orphan crash points');
+    assert.equal(preJournalOrphanBoundaries, 4,
+      mode.name + ' must expose all four initial-temp orphan boundaries: before/after write, after file fsync, and before rename');
   }
 
   // Continue the same sweep through recovery itself: ROLLING_BACK, per-target
@@ -1172,8 +1172,9 @@ test('cleanupJournalTemps preserves unsafe symlink, hard-link, and mode variants
 
 test('startup recovery removes the exact next-sequence temp for every active journal state', t => {
   const states = ['VALIDATING', 'STAGING', 'PREPARED', 'APPLYING', 'ROLLING_BACK', 'COMMITTED', 'ROLLED_BACK'];
+  const source = fixture(t);
   for (const journalState of states) {
-    const state = fixture(t);
+    const state = targetFixture(source, 'active-state-' + journalState.toLowerCase());
     const restoreId = '9d9db5c2-b5c9-4e0e-a88d-5d2a4f4a4c01';
     const active = makeCleanupJournal(state, restoreId, 7);
     active.state = journalState;

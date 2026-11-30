@@ -2,13 +2,14 @@ const fs = require('fs');
 const path = require('path');
 
 const LOG_FILE = path.join(__dirname, '../../../orient.log');
+const { sanitizeLoggerMeta } = require('../security/event-data-policy');
 
 function write(level, message, meta = {}) {
   const entry = {
     time: new Date().toISOString(),
     level,
     message,
-    ...meta
+    ...sanitizeLoggerMeta(meta)
   };
 
   try {

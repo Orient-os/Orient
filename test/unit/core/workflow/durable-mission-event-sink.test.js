@@ -161,3 +161,46 @@ test('owner authority is propagated through durable event append and workflow sn
   assert.strictEqual(calls[1].principal, principal);
   assert.equal(calls[1].tenantId, 'tenant-a');
 });
+
+
+test('durable mission event creation applies the shared policy before SQLite or PostgreSQL persistence', async () => {
+  const persisted = [];
+  const sink = new DurableMissionEventSink({
+    eventRepository: {
+      async appendMissionEvent(event) {
+        persisted.push(event);
+        return { ...event, sequence: persisted.length };
+      }
+    }
+  });
+  const mission = instance();
+
+  await sink.recordCreated(mission);
+  await sink.recordWorkerEvent(mission, {
+    type: 'workflow.step.started',
+    payload: {
+      workflowId: mission.workflowId,
+      leaseId: 'lease-a',
+      stepId: 'work',
+      attempt: 1,
+      secret: 'drop'
+    }
+  });
+
+  const created = persisted[0];
+  assert.equal(created.type, 'workflow.created');
+  assert.deepEqual(Object.keys(created.data).sort(), [
+    'createdAt', 'definition', 'input', 'metadata', 'tenantId',
+    'userId', 'workflowId', 'workspaceId'
+  ].sort());
+  assert.equal(created.data.workflowId, mission.workflowId);
+  assert.ok(created.data.definition);
+  assert.ok(created.data.input);
+
+  const running = persisted[1];
+  assert.equal(running.type, 'workflow.step.running');
+  assert.equal(running.data.workflowId, mission.workflowId);
+  assert.equal(running.data.stepId, 'work');
+  assert.equal(running.data.tenantId, 'local');
+  assert.equal(Object.hasOwn(running.data, 'secret'), false);
+});

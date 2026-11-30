@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { applyEventDataPolicy } = require('../security/event-data-policy');
 
 const { WorkflowDefinition, WorkflowInstance, WorkflowWorker } = require('../workflow');
 const AsyncWorkflowWorker = require('../workflow/async-workflow-worker');
@@ -312,7 +313,7 @@ class WorkflowExecutionCoordinator {
             type: event.type,
             executionId: instance.workflowId,
             timestamp: event.timestamp || new Date().toISOString(),
-            data: { ...(event.payload || event), tenantId: this.tenantId }
+            data: applyEventDataPolicy(event.type, { ...(event.payload || event), tenantId: this.tenantId })
           }, { tenantId: this.tenantId });
         }
         return null;

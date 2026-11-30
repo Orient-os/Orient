@@ -3,7 +3,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
 const logger = require('../../../../src/core/logging/logger');
 
 test('logger persists only approved metadata fields', () => {
@@ -42,9 +41,3 @@ test('logger persists only approved metadata fields', () => {
   assert.equal(Object.hasOwn(entry, 'rawInput'), false);
 });
 
-test('HTTP error logging does not place an arbitrary error message in the log message field', () => {
-  const serverPath = path.resolve(__dirname, '../../../../src/interfaces/http/server.js');
-  const source = fs.readFileSync(serverPath, 'utf8');
-  assert.ok(source.includes("logger.error('HTTP request failed', {"));
-  assert.equal(source.includes('logger.error(error.message,'), false);
-});

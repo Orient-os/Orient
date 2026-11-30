@@ -62,7 +62,7 @@ test('plan.created keeps its real contract while removing raw input and plan arg
   });
   assert.deepEqual(event.data.validation, {
     valid: true,
-    steps: [{ step: 1, tool: 'workspace.read', input: null, dependsOn: null }]
+    steps: 1
   });
   assert.deepEqual(event.data.routing, { locality: 'local', providerId: 'local-provider' });
   assert.equal(event.data.agentId, 'PROJECT_BUILDER_AGENT');

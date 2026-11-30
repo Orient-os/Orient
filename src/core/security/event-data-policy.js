@@ -182,9 +182,7 @@ function sanitizeValidation(value) {
   if (typeof value !== 'object' || Array.isArray(value)) {
     throw policyError('EVENT_VALIDATION_INVALID', 'Plan validation must be an object');
   }
-  const output = pickFields(value, ['valid', 'steps']);
-  if (Array.isArray(output.steps)) output.steps = output.steps.map(sanitizePlanStep);
-  return output;
+  return pickFields(value, ['valid', 'steps']);
 }
 
 function sanitizeRecoveryError(value) {

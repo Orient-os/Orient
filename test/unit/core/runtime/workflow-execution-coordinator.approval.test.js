@@ -270,11 +270,26 @@ test('workflow cancellation distinguishes owner rejection from general cancellat
 });
 
 
-test('approval resume appends a replayable snapshot event before durable state replacement', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-approval-event-recovery-'));
+test('reloaded mission retains approval identity and completes the resumed approval after event policy', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-approval-event-policy-reload-'));
   try {
     const workflows = new WorkflowRepository(path.join(root, 'workflows.json'));
     const events = new EventRepository(path.join(root, 'events.json'));
+    const workflowId = 'workflow-policy-reload';
+    const executionId = 'execution-policy-reload';
+    const approvalId = 'approval-policy-reload';
+    const definition = new WorkflowDefinition({
+      id: 'orient.request.execution',
+      version: 1,
+      name: 'ORIENT Request Execution',
+      steps: [{ id: 'agent-runtime', agent: 'ORIENT_RUNTIME' }]
+    });
+    const instance = new WorkflowInstance({
+      definition,
+      workflowId,
+      tenantId: 'tenant-a',
+      input: { text: 'resume a guarded operation' }
+    });
     const coordinator = new WorkflowExecutionCoordinator({
       scheduler: {},
       workflowRepository: workflows,
@@ -282,24 +297,37 @@ test('approval resume appends a replayable snapshot event before durable state r
       tenantId: 'tenant-a',
       executeRequest: async () => ({ ok: true })
     });
-    const instance = await saveApprovalBlockedWorkflow(workflows, {
-      workflowId: 'workflow-approval-event',
-      executionId: 'execution-approval-event',
-      approvalId: 'approval-event'
-    });
+
     await coordinator.missionEventSink.recordCreated(instance);
-    const result = await coordinator.reconcileApprovalResume('execution-approval-event', {
-      result: { approved: true },
-      execution: { executionId: 'execution-approval-event', status: 'completed' }
-    });
-    assert.equal(result.state, WorkflowInstance.STATES.COMPLETED);
-    const eventTypes = events.findByAggregateId(instance.workflowId, { tenantId: 'tenant-a' }).map(event => event.type);
-    assert.deepEqual(eventTypes, ['workflow.created', 'workflow.snapshot.replaced']);
+    await coordinator.missionEventSink.append(instance, 'workflow.approval.required', {
+      workflowId,
+      leaseId: 'lease-policy-reload',
+      stepId: 'agent-runtime',
+      executionId,
+      approvalId,
+      approvalRequiredAt: '2026-11-30T12:00:00.000Z'
+    }, { persist: false });
+
     const recovery = new MissionEventRecovery({ eventRepository: events, workflowRepository: workflows });
-    const recovered = await recovery.reconcile(instance.workflowId, 'tenant-a');
-    assert.equal(recovered.status, 'HEALTHY');
-    assert.equal(recovered.workflow.state, WorkflowInstance.STATES.COMPLETED);
-    assert.equal(recovered.workflow.metadata.approvalBlocked, false);
+    const reloaded = await recovery.reconcile(workflowId, 'tenant-a');
+    assert.equal(reloaded.workflow.state, WorkflowInstance.STATES.WAITING);
+    assert.equal(reloaded.workflow.metadata.approvalBlocked, true);
+    assert.equal(reloaded.workflow.metadata.approvalExecutionId, executionId);
+    assert.equal(reloaded.workflow.metadata.approvalId, approvalId);
+    assert.equal(reloaded.workflow.input.text, 'resume a guarded operation');
+
+    const resumed = await coordinator.reconcileApprovalResume(executionId, {
+      result: { approved: true },
+      execution: { executionId, status: 'completed' }
+    });
+    assert.equal(resumed.state, WorkflowInstance.STATES.COMPLETED);
+    assert.equal(resumed.metadata.approvalBlocked, false);
+    assert.equal(resumed.metadata.approvalDecisionStatus, 'approved');
+
+    const replayed = await recovery.reconcile(workflowId, 'tenant-a');
+    assert.equal(replayed.workflow.state, WorkflowInstance.STATES.COMPLETED);
+    assert.equal(replayed.workflow.metadata.approvalBlocked, false);
+    assert.equal(replayed.workflow.metadata.approvalDecisionStatus, 'approved');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -432,3 +432,51 @@ test('SQLite receives policy-approved execution events with approval identity in
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('SQLite mission events preserve workflow creation and approval reconstruction through the shared policy', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-sqlite-mission-policy-'));
+  const persistence = new SqlitePersistence({ filePath: path.join(directory, 'orient.db') });
+  try {
+    const WorkflowDefinition = require('../../../src/core/workflow/workflow-definition');
+    const WorkflowInstance = require('../../../src/core/workflow/workflow-instance');
+    const DurableMissionEventSink = require('../../../src/core/workflow/durable-mission-event-sink');
+    const MissionEventProjection = require('../../../src/core/workflow/mission-event-projection');
+    const tenantId = 'tenant-sqlite-mission-policy';
+    const workflowId = 'workflow-sqlite-policy';
+    const executionId = 'execution-sqlite-policy';
+    const mission = new WorkflowInstance({
+      workflowId,
+      tenantId,
+      input: { text: 'resume sqlite approval' },
+      definition: new WorkflowDefinition({
+        id: 'orient.request.execution',
+        version: 1,
+        name: 'ORIENT Request Execution',
+        steps: [{ id: 'agent-runtime', agent: 'ORIENT_RUNTIME' }]
+      })
+    });
+    const sink = new DurableMissionEventSink({ eventRepository: persistence.events, tenantId });
+    await sink.recordCreated(mission);
+    await sink.append(mission, 'workflow.approval.required', {
+      workflowId,
+      leaseId: 'lease-sqlite-policy',
+      stepId: 'agent-runtime',
+      executionId,
+      approvalId: 'approval-sqlite-policy',
+      approvalRequiredAt: '2026-11-30T12:00:00.000Z',
+      unapproved: 'drop'
+    }, { persist: false });
+
+    const events = persistence.events.findByAggregateId(workflowId, { tenantId });
+    const restored = new MissionEventProjection().rebuild(events);
+    assert.equal(restored.state, 'WAITING');
+    assert.equal(restored.tenantId, tenantId);
+    assert.equal(restored.input.text, 'resume sqlite approval');
+    assert.equal(restored.metadata.approvalExecutionId, executionId);
+    assert.equal(restored.metadata.approvalId, 'approval-sqlite-policy');
+    assert.equal(Object.hasOwn(events[1].data, 'unapproved'), false);
+  } finally {
+    persistence.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});

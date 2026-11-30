@@ -2051,3 +2051,47 @@ test('PostgreSQL receives policy-approved execution events with approval identit
     await pool.query('DELETE FROM events WHERE tenant_id=$1 AND execution_id=$2', [tenantId, context.executionId]);
   }
 });
+
+test('PostgreSQL mission events preserve workflow creation and approval reconstruction through the shared policy', async t => {
+  await persistence.initialize();
+  const WorkflowDefinition = require('../../src/core/workflow/workflow-definition');
+  const MissionEventProjection = require('../../src/core/workflow/mission-event-projection');
+  const tenantId = 'tenant-pg-mission-policy-' + randomUUID();
+  const workflowId = 'workflow-pg-policy-' + randomUUID();
+  const executionId = 'execution-pg-policy-' + randomUUID();
+  const mission = new WorkflowInstance({
+    workflowId,
+    tenantId,
+    input: { text: 'resume postgres approval' },
+    definition: new WorkflowDefinition({
+      id: 'orient.request.execution',
+      version: 1,
+      name: 'ORIENT Request Execution',
+      steps: [{ id: 'agent-runtime', agent: 'ORIENT_RUNTIME' }]
+    })
+  });
+  const sink = new DurableMissionEventSink({ eventRepository: persistence.events, tenantId });
+  try {
+    await sink.recordCreated(mission);
+    await sink.append(mission, 'workflow.approval.required', {
+      workflowId,
+      leaseId: 'lease-pg-policy',
+      stepId: 'agent-runtime',
+      executionId,
+      approvalId: 'approval-pg-policy',
+      approvalRequiredAt: '2026-11-30T12:00:00.000Z',
+      unapproved: 'drop'
+    }, { persist: false });
+
+    const events = await persistence.events.findByAggregateId(workflowId, { tenantId });
+    const restored = new MissionEventProjection().rebuild(events);
+    assert.equal(restored.state, 'WAITING');
+    assert.equal(restored.tenantId, tenantId);
+    assert.equal(restored.input.text, 'resume postgres approval');
+    assert.equal(restored.metadata.approvalExecutionId, executionId);
+    assert.equal(restored.metadata.approvalId, 'approval-pg-policy');
+    assert.equal(Object.hasOwn(events[1].data, 'unapproved'), false);
+  } finally {
+    await pool.query('DELETE FROM events WHERE tenant_id=$1 AND aggregate_id=$2', [tenantId, workflowId]);
+  }
+});

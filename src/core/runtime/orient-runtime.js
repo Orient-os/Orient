@@ -428,9 +428,7 @@ class OrientRuntime {
               configurable: false,
               writable: false
             });
-          } catch {
-            // Preserve the original infrastructure error if it cannot be extended.
-          }
+          } catch {}
         }
         throw infrastructureError;
       }

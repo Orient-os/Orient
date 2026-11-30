@@ -37,8 +37,10 @@ test('set/get return the secret and overwrite wipes the previous Buffer', () => 
     vault.setSecret('openai', TEST_SECRET);
     assert.equal(captured.length, 2);
     assert.deepEqual([...captured[0]], new Array(captured[0].length).fill(0));
-    vault.clear();
+    assert.equal(vault.deleteSecret('openai'), true);
+    assert.equal(vault.hasSecret('openai'), false);
     assert.deepEqual([...captured[1]], new Array(captured[1].length).fill(0));
+    vault.clear();
   });
 });
 
@@ -62,6 +64,15 @@ test('valid provider identifiers outside the allowlist are unknown, including pr
     );
   }
   vault.clear();
+
+  const prototypeIds = createVault(['__proto__', 'constructor']);
+  for (const providerId of ['__proto__', 'constructor']) {
+    prototypeIds.setSecret(providerId, TEST_SECRET);
+    assert.equal(prototypeIds.getSecret(providerId), TEST_SECRET);
+    assert.equal(prototypeIds.hasSecret(providerId), true);
+    assert.equal(prototypeIds.deleteSecret(providerId), true);
+  }
+  prototypeIds.clear();
 });
 
 test('secret validation rejects non-strings, empty values, whitespace and control characters without disclosure', () => {

@@ -60,6 +60,23 @@ test('local provider bypasses consent without bypassing router construction requ
   assert.equal(local.calls, 1);
 });
 
+test('consent gate and routing policy are private and cannot be replaced', async () => {
+  const remote = provider('provider-a');
+  const router = new ModelRouter({
+    providers: [remote],
+    consentGate: () => false,
+    policy: () => true
+  });
+
+  assert.equal(Object.hasOwn(router, 'consentGate'), false);
+  assert.equal(Object.hasOwn(router, 'policy'), false);
+  assert.equal(Reflect.set(router, 'consentGate', () => true), false);
+  assert.equal(Reflect.set(router, 'policy', () => true), false);
+  await assert.rejects(() => router.complete({}),
+    error => error.code === 'MODEL_PROVIDER_CONSENT_REQUIRED');
+  assert.equal(remote.calls, 0);
+});
+
 test('revocation affects new calls but does not cancel an in-flight call', async () => {
   let allowed = true;
   let release;

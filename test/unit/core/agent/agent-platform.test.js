@@ -57,6 +57,7 @@ test('ModelRouter applies the agent-aware routing policy', () => {
 
   const router = new ModelRouter({
     policy: new ModelRoutingPolicy({ agentRegistry: registry }).asFunction(),
+    consentGate: () => false,
     providers: [
       {
         id: 'reasoning-only',

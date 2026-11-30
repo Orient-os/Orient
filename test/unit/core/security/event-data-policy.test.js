@@ -32,7 +32,7 @@ test('plan.created keeps its real contract while removing raw input and plan arg
       agentId: 'PROJECT_BUILDER_AGENT',
       validation: {
         valid: true,
-        steps: [{ step: 1, tool: 'workspace.read', input: 'private', dependsOn: null }]
+        steps: 1
       },
       routing: { locality: 'local', providerId: 'local-provider' },
       replan: true,
@@ -175,6 +175,46 @@ test('AgentEventStore applies the same per-type policy and keeps tenant filterin
   assert.equal(stored.data.tenantId, 'tenant-a');
   assert.equal(stored.data.memoryId, 'memory-a');
   assert.equal(Object.hasOwn(stored.data, 'secret'), false);
+});
+
+
+test('RetryExecutor event types have explicit field allowlists and retain step identity', () => {
+  const cases = [
+    ['execution.circuit.checked', { state: 'CLOSED', failures: 0 }],
+    ['execution.circuit.blocked', { code: 'CIRCUIT_OPEN', reason: 'cooldown' }],
+    ['execution.circuit.closed', {}],
+    ['execution.circuit.failure', { failureClass: 'transient', state: 'OPEN', failures: 3 }],
+    ['execution.attempt.started', { attempt: 1, maxAttempts: 2 }],
+    ['execution.attempt.completed', { attempt: 1 }],
+    ['execution.retry.evaluated', {
+      attempt: 1, allowed: true, reason: 'transient', failureClass: 'transient',
+      nextAttempt: 2, maxAttempts: 2
+    }],
+    ['execution.retry.scheduled', {
+      failedAttempt: 1, nextAttempt: 2, maxAttempts: 2,
+      reason: 'transient', failureClass: 'transient'
+    }]
+  ];
+
+  for (const [type, fields] of cases) {
+    const data = {
+      step: 3,
+      planRevision: 7,
+      operationId: 'operation-retry',
+      tenantId: 'tenant-retry',
+      tool: 'workspace.read',
+      ...fields,
+      unapproved: 'drop'
+    };
+    const result = applyEventDataPolicy(type, data);
+    assert.equal(result.step, 3);
+    assert.equal(result.planRevision, 7);
+    assert.equal(result.operationId, 'operation-retry');
+    assert.equal(result.tenantId, 'tenant-retry');
+    assert.equal(result.tool, 'workspace.read');
+    assert.equal(Object.hasOwn(result, 'unapproved'), false);
+    for (const [key, value] of Object.entries(fields)) assert.deepEqual(result[key], value);
+  }
 });
 
 test('unknown event types fail closed instead of storing arbitrary data', () => {

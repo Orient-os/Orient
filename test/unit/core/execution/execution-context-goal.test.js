@@ -108,3 +108,46 @@ test('ExecutionContext restore sanitizes persisted plan events without changing 
   assert.equal(restored.events[0].data.tenantId, 'tenant-a');
   assert.equal(restored.status, snapshot.status);
 });
+
+
+test('ExecutionContext restore skips unknown persisted events and emits a data-free warning', () => {
+  const context = new ExecutionContext({
+    requestId: 'request-legacy-unknown-event',
+    input: 'resume this request'
+  });
+  const snapshot = context.snapshot();
+  snapshot.events = [
+    {
+      id: 'known-before',
+      type: 'execution.started',
+      data: { executionId: context.executionId, requestId: context.requestId }
+    },
+    {
+      id: 'legacy-unknown',
+      type: 'legacy.event.removed',
+      data: { privateText: 'must not appear in warning' }
+    },
+    {
+      id: 'known-after',
+      type: 'execution.completed',
+      data: { executionId: context.executionId, requestId: context.requestId }
+    }
+  ];
+
+  const originalEmitWarning = process.emitWarning;
+  const warnings = [];
+  process.emitWarning = (...args) => warnings.push(args);
+  try {
+    const restored = ExecutionContext.restore(snapshot);
+    assert.deepEqual(restored.events.map(event => event.id), ['known-before', 'known-after']);
+    assert.equal(restored.status, snapshot.status);
+  } finally {
+    process.emitWarning = originalEmitWarning;
+  }
+
+  assert.deepEqual(warnings, [[
+    'An unsupported persisted execution event was skipped during restore',
+    { code: 'EVENT_RESTORE_UNSUPPORTED' }
+  ]]);
+  assert.equal(JSON.stringify(warnings).includes('must not appear'), false);
+});

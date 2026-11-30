@@ -346,3 +346,39 @@ test('reloaded mission retains approval identity and completes the resumed appro
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+
+test('approval resume appends a replayable snapshot event before durable state replacement', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-approval-event-recovery-'));
+  try {
+    const workflows = new WorkflowRepository(path.join(root, 'workflows.json'));
+    const events = new EventRepository(path.join(root, 'events.json'));
+    const coordinator = new WorkflowExecutionCoordinator({
+      scheduler: {},
+      workflowRepository: workflows,
+      persistence: { workflows, events },
+      tenantId: 'tenant-a',
+      executeRequest: async () => ({ ok: true })
+    });
+    const instance = await saveApprovalBlockedWorkflow(workflows, {
+      workflowId: 'workflow-approval-event',
+      executionId: 'execution-approval-event',
+      approvalId: 'approval-event'
+    });
+    await coordinator.missionEventSink.recordCreated(instance);
+    const result = await coordinator.reconcileApprovalResume('execution-approval-event', {
+      result: { approved: true },
+      execution: { executionId: 'execution-approval-event', status: 'completed' }
+    });
+    assert.equal(result.state, WorkflowInstance.STATES.COMPLETED);
+    const eventTypes = events.findByAggregateId(instance.workflowId, { tenantId: 'tenant-a' }).map(event => event.type);
+    assert.deepEqual(eventTypes, ['workflow.created', 'workflow.snapshot.replaced']);
+    const recovery = new MissionEventRecovery({ eventRepository: events, workflowRepository: workflows });
+    const recovered = await recovery.reconcile(instance.workflowId, 'tenant-a');
+    assert.equal(recovered.status, 'HEALTHY');
+    assert.equal(recovered.workflow.state, WorkflowInstance.STATES.COMPLETED);
+    assert.equal(recovered.workflow.metadata.approvalBlocked, false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

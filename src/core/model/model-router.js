@@ -1,13 +1,16 @@
 class ModelRouter {
   #providers = new Map();
+  #policy;
+  #consentGate;
 
   constructor({ providers = [], policy = null, consentGate } = {}) {
     if (!consentGate || (typeof consentGate !== 'function' && typeof consentGate.authorize !== 'function')) {
       throw Object.assign(new Error('Model consent gate is required'), { code: 'MODEL_CONSENT_GATE_REQUIRED' });
     }
-    this.policy = policy === null ? () => true : policy;
-    this.consentGate = consentGate;
+    this.#policy = policy === null ? () => true : policy;
+    this.#consentGate = consentGate;
     for (const provider of providers) this.register(provider);
+    Object.preventExtensions(this);
   }
 
   register(provider) {
@@ -27,8 +30,8 @@ class ModelRouter {
   consentAllowed(provider) {
     if (provider.locality === 'local') return true;
     try {
-      return (typeof this.consentGate === 'function'
-        ? this.consentGate(provider) : this.consentGate.authorize(provider)) === true;
+      return (typeof this.#consentGate === 'function'
+        ? this.#consentGate(provider) : this.#consentGate.authorize(provider)) === true;
     } catch { return false; }
   }
 
@@ -50,7 +53,7 @@ class ModelRouter {
       if (this.consentAllowed(provider)) consented.push(provider);
       else if (provider.locality !== 'local') denied.push(provider);
     }
-    const candidates = consented.filter(provider => this.policy(provider, request) !== false);
+    const candidates = consented.filter(provider => this.#policy(provider, request) !== false);
     if (!candidates.length) {
       if (denied.length) throw this.consentError(denied[0].id);
       throw Object.assign(new Error('No model provider satisfies the routing policy'), { code: 'MODEL_ROUTE_UNAVAILABLE' });
@@ -74,7 +77,7 @@ class ModelRouter {
       costClass: provider.costClass || 'unknown',
       complete: async request => {
         this.assertConsent(provider);
-        if (this.policy(provider, request || {}) === false) {
+        if (this.#policy(provider, request || {}) === false) {
           throw Object.assign(new Error('Model provider is not authorized: ' + String(provider.id)), {
             code: 'MODEL_PROVIDER_NOT_AUTHORIZED'
           });

@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const WorkflowDefinition = require('../../../../src/core/workflow/workflow-definition');
 const WorkflowInstance = require('../../../../src/core/workflow/workflow-instance');
 const MissionEventProjection = require('../../../../src/core/workflow/mission-event-projection');
+const { applyEventDataPolicy } = require('../../../../src/core/security/event-data-policy');
 
 function definition() {
   return new WorkflowDefinition({
@@ -156,4 +157,35 @@ test('snapshot replacement event reconstructs owner-authorized approval resoluti
   assert.equal(restored.state, 'COMPLETED');
   assert.equal(restored.metadata.approvalBlocked, false);
   assert.equal(restored.metadata.approvalDecisionStatus, 'approved');
+});
+
+  
+test('mission projection reconstructs workflow.created after the shared event policy', () => {
+  const workflowDefinition = definition();
+  const data = applyEventDataPolicy('workflow.created', {
+    workflowId: 'workflow-policy',
+    tenantId: 'tenant-policy',
+    userId: 'owner-policy',
+    workspaceId: 'workspace-policy',
+    createdAt: '2026-11-30T12:00:00.000Z',
+    metadata: { approvalBlocked: true, approvalId: 'approval-policy' },
+    definition: workflowDefinition.toJSON(),
+    input: { text: 'continue this approved task' }
+  });
+  const restored = new MissionEventProjection().rebuild([{
+    id: 'event-policy-created',
+    aggregateId: 'workflow-policy',
+    sequence: 1,
+    type: 'workflow.created',
+    timestamp: '2026-11-30T12:00:00.000Z',
+    data
+  }]);
+
+  assert.equal(restored.workflowId, 'workflow-policy');
+  assert.equal(restored.tenantId, 'tenant-policy');
+  assert.equal(restored.userId, 'owner-policy');
+  assert.equal(restored.workspaceId, 'workspace-policy');
+  assert.equal(restored.input.text, 'continue this approved task');
+  assert.equal(restored.metadata.approvalBlocked, true);
+  assert.equal(restored.metadata.approvalId, 'approval-policy');
 });

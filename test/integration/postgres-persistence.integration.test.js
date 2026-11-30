@@ -2007,3 +2007,47 @@ test('PostgreSQL execution identity cannot be rebound across durable updates', a
     await persistence.executions.deleteById(executionId, { tenantId });
   }
 });
+
+
+test('PostgreSQL receives policy-approved execution events with approval identity intact', async () => {
+  await persistence.initialize();
+  const ExecutionContext = require('../../src/core/execution/execution-context');
+  const ExecutionPersistenceCoordinator = require('../../src/core/runtime/execution-persistence-coordinator');
+  const tenantId = 'tenant-event-policy-' + randomUUID();
+  const context = new ExecutionContext({
+    requestId: 'request-' + randomUUID(),
+    input: 'resume approved work',
+    tenantId
+  });
+  context.record('approval.challenge.requested', {
+    executionId: context.executionId,
+    step: 2,
+    planRevision: 4,
+    operationId: 'operation-event-policy',
+    tenantId,
+    tool: 'project.execute_change',
+    capability: 'workspace.write',
+    summaryKind: 'file_changes',
+    changeCount: 1,
+    secret: 'must-not-persist'
+  });
+
+  try {
+    const coordinator = new ExecutionPersistenceCoordinator({ persistence, tenantId });
+    await coordinator.persistEvents(context);
+    const result = await pool.query(
+      'SELECT payload FROM events WHERE tenant_id=$1 AND execution_id=$2',
+      [tenantId, context.executionId]
+    );
+    assert.equal(result.rowCount, 1);
+    const data = result.rows[0].payload.data;
+    assert.equal(data.step, 2);
+    assert.equal(data.planRevision, 4);
+    assert.equal(data.operationId, 'operation-event-policy');
+    assert.equal(data.tenantId, tenantId);
+    assert.equal(Object.hasOwn(data, 'secret'), false);
+    assert.equal(Object.hasOwn(data, 'ownerId'), false);
+  } finally {
+    await pool.query('DELETE FROM events WHERE tenant_id=$1 AND execution_id=$2', [tenantId, context.executionId]);
+  }
+});

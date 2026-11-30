@@ -387,3 +387,48 @@ test('SQLite rejects worker mission-event and workflow writes until atomic durab
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+
+test('SQLite receives policy-approved execution events with approval identity intact', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-sqlite-event-policy-'));
+  const filePath = path.join(directory, 'orient.db');
+  const persistence = new SqlitePersistence({ filePath });
+  try {
+    const ExecutionContext = require('../../../src/core/execution/execution-context');
+    const ExecutionPersistenceCoordinator = require('../../../src/core/runtime/execution-persistence-coordinator');
+    const tenantId = 'tenant-event-policy';
+    const context = new ExecutionContext({
+      requestId: 'request-event-policy',
+      input: 'resume approved work',
+      tenantId
+    });
+    context.record('approval.challenge.requested', {
+      executionId: context.executionId,
+      step: 2,
+      planRevision: 4,
+      operationId: 'operation-event-policy',
+      tenantId,
+      tool: 'project.execute_change',
+      capability: 'workspace.write',
+      summaryKind: 'file_changes',
+      changeCount: 1,
+      secret: 'must-not-persist'
+    });
+
+    const coordinator = new ExecutionPersistenceCoordinator({ persistence, tenantId });
+    coordinator.persistEvents(context);
+    const saved = persistence.events.findAll({ tenantId })
+      .find(event => event.executionId === context.executionId);
+
+    assert.ok(saved);
+    assert.equal(saved.data.step, 2);
+    assert.equal(saved.data.planRevision, 4);
+    assert.equal(saved.data.operationId, 'operation-event-policy');
+    assert.equal(saved.data.tenantId, tenantId);
+    assert.equal(Object.hasOwn(saved.data, 'secret'), false);
+    assert.equal(Object.hasOwn(saved.data, 'ownerId'), false);
+  } finally {
+    persistence.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});

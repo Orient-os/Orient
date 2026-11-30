@@ -9,6 +9,8 @@ const Goal =
 const AgentStateMachine =
   require('../agent/state/agent-state-machine');
 
+const { applyEventDataPolicy } = require('../security/event-data-policy');
+
 const EXECUTION_STATUS = Object.freeze({
   CREATED: 'created',
   RUNNING: 'running',
@@ -681,7 +683,7 @@ class ExecutionContext {
       timestamp:
         new Date().toISOString(),
 
-      data
+      data: applyEventDataPolicy(type, data)
     });
 
     return this;
@@ -778,7 +780,10 @@ class ExecutionContext {
 
     context.events =
       Array.isArray(snapshot.events)
-        ? snapshot.events.map(event => ({ ...event }))
+        ? snapshot.events.map(event => ({
+            ...event,
+            data: applyEventDataPolicy(event.type, event.data || {})
+          }))
         : [];
 
     const persistedAgentState =

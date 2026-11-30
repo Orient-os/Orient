@@ -216,6 +216,26 @@ test('synchronous workflow coordinator durably pauses and indexes an approval ch
     assert.equal(recovered.workflow.state, 'WAITING');
     assert.equal(recovered.workflow.metadata.approvalBlocked, true);
     assert.equal(recovered.workflow.steps['agent-runtime'].state, WorkflowDefinition.STEP_STATES.PENDING);
+
+    const createdEvent = missionEvents.find(event => event.type === 'workflow.created');
+    assert.ok(createdEvent);
+    assert.equal(createdEvent.data.workflowId, result.workflowId);
+    assert.equal(createdEvent.data.tenantId, 'tenant-a');
+    assert.deepEqual(createdEvent.data.input, { text: 'perform guarded work' });
+    assert.ok(createdEvent.data.definition);
+    assert.ok(createdEvent.data.metadata);
+
+    const resumed = await coordinator.reconcileApprovalResume('execution-sync-coordinator', {
+      result: { approved: true },
+      execution: { executionId: 'execution-sync-coordinator', status: 'completed' }
+    });
+    assert.equal(resumed.state, WorkflowInstance.STATES.COMPLETED);
+    assert.equal(resumed.metadata.approvalBlocked, false);
+
+    const recoveredAfterApproval = await recovery.reconcile(result.workflowId, 'tenant-a');
+    assert.equal(recoveredAfterApproval.status, 'HEALTHY');
+    assert.equal(recoveredAfterApproval.workflow.state, WorkflowInstance.STATES.COMPLETED);
+    assert.equal(recoveredAfterApproval.workflow.metadata.approvalBlocked, false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

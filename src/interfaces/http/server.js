@@ -841,7 +841,7 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
 
       res.end('Not found');
     } catch (error) {
-      logger.error(error.message, {
+      logger.error('HTTP request failed', {
         code: error.code,
         statusCode: error.statusCode
       });

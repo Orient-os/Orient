@@ -74,8 +74,6 @@ class ProviderConsentRepository {
     let fd;
     let created = false;
     try {
-      fs.mkdirSync(this.directory, { recursive: true, mode: 0o700 });
-      try { fs.chmodSync(this.directory, 0o700); } catch {}
       fd = fs.openSync(temporary, 'wx', 0o600);
       created = true;
       fs.writeFileSync(fd, JSON.stringify(records, null, 2) + '\n', 'utf8');

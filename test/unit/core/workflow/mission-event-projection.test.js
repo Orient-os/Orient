@@ -168,6 +168,7 @@ test('mission projection reconstructs workflow.created after the shared event po
     userId: 'owner-policy',
     workspaceId: 'workspace-policy',
     createdAt: '2026-11-30T12:00:00.000Z',
+    deadlineAt: '2026-11-30T13:00:00.000Z',
     metadata: { approvalBlocked: true, approvalId: 'approval-policy' },
     definition: workflowDefinition.toJSON(),
     input: { text: 'continue this approved task' }
@@ -186,6 +187,7 @@ test('mission projection reconstructs workflow.created after the shared event po
   assert.equal(restored.userId, 'owner-policy');
   assert.equal(restored.workspaceId, 'workspace-policy');
   assert.equal(restored.input.text, 'continue this approved task');
+  assert.equal(restored.deadlineAt, '2026-11-30T13:00:00.000Z');
   assert.equal(restored.metadata.approvalBlocked, true);
   assert.equal(restored.metadata.approvalId, 'approval-policy');
 });

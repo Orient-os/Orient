@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createCredentialVault } = require('../../../../src/infrastructure/security/credential-vault-factory');
+const { createCredentialVault } = require('../../../src/infrastructure/security/credential-vault-factory');
 
 test('factory creates a real in-memory vault and an empty allowlist denies all providers', () => {
   const vault = createCredentialVault();

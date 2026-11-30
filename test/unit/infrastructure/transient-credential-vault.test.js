@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const util = require('node:util');
-const TransientCredentialVault = require('../../../../src/infrastructure/security/transient-credential-vault');
+const TransientCredentialVault = require('../../../src/infrastructure/security/transient-credential-vault');
 
 const TEST_SECRET = 'TEST-SECRET-NOT-REAL';
 const createVault = (allowedProviderIds = ['openai', 'ollama']) =>
@@ -44,7 +44,7 @@ test('set/get return the secret and overwrite wipes the previous Buffer', () => 
 
 test('malformed provider identifiers use CREDENTIAL_PROVIDER_INVALID', () => {
   const vault = createVault();
-  for (const providerId of ['', null, 1, {}, 'bad/provider', 'bad\\n', 'x'.repeat(65)]) {
+  for (const providerId of ['', null, 1, {}, 'bad/provider', 'bad\n', 'x'.repeat(65)]) {
     assert.throws(
       () => vault.hasSecret(providerId),
       error => error.code === 'CREDENTIAL_PROVIDER_INVALID'

@@ -705,3 +705,7 @@ process.on(
   'SIGTERM',
   () => shutdown('SIGTERM')
 );
+
+if (process.env.NODE_ENV === 'test' && process.env.ORIENT_TEST_COMPOSITION === '1') {
+  module.exports = { server, modelRouter, providerConsentPolicy, credentialVault, runtime };
+}

@@ -447,7 +447,7 @@ test('same-process follower limit accepts 20 followers and rejects the 21st', as
   assert.equal(f.service.finalAnswerStreams.size, 0);
 });
 
-test('stream leader slots are bounded and released after completion', async () => {
+test('concurrent leader admission is capped at 100 without orphaning over-cap reservations', async () => {
   const releases = [];
   const f = fixture({
     streamFactory: async function* () {
@@ -458,24 +458,25 @@ test('stream leader slots are bounded and released after completion', async () =
       yield { type: 'done' };
     }
   });
-  const leaders = [];
-  for (let index = 0; index < 100; index += 1) {
-    const iterator = f.service.streamFinalAnswer('task-cap-' + index);
-    const firstNext = iterator.next();
-    leaders.push({ iterator, firstNext });
-    await waitFor(() => releases.length === index + 1);
-  }
-  assert.deepEqual(await collect(f.service.streamFinalAnswer('task-over-cap')), [{ type: 'unavailable' }]);
+
+  const attempts = Array.from({ length: 110 }, (_, index) => {
+    const executionId = 'task-concurrent-cap-' + index;
+    const iterator = f.service.streamFinalAnswer(executionId);
+    return { executionId, iterator, first: iterator.next() };
+  });
+  await waitFor(() => releases.length === 100);
   for (const release of releases) release.resolve();
-  for (const leader of leaders) {
-    await leader.firstNext;
-    await collect(leader.iterator);
+
+  const firstFrames = await Promise.all(attempts.map(attempt => attempt.first));
+  const accepted = attempts.filter((attempt, index) => firstFrames[index].value?.type === 'delta');
+  const rejected = attempts.filter((attempt, index) => firstFrames[index].value?.type === 'unavailable');
+  assert.equal(accepted.length, 100);
+  assert.equal(rejected.length, 10);
+  for (const attempt of rejected) {
+    assert.equal(f.records.has(finalAnswerOperationId('tenant-a', attempt.executionId)), false);
   }
-  const afterCleanup = await collect(f.service.streamFinalAnswer('task-after-cleanup'));
-  assert.deepEqual(afterCleanup, [
-    { type: 'delta', text: 'done' },
-    { type: 'final', text: 'done' }
-  ]);
+
+  for (const attempt of accepted) await collect(attempt.iterator);
   assert.equal(f.service.finalAnswerStreams.size, 0);
   assert.equal(f.service.finalAnswerStreamAdmissions.size, 0);
 });

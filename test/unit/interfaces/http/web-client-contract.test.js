@@ -17,6 +17,7 @@ const read = (relativePath) => fs.readFileSync(path.join(root, relativePath), 'u
 
 const brand = read('website/index.html');
 const dashboard = read('src/interfaces/http/dashboard.html');
+const publicDashboard = read('website/dashboard.html');
 const ownerDashboard = read('src/interfaces/http/owner-dashboard.html');
 const chat = read('src/interfaces/http/chat.html');
 const workbench = read('src/interfaces/http/workbench.html');
@@ -138,6 +139,7 @@ test('WebGL renderer degrades safely and bounds work on mobile devices', () => {
 test('web application brand surfaces use the shared ORIENT logo asset', () => {
   for (const [name, html] of [
     ['dashboard', dashboard],
+    ['public dashboard', publicDashboard],
     ['owner dashboard', ownerDashboard],
     ['chat', chat],
     ['workbench', workbench]

@@ -21,17 +21,18 @@ test('projects every allowlisted event into a fixed safe progress record', () =>
     assert.equal(projected.type, 'progress');
     assert.equal(projected.phase, phase);
     assert.equal(projected.step, 3);
+    assert.ok(projected.text.includes('الخطوة 3') || !type.startsWith('execution.step.') && !type.startsWith('execution.retry.'));
     assert.equal(typeof projected.text, 'string');
     assert.ok(projected.text.length > 0);
   }
 });
 
-test('projects persisted step events when the event-data policy has removed the step number', () => {
+test('returns null for step and retry events without a positive integer step', () => {
   for (const type of ['execution.step.started', 'execution.step.completed', 'execution.step.failed', 'execution.retry.scheduled']) {
-    const projected = projectProgress({ type, data: { tool: 'workspace.read' } });
-    assert.equal(projected.type, 'progress');
-    assert.equal(projected.step, null);
-    assert.ok(projected.text.includes('قراءة ملف'));
+    assert.equal(projectProgress({ type, data: { tool: 'workspace.read' } }), null, `${type}: missing step`);
+    for (const step of [0, -1, 1.5, '2', null, NaN, Infinity]) {
+      assert.equal(projectProgress({ type, data: { step, tool: 'workspace.read' } }), null, `${type}: invalid step ${String(step)}`);
+    }
   }
 });
 
@@ -67,6 +68,7 @@ test('failed progress contains no error code or message and completed can be pro
   const completed = projectProgress({ type: 'execution.step.completed', data: { step: 7, tool: 'memory.search' } });
   assert.equal(completed.phase, 'completed');
   assert.equal(completed.step, 7);
+  assert.ok(completed.text.includes('الخطوة 7'));
 });
 
 test('hub isolates tenant and execution channels and replays only the matching buffer', () => {

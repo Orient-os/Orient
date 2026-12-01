@@ -36,6 +36,22 @@ test('returns null for step and retry events without a positive integer step', (
   }
 });
 
+test('rejects unsafe integer step values for step progress events', () => {
+  for (const type of ['execution.step.started', 'execution.step.completed', 'execution.step.failed', 'execution.retry.scheduled']) {
+    assert.equal(projectProgress({ type, data: { step: Number.MAX_SAFE_INTEGER + 1 } }), null, type);
+  }
+});
+
+test('rejects invalid present step metadata on cancellation and approval events', () => {
+  for (const type of ['execution.cancelled', 'approval.challenge.persisted']) {
+    for (const step of ['2', {}, NaN]) {
+      assert.equal(projectProgress({ type, data: { step } }), null, `${type}: invalid step`);
+    }
+  }
+  assert.equal(projectProgress({ type: 'execution.cancelled', data: { step: 2 } }).step, 2);
+  assert.equal(projectProgress({ type: 'approval.challenge.persisted', data: { step: 2 } }).step, 2);
+});
+
 test('returns null for event types outside the exact allowlist', () => {
   for (const type of ['execution.failed', 'plan.created', 'recovery.started', 'goal.created', 'execution.started', 'observation.created', 'tool.selected']) {
     assert.equal(projectProgress({ type, data: { step: 1 } }), null, type);

@@ -385,13 +385,11 @@ class AgentService {
       else yield { type: answer.status === 'pending' ? 'pending' : 'unavailable' };
       return;
     }
-    if (prepared.state !== 'leader') {
+    if (prepared.state !== 'leader' && prepared.state !== 'active') {
       yield { type: prepared.state };
       return;
     }
 
-    const tenantId = prepared.tenantId;
-    const key = JSON.stringify([tenantId, executionId]);
     let stream = this.finalAnswerStreams.get(key);
     let leader = false;
     if (!stream) {

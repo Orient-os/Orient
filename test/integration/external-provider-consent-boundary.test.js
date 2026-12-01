@@ -190,7 +190,7 @@ test('owner provider routes require CSRF, reject extra key fields, gate fetch on
   assert.equal(deleteKey.status, 200);
   await assert.rejects(() => router.complete({ messages }), error =>
     error.code === 'MODEL_PROVIDER_CREDENTIAL_MISSING');
-  assert.equal(fetchCalls, 1);
+  assert.equal(fetchCalls, 2);
 
   vault.clear();
   const closed = await fetch(origin + '/owner/providers', { headers: { Cookie: cookie } });

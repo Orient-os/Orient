@@ -32,6 +32,7 @@ function fixture({
     yield { type: 'done' };
   },
   completeResult = { text: 'fallback answer' },
+  streamError = null,
   completeError = null,
   completeThrows = false,
   timeoutMs = 30000
@@ -91,7 +92,7 @@ function fixture({
     agentOrchestrator: {
       async *completeModelStream(request, context) {
         streamCalls.push({ request, context });
-        if (completeError) throw completeError;
+        if (streamError) throw streamError;
         yield* streamFactory(request, context);
       },
       async completeModel(request) {
@@ -164,10 +165,12 @@ test('the leader continues and persists after its consumer returns early', async
     }
   });
   const iterator = f.service.streamFinalAnswer('task-disconnected');
-  await iterator.next();
+  const firstNext = iterator.next();
   await started.promise;
-  await iterator.return();
+  const returnPromise = iterator.return();
   release.resolve();
+  await firstNext;
+  await returnPromise;
   await waitFor(() => f.records.get(finalAnswerOperationId('tenant-a', 'task-disconnected'))?.status === 'completed');
   assert.equal(f.records.get(finalAnswerOperationId('tenant-a', 'task-disconnected')).result.text, 'saved after disconnect');
 });
@@ -312,7 +315,7 @@ test('an execution that is not completed returns pending without beginning a res
 test('a provider without streaming falls back to completeModel and emits one delta', async () => {
   const f = fixture({
     completeResult: { text: 'fallback answer' },
-    completeError: Object.assign(new Error('stream unavailable'), { code: 'MODEL_STREAM_UNAVAILABLE' })
+    streamError: Object.assign(new Error('stream unavailable'), { code: 'MODEL_STREAM_UNAVAILABLE' })
   });
   const frames = await collect(f.service.streamFinalAnswer('task-fallback'));
   assert.deepEqual(frames, [
@@ -337,12 +340,16 @@ test('stream leader slots are bounded and released after completion', async () =
   const leaders = [];
   for (let index = 0; index < 100; index += 1) {
     const iterator = f.service.streamFinalAnswer('task-cap-' + index);
-    leaders.push(iterator);
-    await iterator.next();
+    const firstNext = iterator.next();
+    leaders.push({ iterator, firstNext });
+    await waitFor(() => releases.length === index + 1);
   }
   assert.deepEqual(await collect(f.service.streamFinalAnswer('task-over-cap')), [{ type: 'unavailable' }]);
   for (const release of releases) release.resolve();
-  for (const iterator of leaders) await collect(iterator);
+  for (const leader of leaders) {
+    await leader.firstNext;
+    await collect(leader.iterator);
+  }
   const afterCleanup = await collect(f.service.streamFinalAnswer('task-after-cleanup'));
   assert.deepEqual(afterCleanup, [
     { type: 'delta', text: 'done' },

@@ -470,16 +470,20 @@ class AgentService {
       return;
     }
 
-    const subscriber = { queue: [], waiters: [], closed: false };
+    const subscriber = { queue: [], waiters: [], closed: false, detached: false };
+    const detachSubscriber = () => {
+      if (subscriber.detached) return;
+      subscriber.detached = true;
+      stream.subscribers.delete(subscriber);
+      if (!leader && stream.followers > 0) stream.followers -= 1;
+    };
     const abortSubscriber = () => {
+      if (subscriber.closed) return;
       subscriber.closed = true;
       subscriber.queue.length = 0;
       subscriber.waiters.splice(0).forEach(resolve => resolve({ done: true }));
+      detachSubscriber();
     };
-    if (signal && typeof signal.addEventListener === 'function') {
-      signal.addEventListener('abort', abortSubscriber, { once: true });
-      if (signal.aborted) abortSubscriber();
-    }
     const push = (frame) => {
       if (subscriber.closed) return;
       const waiter = subscriber.waiters.shift();
@@ -488,6 +492,7 @@ class AgentService {
     };
     const publish = (frame) => {
       for (const target of [...stream.subscribers]) {
+        if (target.closed) continue;
         const waiter = target.waiters.shift();
         if (waiter) waiter({ value: frame, done: false });
         else target.queue.push(frame);
@@ -500,6 +505,10 @@ class AgentService {
       if (stream.buffer) push({ type: 'delta', text: stream.buffer });
     }
     stream.subscribers.add(subscriber);
+    if (signal && typeof signal.addEventListener === 'function') {
+      signal.addEventListener('abort', abortSubscriber, { once: true });
+      if (signal.aborted) abortSubscriber();
+    }
 
     if (leader) {
       const background = async () => {
@@ -644,8 +653,7 @@ class AgentService {
       subscriber.closed = true;
       subscriber.queue.length = 0;
       subscriber.waiters.splice(0).forEach(resolve => resolve({ done: true }));
-      stream.subscribers.delete(subscriber);
-      if (!leader && stream.followers > 0) stream.followers -= 1;
+      detachSubscriber();
     }
   }
 

@@ -126,7 +126,7 @@ test('homepage brand logo asset exists and is referenced by the favicon, header,
   const logoPath = path.join(__dirname, '../../website/assets/orient-logo.svg');
   assert.equal(fs.existsSync(logoPath), true, 'the ORIENT SVG logo asset must exist');
   const logo = fs.readFileSync(logoPath, 'utf8');
-  assert.match(logo, /viewBox="170 170 684 684"/);
+  assert.match(logo, /viewBox="170 93 460 460"/);
   assert.match(logo, /fill="#18181B"/);
   const pageHtml = fs.readFileSync(homepagePath, 'utf8');
   assert.match(pageHtml, /<link rel="icon" type="image\/svg\+xml" href="\/assets\/orient-logo\.svg">/);

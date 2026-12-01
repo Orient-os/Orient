@@ -75,7 +75,7 @@ function iconSvg() {
     return '  <rect x="' + format(left) + '" y="' + format(top) + '" width="' +
       format(square.side) + '" height="' + format(square.side) + '" rx="' +
       format(square.cornerRadius) + '" fill="' + fill + '" />';
-  }).join("\\n");
+  }).join("\n");
 
   return [
     '<?xml version="1.0" encoding="utf-8"?>',
@@ -85,7 +85,7 @@ function iconSvg() {
     squares,
     '</svg>',
     ''
-  ].join("\\n");
+  ].join("\n");
 }
 
 function validateGeometry() {

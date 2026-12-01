@@ -409,9 +409,12 @@ test('startTask reserves the execution identity without executing until run', as
 
 test('startTask run returns one shared promise and dispatches execute once', async () => {
   let release;
+  let notifyExecute;
   const gate = new Promise(resolve => { release = resolve; });
+  const executeStarted = new Promise(resolve => { notifyExecute = resolve; });
   const fixture = createRuntime({
     execute: async (_goal, options) => {
+      notifyExecute();
       await gate;
       return { execution: { executionId: options.executionId } };
     }
@@ -424,6 +427,7 @@ test('startTask run returns one shared promise and dispatches execute once', asy
   const first = started.run();
   const second = started.run();
   assert.strictEqual(second, first);
+  await executeStarted;
   assert.equal(fixture.executions, 1);
   release();
   const result = await first;
@@ -448,6 +452,20 @@ test('startTask completed replay uses result id and never executes again', async
   const result = await started.run();
   assert.deepEqual(result, { task: record.result, replayed: true });
   assert.deepEqual(result, { task: created.task, replayed: true });
+  delete record.result.id;
+  const fallback = await fixture.service.startTask({
+    goal: 'completed replay identity',
+    idempotencyKey: 'completed-replay-key-001'
+  });
+  assert.equal(fallback.executionId, record.executionId);
+  assert.deepEqual(await fallback.run(), { task: record.result, replayed: true });
+  record.executionId = undefined;
+  const missingIdentity = await fixture.service.startTask({
+    goal: 'completed replay identity',
+    idempotencyKey: 'completed-replay-key-001'
+  });
+  assert.equal(missingIdentity.executionId, undefined);
+  assert.deepEqual(await missingIdentity.run(), { task: record.result, replayed: true });
   assert.equal(fixture.executions, 1);
 });
 

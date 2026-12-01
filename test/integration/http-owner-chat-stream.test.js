@@ -300,8 +300,14 @@ test('owner chat SSE endpoint contract', async t => {
 
   await t.test('16 existing execution events SSE endpoint remains available', async t => {
     const f = await fixture(t);
-    const r = await fetch(f.origin + '/executions/stream-1/events', { headers: { Cookie: f.cookie } });
+    const controller = new AbortController();
+    const r = await fetch(f.origin + '/executions/stream-1/events', {
+      headers: { Cookie: f.cookie },
+      signal: controller.signal
+    });
     assert.equal(r.status, 200);
     assert.ok(r.headers.get('content-type').includes('text/event-stream'));
+    controller.abort();
+    await r.body.cancel().catch(() => {});
   });
 });

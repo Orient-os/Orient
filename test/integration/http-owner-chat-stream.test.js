@@ -138,6 +138,7 @@ test('owner chat SSE endpoint contract', async t => {
 
   await t.test('5 running execution streams progress then final on one connection', async t => {
     const f = await fixture(t);
+    f.service.runtime.ownerChatSseMaxAgeMs = 3000;
     f.state.statuses = [{ status: 'running' }, { status: 'completed' }];
     f.state.stream = async function* () { yield { type: 'final', text: 'finished' }; };
     const r = await request(f);

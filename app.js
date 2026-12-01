@@ -112,6 +112,14 @@ const ProviderConsentPolicy =
   require('./src/core/model/provider-consent-policy');
 const ProviderConsentRepository =
   require('./src/infrastructure/persistence/json/provider-consent.repository');
+const ProviderCatalog =
+  require('./src/core/model/provider-catalog');
+const ExternalProviderAdapter =
+  require('./src/infrastructure/model/external-provider.adapter');
+const { createCredentialVault } =
+  require('./src/infrastructure/security/credential-vault-factory');
+const createProviderRoutes =
+  require('./src/interfaces/http/routes/provider.routes');
 const OllamaProvider =
   require('./src/infrastructure/model/ollama.provider');
 
@@ -364,7 +372,7 @@ const replanner =
 const modelRoutingPolicy =
   new ModelRoutingPolicy({
     agentRegistry,
-    allowRemote: false
+    allowRemote: true
   });
 
 const providerConsentRepository = new ProviderConsentRepository(
@@ -372,6 +380,16 @@ const providerConsentRepository = new ProviderConsentRepository(
 );
 const providerConsentPolicy = new ProviderConsentPolicy({
   repository: providerConsentRepository
+});
+
+const providerCatalog = ProviderCatalog.list();
+const ProviderModelStore = createProviderRoutes.ProviderModelStore;
+const providerModelStore = new ProviderModelStore({
+  filePath: path.join(config.agentDataDirectory, 'provider-models.json'),
+  catalog: providerCatalog
+});
+const credentialVault = createCredentialVault({
+  allowedProviderIds: providerCatalog.map(provider => provider.id)
 });
 
 const modelRouter =
@@ -387,6 +405,18 @@ if (config.modelProvider === 'ollama') {
     timeoutMs: config.ollamaTimeoutMs
   }));
 }
+
+for (const provider of providerCatalog) {
+  modelRouter.register(new ExternalProviderAdapter({ provider, credentialVault, modelStore: providerModelStore }));
+}
+
+const providerRoutes = createProviderRoutes({
+  catalog: ProviderCatalog,
+  consentPolicy: providerConsentPolicy,
+  credentialVault,
+  modelRouter,
+  modelStore: providerModelStore
+});
 
 const agentOrchestrator =
   new AgentOrchestrator({
@@ -434,7 +464,8 @@ const runtime =
     approvalDecisionAuthorizer: ({ actorId }) => ownerAuthService.isActiveSession(actorId),
     ownerSessionAuthorizer: sessionId => ownerAuthService.isActiveSession(sessionId),
     deferPersistenceStartup: true,
-    persistenceCapabilities: persistenceRuntime.resolvedCapabilities
+    persistenceCapabilities: persistenceRuntime.resolvedCapabilities,
+    credentialVault
   });
 
 const agentService =
@@ -506,6 +537,7 @@ const server =
     accessAudit: accessAuditRepository,
     ownerAuth: ownerAuthService,
     ownerProfile: ownerWorkProfileStore,
+    providerRoutes,
     ownerChatStore: ownerChatConversationStore,
     ownerChatHistoryResolver: async (messages, persistencePrincipal) => {
       const answeredTaskIds = new Set(
@@ -673,3 +705,7 @@ process.on(
   'SIGTERM',
   () => shutdown('SIGTERM')
 );
+
+if (process.env.NODE_ENV === 'test' && process.env.ORIENT_TEST_COMPOSITION === '1') {
+  module.exports = { server, modelRouter, providerConsentPolicy, credentialVault, runtime };
+}

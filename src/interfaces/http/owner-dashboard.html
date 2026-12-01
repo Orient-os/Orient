@@ -28,6 +28,12 @@
       <div class="row"><h2 style="margin:0">مركز الأمان</h2><span id="session-status" class="status">الجلسة محمية</span><a id="dashboard-link" class="btn secondary" href="/dashboard">لوحة التشغيل</a><a id="workbench-link" class="btn secondary" href="/workbench">اختبار المهام</a><a id="chat-link" class="btn secondary" href="/chat">محادثة ORIENT</a><button id="refresh" class="btn secondary">تحديث السجل</button><button id="logout" class="btn secondary">تسجيل الخروج</button></div>
       <p class="muted">يعرض سجل الوصول والموافقات المعلقة. لا يسجل سجل الوصول محتوى المهام أو كلمات المرور أو رموز الجلسات؛ وتُعرض تفاصيل التغييرات المقترحة في قسم المراجعة الخاص بالمالك فقط.</p>
     </div>
+    <div class="card" id="provider-card">
+      <h2>المزودات الخارجية</h2>
+      <p class="muted">عند منح الموافقة وحفظ المفتاح، قد يغادر الجهاز هدفك وتعليمات النظام ومعلومات الأدوات، وكذلك نتائج التنفيذ ومخرجات الأدوات حتى 12000 حرف، بما قد يشمل الذاكرة وملفات المشروع وقراءات الملفات. لا تُرسل الطلبات إلى مزود خارجي قبل وجود الموافقة والمفتاح معاً. الموافقة وحدها لا تحفظ المفتاح.</p>
+      <div id="provider-status" class="muted" role="status">جارٍ تحميل إعدادات المزودات…</div>
+      <div id="provider-items"></div>
+    </div>
     <div class="card">
       <h2>أحداث الوصول الأخيرة</h2>
       <div id="audit-status" class="muted" role="status">جارٍ تحميل السجل…</div>

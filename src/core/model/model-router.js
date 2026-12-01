@@ -1,3 +1,5 @@
+'use strict';
+
 class ModelRouter {
   #providers = new Map();
   #policy;
@@ -35,14 +37,35 @@ class ModelRouter {
     } catch { return false; }
   }
 
+  providerAvailable(provider) {
+    const check = typeof provider.available === 'function'
+      ? provider.available
+      : typeof provider.hasKey === 'function' ? provider.hasKey : null;
+    if (!check) return true;
+    try { return check.call(provider) === true; }
+    catch { return false; }
+  }
+
   consentError(id) {
     return Object.assign(new Error('Consent required for model provider ' + String(id)), {
       code: 'MODEL_PROVIDER_CONSENT_REQUIRED'
     });
   }
 
+  availabilityError() {
+    return Object.assign(new Error('No external model provider credential is available'), {
+      code: 'MODEL_PROVIDER_CREDENTIAL_MISSING'
+    });
+  }
+
   assertConsent(provider) {
     if (!this.consentAllowed(provider)) throw this.consentError(provider.id);
+  }
+
+  assertAvailable(provider) {
+    if (provider.locality !== 'local' && !this.providerAvailable(provider)) {
+      throw this.availabilityError();
+    }
   }
 
   route(request = {}) {
@@ -53,11 +76,17 @@ class ModelRouter {
       if (this.consentAllowed(provider)) consented.push(provider);
       else if (provider.locality !== 'local') denied.push(provider);
     }
-    const candidates = consented.filter(provider => this.#policy(provider, request) !== false);
+
+    const permitted = consented.filter(provider => this.#policy(provider, request) !== false);
+    const candidates = permitted.filter(provider => this.providerAvailable(provider));
     if (!candidates.length) {
-      if (denied.length) throw this.consentError(denied[0].id);
-      throw Object.assign(new Error('No model provider satisfies the routing policy'), { code: 'MODEL_ROUTE_UNAVAILABLE' });
+      if (permitted.some(provider => provider.locality !== 'local')) throw this.availabilityError();
+      if (denied.length && permitted.length === 0) throw this.consentError(denied[0].id);
+      throw Object.assign(new Error('No model provider satisfies the routing policy'), {
+        code: 'MODEL_ROUTE_UNAVAILABLE'
+      });
     }
+
     const selected = candidates.sort((a, b) => this.score(b, request) - this.score(a, request))[0];
     if (!selected) throw Object.assign(new Error('No model provider supports the requested capability'), {
       code: 'MODEL_CAPABILITY_UNAVAILABLE'
@@ -82,6 +111,7 @@ class ModelRouter {
             code: 'MODEL_PROVIDER_NOT_AUTHORIZED'
           });
         }
+        this.assertAvailable(provider);
         return provider.complete(request);
       }
     });
@@ -91,6 +121,7 @@ class ModelRouter {
     const route = this.route(request);
     const provider = this.#providers.get(route.providerId);
     this.assertConsent(provider);
+    this.assertAvailable(provider);
     const result = await provider.complete(request);
     return { ...result, routing: route };
   }
@@ -102,7 +133,10 @@ class ModelRouter {
   }
 
   score(provider, request) {
-    const locality = request.preferredLocality && provider.locality === request.preferredLocality ? 100 : 0;
+    const explicitRemote = request.preferredLocality === 'remote';
+    const locality = explicitRemote
+      ? (provider.locality === 'remote' ? 1000000 : 0)
+      : (provider.locality === 'local' ? 1000000 : 0);
     const cost = request.preferredCostClass && provider.costClass === request.preferredCostClass ? 50 : 0;
     return locality + cost + (provider.capabilities || []).length;
   }
@@ -117,4 +151,5 @@ class ModelRouter {
     };
   }
 }
+
 module.exports = ModelRouter;

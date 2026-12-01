@@ -90,3 +90,52 @@ test('revocation affects new calls but does not cancel an in-flight call', async
   await assert.rejects(() => router.complete({}), error => error.code === 'MODEL_PROVIDER_CONSENT_REQUIRED');
   assert.equal((await pending).text, 'finished');
 });
+
+
+test('approved remote provider without a key is skipped in favor of an approved provider with a key', () => {
+  const missingKey = provider('remote-no-key');
+  missingKey.available = () => false;
+  const ready = provider('remote-with-key');
+  ready.available = () => true;
+  const router = new ModelRouter({
+    providers: [missingKey, ready],
+    consentGate: () => true
+  });
+  assert.equal(router.route({ requiredCapabilities: ['chat'] }).providerId, 'remote-with-key');
+});
+
+test('router fails with a fixed credential code and never invokes fetch when no remote key is available', async () => {
+  const remote = provider('remote-no-key');
+  remote.available = () => false;
+  const router = new ModelRouter({ providers: [remote], consentGate: () => true });
+  await assert.rejects(() => router.complete({ requiredCapabilities: ['chat'] }), error =>
+    error.code === 'MODEL_PROVIDER_CREDENTIAL_MISSING' &&
+    !error.message.includes('remote-no-key'));
+  assert.equal(remote.calls, 0);
+});
+
+test('a capable registered local provider always wins unless remote locality is explicitly requested', () => {
+  const local = provider('ollama', 'local');
+  local.capabilities = ['chat'];
+  local.costClass = 'unknown';
+  const remote = provider('remote', 'remote');
+  remote.capabilities = ['chat', 'text-generation', 'tools'];
+  remote.costClass = 'free';
+  remote.available = () => true;
+  const router = new ModelRouter({ providers: [remote, local], consentGate: () => true });
+  assert.equal(router.route({ requiredCapabilities: ['chat'] }).providerId, 'ollama');
+  assert.equal(router.route({ requiredCapabilities: ['chat'], preferredLocality: 'remote' }).providerId, 'remote');
+});
+
+test('a registered but failing local provider does not fall through to a remote provider', async () => {
+  const local = provider('ollama', 'local');
+  local.complete = async () => {
+    throw Object.assign(new Error('local provider unavailable'), { code: 'OLLAMA_OFFLINE' });
+  };
+  const remote = provider('remote', 'remote');
+  remote.available = () => true;
+  const router = new ModelRouter({ providers: [local, remote], consentGate: () => true });
+  await assert.rejects(() => router.complete({ requiredCapabilities: ['chat'] }),
+    error => error.code === 'OLLAMA_OFFLINE');
+  assert.equal(remote.calls, 0);
+});

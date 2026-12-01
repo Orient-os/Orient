@@ -383,6 +383,11 @@ const providerConsentPolicy = new ProviderConsentPolicy({
 });
 
 const providerCatalog = ProviderCatalog.list();
+const ProviderModelStore = createProviderRoutes.ProviderModelStore;
+const providerModelStore = new ProviderModelStore({
+  filePath: path.join(config.agentDataDirectory, 'provider-models.json'),
+  catalog: providerCatalog
+});
 const credentialVault = createCredentialVault({
   allowedProviderIds: providerCatalog.map(provider => provider.id)
 });
@@ -402,7 +407,7 @@ if (config.modelProvider === 'ollama') {
 }
 
 for (const provider of providerCatalog) {
-  modelRouter.register(new ExternalProviderAdapter({ provider, credentialVault }));
+  modelRouter.register(new ExternalProviderAdapter({ provider, credentialVault, modelStore: providerModelStore }));
 }
 
 const providerRoutes = createProviderRoutes({
@@ -410,7 +415,7 @@ const providerRoutes = createProviderRoutes({
   consentPolicy: providerConsentPolicy,
   credentialVault,
   modelRouter,
-  modelFilePath: path.join(config.agentDataDirectory, 'provider-models.json')
+  modelStore: providerModelStore
 });
 
 const agentOrchestrator =

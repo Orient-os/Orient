@@ -316,6 +316,7 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
         res.socket?.setNoDelay(true);
         res.write('retry: 3000\n\n');
         for (const progress of queuedProgress) writeEvent('progress', progress);
+        if (closed) return;
 
         const runtime = agentService.runtime || {};
         const heartbeatMs = Number.isSafeInteger(runtime.ownerChatSseHeartbeatMs) &&

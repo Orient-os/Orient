@@ -373,7 +373,12 @@ class AgentService {
   }
 
   async *streamFinalAnswer(executionId, { persistencePrincipal = null } = {}) {
-    const prepared = await this.prepareFinalAnswer(executionId, persistencePrincipal);
+    const tenantId = this.runtime.tenantId || 'local';
+    const key = JSON.stringify([tenantId, executionId]);
+    const activeStream = this.finalAnswerStreams.get(key);
+    const prepared = activeStream
+      ? { state: 'active' }
+      : await this.prepareFinalAnswer(executionId, persistencePrincipal);
     if (prepared.state === 'completed') {
       const answer = prepared.answer;
       if (answer.status === 'available') yield { type: 'final', text: answer.text };

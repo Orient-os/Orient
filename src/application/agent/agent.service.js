@@ -375,7 +375,10 @@ class AgentService {
 
   async *streamFinalAnswer(executionId, { persistencePrincipal = null } = {}) {
     const tenantId = this.runtime.tenantId || 'local';
-    const key = JSON.stringify([tenantId, executionId]);
+    const ownerId = persistencePrincipal?.ownerId || null;
+    // Owner scope prevents a principal-less or different-owner caller from
+    // attaching to an already-authorized in-process stream.
+    const key = JSON.stringify([tenantId, executionId, ownerId]);
     const activeStream = this.finalAnswerStreams.get(key);
     const ownsAdmission = !activeStream && !this.finalAnswerStreamAdmissions.has(key);
     if (ownsAdmission &&

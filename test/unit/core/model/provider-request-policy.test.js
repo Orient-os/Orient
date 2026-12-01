@@ -26,7 +26,7 @@ test('request policy rejects endpoint changes and non-HTTPS endpoints', () => {
   assert.throws(() => RequestPolicy.prepareRequest({ ...provider, endpoint: 'http://127.0.0.1/v1' }, {
     messages: [{ role: 'user', content: 'hello' }]
   }), error => error.code === 'MODEL_PROVIDER_REQUEST_INVALID');
-  assert.throws(() => RequestPolicy.prepareRequest({ ...provider, endpoint: 'https://attacker.example/v1' }, {
+  assert.throws(() => RequestPolicy.prepareRequest({ ...provider, endpoint: 'https://attacker.invalid/v1' }, {
     messages: [{ role: 'user', content: 'hello' }]
   }), error => error.code === 'MODEL_PROVIDER_REQUEST_INVALID');
 });

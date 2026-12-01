@@ -553,3 +553,53 @@ test('stream leader timeout aborts its provider and releases its in-process slot
   assert.equal(f.records.get(finalAnswerOperationId('tenant-a', 'task-timeout')).status, 'completed');
   assert.equal(f.service.finalAnswerStreams.size, 0);
 });
+
+test('AbortSignal releases a waiting follower promptly without cancelling the leader', async () => {
+  const started = deferred();
+  const release = deferred();
+  const f = fixture({
+    timeoutMs: 1000,
+    streamFactory: async function* () {
+      yield { type: 'delta', text: 'leader prefix' };
+      started.resolve();
+      await release.promise;
+      yield { type: 'delta', text: 'leader suffix' };
+      yield { type: 'done' };
+    }
+  });
+  const principal = { ownerId: 'owner-a', tenantId: 'tenant-a', sessionId: 'session-a' };
+  const key = JSON.stringify(['tenant-a', 'task-abort-follower', 'owner-a']);
+  const leader = f.service.streamFinalAnswer('task-abort-follower', { persistencePrincipal: principal });
+  assert.deepEqual((await leader.next()).value, { type: 'delta', text: 'leader prefix' });
+  await started.promise;
+
+  const controller = new AbortController();
+  const follower = f.service.streamFinalAnswer('task-abort-follower', {
+    persistencePrincipal: principal,
+    signal: controller.signal
+  });
+  assert.deepEqual((await follower.next()).value, { type: 'delta', text: 'leader prefix' });
+  const stream = f.service.finalAnswerStreams.get(key);
+  assert.equal(stream.subscribers.size, 2);
+  const waitingNext = follower.next();
+  controller.abort();
+
+  const woke = await Promise.race([
+    waitingNext,
+    new Promise(resolve => setTimeout(() => resolve({ done: false }), 500))
+  ]);
+  const subscriberCountAfterAbort = stream.subscribers.size;
+
+  release.resolve();
+  await collect(leader);
+  if (!woke.done) {
+    await waitingNext;
+    await follower.return();
+  }
+
+  assert.equal(woke.done, true);
+  assert.equal(subscriberCountAfterAbort, 1);
+  assert.equal(f.records.get(finalAnswerOperationId('tenant-a', 'task-abort-follower')).status, 'completed');
+  assert.equal(f.service.finalAnswerStreams.size, 0);
+});
+

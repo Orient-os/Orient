@@ -37,7 +37,7 @@ async function fixture(t, ownerId = 'owner-sse') {
       if (state.streamError) throw state.streamError;
       return state.stream(id, options);
     },
-    async getExecutionEvents() {
+    async getExecutionEvents(id) {
       return [{ id: 'legacy-1', type: 'execution.started', executionId: id, timestamp: new Date().toISOString(), sequence: 1, data: {} }];
     }
   };
@@ -69,7 +69,7 @@ async function fixture(t, ownerId = 'owner-sse') {
   t.after(async () => {
     if (server.listening) await new Promise(resolve => server.close(() => resolve()));
   });
-  return { origin, cookie, server, service, state, calls };
+  return { origin, cookie, server, routes, service, state, calls };
 }
 
 function request(f, id = 'stream-1', signal) {
@@ -212,13 +212,16 @@ test('owner chat SSE endpoint contract', async t => {
 
   await t.test('10 generic server catch does not write a second HTTP response after headers', async t => {
     const f = await fixture(t);
-    const controller = new AbortController();
-    const r = await request(f, 'stream-1', controller.signal);
+    f.routes.taskStream = async (req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+      res.flushHeaders();
+      throw new Error('forced handler failure after headers');
+    };
+    const r = await request(f);
     assert.equal(r.status, 200);
-    controller.abort();
     await r.text().catch(() => {});
     const next = await fetch(f.origin + '/owner/chat/stream-1/response', { headers: { Cookie: f.cookie } });
-    assert.notEqual(next.status, 500);
+    assert.equal(next.status, 200);
   });
 
   await t.test('11 sixth connection is 429 and a released slot can be reused', async t => {

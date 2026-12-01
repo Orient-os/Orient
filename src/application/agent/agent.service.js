@@ -380,9 +380,9 @@ class AgentService {
       yield { type: 'unavailable' };
       return;
     }
-    let prepared = activeStream
-      ? { state: 'active' }
-      : await this.prepareFinalAnswer(executionId, persistencePrincipal);
+    // Every caller, including an in-process follower, must pass the durable
+    // execution-state and principal-scoped reservation checks before subscribing.
+    let prepared = await this.prepareFinalAnswer(executionId, persistencePrincipal);
     if (prepared.state === 'pending' && this.finalAnswerStreams.has(key)) {
       prepared = { state: 'active' };
     }
@@ -401,6 +401,27 @@ class AgentService {
     let leader = false;
     if (!stream) {
       if (this.finalAnswerStreams.size >= 100) {
+        // prepareFinalAnswer already created a durable running reservation.
+        // Close it as unavailable rather than orphaning it in running state.
+        let completionTimeout;
+        const timeoutMs = Number.isSafeInteger(this.runtime.finalAnswerStreamTimeoutMs) &&
+          this.runtime.finalAnswerStreamTimeoutMs > 0
+          ? this.runtime.finalAnswerStreamTimeoutMs : 30000;
+        try {
+          await Promise.race([
+            prepared.repository.complete(prepared.begun.key, {
+              text: null,
+              status: 'unavailable'
+            }, prepared.options),
+            new Promise(resolve => {
+              completionTimeout = setTimeout(() => resolve(null), timeoutMs);
+            })
+          ]);
+        } catch (_) {
+          // A failed terminal write remains fail-closed; never start a provider.
+        } finally {
+          if (completionTimeout) clearTimeout(completionTimeout);
+        }
         yield { type: 'unavailable' };
         return;
       }
@@ -468,6 +489,9 @@ class AgentService {
                 let text = '';
                 try {
                   for await (const item of this.runtime.agentOrchestrator.completeModelStream(request, { executionId })) {
+                    if (controller.signal.aborted) {
+                      throw Object.assign(new Error('Final answer stream was aborted'), { code: 'FINAL_ANSWER_STREAM_ABORTED' });
+                    }
                     if (item?.type !== 'delta' || typeof item.text !== 'string' || !item.text) continue;
                     if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(item.text) ||
                         text.length + item.text.length > 12000) {
@@ -500,10 +524,20 @@ class AgentService {
           if (timeout) clearTimeout(timeout);
         }
 
+        let completionTimeout;
+        const completionTimeoutMs = Number.isSafeInteger(this.runtime.finalAnswerStreamTimeoutMs) &&
+          this.runtime.finalAnswerStreamTimeoutMs > 0
+          ? this.runtime.finalAnswerStreamTimeoutMs : 30000;
         try {
-          const saved = await prepared.repository.complete(prepared.begun.key, answer, prepared.options);
-          if (saved?.status === 'completed') {
-            const normalized = normalizeFinalAnswer(saved.result);
+          const completion = await Promise.race([
+            prepared.repository.complete(prepared.begun.key, answer, prepared.options)
+              .then(saved => ({ saved })),
+            new Promise(resolve => {
+              completionTimeout = setTimeout(() => resolve({ timedOut: true }), completionTimeoutMs);
+            })
+          ]);
+          if (!completion.timedOut && completion.saved?.status === 'completed') {
+            const normalized = normalizeFinalAnswer(completion.saved.result);
             terminal = normalized.status === 'available'
               ? { type: 'final', text: normalized.text }
               : { type: normalized.status === 'pending' ? 'pending' : 'unavailable' };
@@ -512,11 +546,14 @@ class AgentService {
           }
         } catch (_) {
           terminal = { type: 'pending' };
+        } finally {
+          if (completionTimeout) clearTimeout(completionTimeout);
+          // Always release the in-process slot, including a stalled DB write.
+          stream.terminal = terminal;
+          stream.done = true;
+          publish(terminal);
+          if (this.finalAnswerStreams.get(key) === stream) this.finalAnswerStreams.delete(key);
         }
-        stream.terminal = terminal;
-        stream.done = true;
-        publish(terminal);
-        if (this.finalAnswerStreams.get(key) === stream) this.finalAnswerStreams.delete(key);
       };
       // The producer is deliberately detached from the consumer's iterator lifecycle.
       background().catch(() => {

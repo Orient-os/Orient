@@ -2,6 +2,12 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const net = require('node:net');
+const { execFileSync } = require('node:child_process');
+const { once } = require('node:events');
 const shutdownInOrder = require('../../src/core/runtime/shutdown-in-order');
 const createProductionShutdownStages = require('../../src/core/runtime/production-shutdown-stages');
 const OrientRuntime = require('../../src/core/runtime/orient-runtime');
@@ -116,4 +122,76 @@ test('production shutdown clears provider credentials through the actual Runtime
   assert.equal(vault.closed, true);
   assert.throws(() => vault.hasSecret('openai'),
     error => error.code === 'CREDENTIAL_VAULT_CLOSED');
+});
+
+
+test('app.js production composition blocks external fetch without consent or key and clears the key on SIGTERM shutdown', async () => {
+  const sourceRoot = path.resolve(__dirname, '../..');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-app-composition-'));
+  const marker = path.join(root, 'vault-closed.txt');
+  try {
+    fs.cpSync(sourceRoot, root, {
+      recursive: true,
+      filter(source) {
+        const relative = path.relative(sourceRoot, source);
+        if (!relative) return true;
+        return !['.git', 'node_modules', 'data', '.orient-data', 'coverage', '.next'].includes(relative.split(path.sep)[0]);
+      }
+    });
+    const modules = path.join(sourceRoot, 'node_modules');
+    if (fs.existsSync(modules)) fs.symlinkSync(modules, path.join(root, 'node_modules'), 'junction');
+    const probe = net.createServer();
+    probe.listen(0, '127.0.0.1');
+    await once(probe, 'listening');
+    const port = probe.address().port;
+    await new Promise((resolve, reject) => probe.close(error => error ? reject(error) : resolve()));
+    const script = `
+      const assert = require('node:assert/strict');
+      const fs = require('node:fs');
+      const { once } = require('node:events');
+      let fetchCalls = 0;
+      global.fetch = async () => { fetchCalls += 1; throw new Error('unexpected provider fetch'); };
+      const app = require('./app.js');
+      const ProviderCatalog = require('./src/core/model/provider-catalog');
+      (async () => {
+        await once(app.server, 'listening');
+        const request = { requiredCapabilities: ['chat'], messages: [{ role: 'user', content: 'test' }] };
+        await assert.rejects(() => app.modelRouter.complete(request),
+          error => error.code === 'MODEL_PROVIDER_CONSENT_REQUIRED');
+        assert.equal(fetchCalls, 0);
+        app.providerConsentPolicy.grant(ProviderCatalog.get('openai'));
+        await assert.rejects(() => app.modelRouter.complete(request),
+          error => error.code === 'MODEL_PROVIDER_CREDENTIAL_MISSING');
+        assert.equal(fetchCalls, 0);
+        app.credentialVault.setSecret('openai', 'TEST-SECRET-NOT-REAL');
+        const shutdown = app.runtime.shutdown.bind(app.runtime);
+        app.runtime.shutdown = async options => {
+          const result = await shutdown(options);
+          fs.writeFileSync(process.env.ORIENT_TEST_SHUTDOWN_MARKER, String(app.credentialVault.closed));
+          return result;
+        };
+        process.kill(process.pid, 'SIGTERM');
+      })().catch(error => { console.error(error); process.exit(2); });
+    `;
+    execFileSync(process.execPath, ['-e', script], {
+      cwd: root,
+      timeout: 90000,
+      maxBuffer: 2 * 1024 * 1024,
+      env: {
+        ...process.env,
+        NODE_ENV: 'test',
+        ORIENT_TEST_COMPOSITION: '1',
+        ORIENT_TEST_SHUTDOWN_MARKER: marker,
+        ORIENT_OWNER_BOOTSTRAP_PASSWORD: '1234567890',
+        ORIENT_OWNER_EMAIL: 'integration@orient.invalid',
+        ORIENT_PERSISTENCE: 'json',
+        HOST: '127.0.0.1',
+        PORT: String(port),
+        ORIENT_SHUTDOWN_GRACE_MS: '15000'
+      }
+    });
+    assert.equal(fs.readFileSync(marker, 'utf8'), 'true');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -147,3 +147,27 @@ test('providerFor streaming still rejects when remote consent is denied', async 
     }
   }, error => error.code === 'MODEL_PROVIDER_CONSENT_REQUIRED');
 });
+
+test('completeModelStream preserves the legacy router fallback and accepts context', async () => {
+  const request = { prompt: 'legacy request' };
+  const context = { executionId: 'legacy-execution', goalId: 'legacy-goal' };
+  const received = [];
+  const modelRouter = {
+    async *completeStream(actualRequest) {
+      received.push(actualRequest);
+      yield { type: 'delta', text: 'legacy answer' };
+      yield { type: 'done' };
+    }
+  };
+  const items = [];
+
+  for await (const item of orchestrator({ modelRouter }).completeModelStream(request, context)) {
+    items.push(item);
+  }
+
+  assert.deepEqual(received, [request]);
+  assert.deepEqual(items, [
+    { type: 'delta', text: 'legacy answer' },
+    { type: 'done' }
+  ]);
+});

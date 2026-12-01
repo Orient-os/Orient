@@ -19,6 +19,7 @@ const ApprovalService =
   require('../agent/approval/approval-service');
 
 const ExecutionPersistenceCoordinator = require('./execution-persistence-coordinator');
+const { ExecutionProgressHub } = require('../execution/execution-progress');
 const WorkflowExecutionCoordinator = require('./workflow-execution-coordinator');
 const AgentExecutionCoordinator = require('./agent-execution-coordinator');
 const ExecutionRecoveryCoordinator = require('./execution-recovery-coordinator');
@@ -165,10 +166,12 @@ class OrientRuntime {
     this.workspaceId = workspaceId || 'local';
     this.maxInputChars = maxInputChars;
 
+    this.progressHub = new ExecutionProgressHub();
     this.persistenceCoordinator = new ExecutionPersistenceCoordinator({
       persistence,
       tenantId: this.tenantId,
-      persistedEventOffsets: new WeakMap()
+      persistedEventOffsets: new WeakMap(),
+      progressHub: this.progressHub
     });
 
     this.agentRegistry =

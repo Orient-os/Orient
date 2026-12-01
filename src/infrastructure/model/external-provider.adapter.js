@@ -54,6 +54,7 @@ class ExternalProviderAdapter {
   constructor({
     provider,
     credentialVault,
+    modelStore = null,
     fetchImpl = globalThis.fetch,
     timeoutMs = RequestPolicy.DEFAULT_TIMEOUT_MS,
     maxResponseBytes = RequestPolicy.MAX_RESPONSE_BYTES
@@ -78,7 +79,11 @@ class ExternalProviderAdapter {
     this.capabilities = Object.freeze(['text-generation', 'chat']);
     this.costClass = 'paid';
     this.locality = 'remote';
+    if (modelStore !== null && typeof modelStore.read !== 'function') {
+      throw new TypeError('Provider model store must expose read');
+    }
     this.credentialVault = credentialVault;
+    this.modelStore = modelStore;
     this.fetchImpl = fetchImpl;
     this.timeoutMs = timeoutMs;
     this.maxResponseBytes = maxResponseBytes;
@@ -108,11 +113,18 @@ class ExternalProviderAdapter {
 
     let prepared;
     try {
+      let selectedModel = this.defaultModel;
+      if (this.modelStore) {
+        try {
+          const saved = this.modelStore.read()?.[this.id];
+          if (RequestPolicy.isSafeModel(saved)) selectedModel = saved;
+        } catch {}
+      }
       prepared = RequestPolicy.prepareRequest({
         id: this.id,
         endpoint: this.endpoint,
         defaultModel: this.defaultModel
-      }, request);
+      }, { ...request, model: selectedModel });
     } catch (error) {
       const code = [
         'MODEL_PROVIDER_REQUEST_INVALID',

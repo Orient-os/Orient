@@ -105,6 +105,8 @@ async function completeTaskFromExecution(service, repository, key, executionId, 
 class AgentService {
   constructor(runtime) {
     this.runtime = runtime;
+    this.finalAnswerStreams = new Map();
+    this.finalAnswerStreamAdmissions = new Set();
   }
 
   async assertOwnerPersistenceContext(ownerSessionContext = null, persistencePrincipal = null) {
@@ -328,9 +330,11 @@ class AgentService {
     return this.getExecutionStatus(executionId, { persistencePrincipal });
   }
 
-  async getFinalAnswer(executionId, { persistencePrincipal = null } = {}) {
+  async prepareFinalAnswer(executionId, persistencePrincipal = null) {
     const status = await this.getExecutionStatus(executionId, { persistencePrincipal });
-    if (status.status !== 'completed') return { text: null, status: 'pending' };
+    if (status?.status !== 'completed') {
+      return { state: 'pending', executionStatus: status?.status ?? null };
+    }
 
     const persistence = this.runtime.persistence;
     const repository = persistence?.idempotency;
@@ -339,14 +343,23 @@ class AgentService {
         typeof repository.complete !== 'function' ||
         typeof repository.findByKey !== 'function' ||
         !executions || typeof executions.findById !== 'function') {
-      return { text: null, status: 'unavailable' };
+      return { state: 'unavailable' };
     }
 
     const tenantId = this.runtime.tenantId || 'local';
     const operationId = finalAnswerOperationId(tenantId, executionId);
-    const existing = await repository.findByKey(operationId, { tenantId, persistencePrincipal });
-    if (existing?.status === 'completed') return normalizeFinalAnswer(existing.result);
-    if (existing) return { text: null, status: existing.status === 'failed' ? 'unavailable' : 'pending' };
+    const options = { tenantId, ...(persistencePrincipal ? { persistencePrincipal } : {}) };
+    const existing = await repository.findByKey(operationId, options);
+    if (existing?.status === 'completed') {
+      return { state: 'completed', answer: normalizeFinalAnswer(existing.result), record: existing };
+    }
+    if (existing) {
+      return {
+        state: existing.status === 'failed' ? 'unavailable' : 'pending',
+        record: existing,
+        executionStatus: status.status
+      };
+    }
 
     const begun = await repository.begin({
       executionId,
@@ -358,9 +371,271 @@ class AgentService {
       ...(persistencePrincipal ? { persistencePrincipal } : {})
     });
     if (!begun.created) {
-      if (begun.record?.status === 'completed') return normalizeFinalAnswer(begun.record.result);
-      return { text: null, status: begun.record?.status === 'failed' ? 'unavailable' : 'pending' };
+      if (begun.record?.status === 'completed') {
+        return { state: 'completed', answer: normalizeFinalAnswer(begun.record.result), record: begun.record };
+      }
+      return {
+        state: begun.record?.status === 'failed' ? 'unavailable' : 'pending',
+        record: begun.record,
+        executionStatus: status.status
+      };
     }
+    return { state: 'leader', begun, repository, executions, tenantId, options };
+  }
+
+  async *streamFinalAnswer(executionId, { persistencePrincipal = null } = {}) {
+    const tenantId = this.runtime.tenantId || 'local';
+    const ownerId = persistencePrincipal?.ownerId || null;
+    // Owner scope prevents a principal-less or different-owner caller from
+    // attaching to an already-authorized in-process stream.
+    const key = JSON.stringify([tenantId, executionId, ownerId]);
+    const activeStream = this.finalAnswerStreams.get(key);
+    const ownsAdmission = !activeStream && !this.finalAnswerStreamAdmissions.has(key);
+    if (ownsAdmission &&
+        this.finalAnswerStreams.size + this.finalAnswerStreamAdmissions.size >= 100) {
+      yield { type: 'unavailable' };
+      return;
+    }
+    if (ownsAdmission) this.finalAnswerStreamAdmissions.add(key);
+
+    // Every caller, including an in-process follower, must pass the durable
+    // execution-state and principal-scoped reservation checks before subscribing.
+    let prepared;
+    try {
+      prepared = await this.prepareFinalAnswer(executionId, persistencePrincipal);
+    } catch (error) {
+      if (ownsAdmission) this.finalAnswerStreamAdmissions.delete(key);
+      throw error;
+    }
+    if (prepared.state === 'pending' && prepared.executionStatus === 'completed' &&
+        this.finalAnswerStreams.has(key)) {
+      prepared = { state: 'active' };
+    }
+    // Another concurrent caller may have won the reservation and installed
+    // the stream while this caller was awaiting the durable checks.
+    if (this.finalAnswerStreams.has(key)) this.finalAnswerStreamAdmissions.delete(key);
+    if (prepared.state === 'completed') {
+      if (ownsAdmission) this.finalAnswerStreamAdmissions.delete(key);
+      const answer = prepared.answer;
+      if (answer.status === 'available') yield { type: 'final', text: answer.text };
+      else yield { type: answer.status === 'pending' ? 'pending' : 'unavailable' };
+      return;
+    }
+    if (prepared.state !== 'leader' && prepared.state !== 'active') {
+      if (ownsAdmission) this.finalAnswerStreamAdmissions.delete(key);
+      yield { type: prepared.state };
+      return;
+    }
+
+    let stream = this.finalAnswerStreams.get(key);
+    let leader = false;
+    if (!stream) {
+      if (this.finalAnswerStreams.size >= 100) {
+        if (ownsAdmission) this.finalAnswerStreamAdmissions.delete(key);
+        // This is a defensive invariant check; admissions should make it unreachable.
+        // prepareFinalAnswer already created a durable running reservation.
+        // Close it as unavailable rather than orphaning it in running state.
+        let completionTimeout;
+        const timeoutMs = Number.isSafeInteger(this.runtime.finalAnswerStreamTimeoutMs) &&
+          this.runtime.finalAnswerStreamTimeoutMs > 0
+          ? this.runtime.finalAnswerStreamTimeoutMs : 30000;
+        try {
+          await Promise.race([
+            prepared.repository.complete(prepared.begun.key, {
+              text: null,
+              status: 'unavailable'
+            }, prepared.options),
+            new Promise(resolve => {
+              completionTimeout = setTimeout(() => resolve(null), timeoutMs);
+            })
+          ]);
+        } catch (_) {
+          // A failed terminal write remains fail-closed; never start a provider.
+        } finally {
+          if (completionTimeout) clearTimeout(completionTimeout);
+        }
+        yield { type: 'unavailable' };
+        return;
+      }
+      stream = { buffer: '', subscribers: new Set(), done: false, terminal: null, followers: 0 };
+      this.finalAnswerStreams.set(key, stream);
+      this.finalAnswerStreamAdmissions.delete(key);
+      leader = true;
+    } else if (stream.followers >= 20) {
+      yield { type: 'unavailable' };
+      return;
+    }
+
+    const subscriber = { queue: [], waiters: [], closed: false };
+    const push = (frame) => {
+      if (subscriber.closed) return;
+      const waiter = subscriber.waiters.shift();
+      if (waiter) waiter({ value: frame, done: false });
+      else subscriber.queue.push(frame);
+    };
+    const publish = (frame) => {
+      for (const target of [...stream.subscribers]) {
+        const waiter = target.waiters.shift();
+        if (waiter) waiter({ value: frame, done: false });
+        else target.queue.push(frame);
+      }
+    };
+    if (leader) {
+      stream.followers = 0;
+    } else {
+      stream.followers += 1;
+      if (stream.buffer) push({ type: 'delta', text: stream.buffer });
+    }
+    stream.subscribers.add(subscriber);
+
+    if (leader) {
+      const background = async () => {
+        const controller = new AbortController();
+        let timeout;
+        let answer = { text: null, status: 'unavailable' };
+        let terminal = { type: 'unavailable' };
+        try {
+          const execution = await prepared.executions.findById(executionId, prepared.options);
+          if (!execution || execution.status !== 'completed') {
+            answer = { text: null, status: 'unavailable' };
+          } else {
+            const goal = typeof execution.input === 'string' ? execution.input.slice(0, 5000) : '';
+            if (goal) {
+              const evidence = sanitizeAnswerEvidence(execution.result);
+              const request = {
+                requiredCapabilities: ['text-generation'],
+                preferredLocality: 'local',
+                preferredCostClass: 'free',
+                messages: buildFinalAnswerMessages(goal, execution.status, evidence),
+                signal: controller.signal
+              };
+              const timeoutMs = Number.isSafeInteger(this.runtime.finalAnswerStreamTimeoutMs) &&
+                this.runtime.finalAnswerStreamTimeoutMs > 0
+                ? this.runtime.finalAnswerStreamTimeoutMs : 30000;
+              const timedOut = new Promise((_, reject) => {
+                timeout = setTimeout(() => {
+                  controller.abort();
+                  reject(Object.assign(new Error('Final answer stream timed out'), { code: 'FINAL_ANSWER_STREAM_TIMEOUT' }));
+                }, timeoutMs);
+              });
+              const consume = async () => {
+                let text = '';
+                try {
+                  for await (const item of this.runtime.agentOrchestrator.completeModelStream(request, { executionId })) {
+                    if (controller.signal.aborted) {
+                      throw Object.assign(new Error('Final answer stream was aborted'), { code: 'FINAL_ANSWER_STREAM_ABORTED' });
+                    }
+                    if (item?.type !== 'delta' || typeof item.text !== 'string' || !item.text) continue;
+                    if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(item.text) ||
+                        text.length + item.text.length > 12000) {
+                      controller.abort();
+                      throw Object.assign(new Error('Invalid final answer stream'), { code: 'FINAL_ANSWER_STREAM_INVALID' });
+                    }
+                    text += item.text;
+                    stream.buffer = text;
+                    publish({ type: 'delta', text: item.text });
+                  }
+                } catch (error) {
+                  if (error?.code !== 'MODEL_STREAM_UNAVAILABLE' || controller.signal.aborted) throw error;
+                  // Once any delta has reached clients, a full-answer fallback
+                  // would duplicate the already-visible prefix. Fail closed instead.
+                  if (text.length > 0) throw error;
+                  const fallback = await this.runtime.agentOrchestrator.completeModel(request);
+                  if (controller.signal.aborted) {
+                    throw Object.assign(new Error('Final answer fallback was aborted'), { code: 'FINAL_ANSWER_STREAM_ABORTED' });
+                  }
+                  const fallbackText = validateFinalAnswerText(fallback?.text);
+                  if (fallbackText === null) return null;
+                  text = fallbackText;
+                  stream.buffer = text;
+                  publish({ type: 'delta', text });
+                }
+                return validateFinalAnswerText(text);
+              };
+              const text = await Promise.race([consume(), timedOut]);
+              if (text !== null) answer = { text, status: 'available' };
+            }
+          }
+        } catch (_) {
+          controller.abort();
+          answer = { text: null, status: 'unavailable' };
+        } finally {
+          if (timeout) clearTimeout(timeout);
+        }
+
+        let completionTimeout;
+        const completionTimeoutMs = Number.isSafeInteger(this.runtime.finalAnswerStreamTimeoutMs) &&
+          this.runtime.finalAnswerStreamTimeoutMs > 0
+          ? this.runtime.finalAnswerStreamTimeoutMs : 30000;
+        try {
+          const completion = await Promise.race([
+            prepared.repository.complete(prepared.begun.key, answer, prepared.options)
+              .then(saved => ({ saved })),
+            new Promise(resolve => {
+              completionTimeout = setTimeout(() => resolve({ timedOut: true }), completionTimeoutMs);
+            })
+          ]);
+          if (!completion.timedOut && completion.saved?.status === 'completed') {
+            const normalized = normalizeFinalAnswer(completion.saved.result);
+            terminal = normalized.status === 'available'
+              ? { type: 'final', text: normalized.text }
+              : { type: normalized.status === 'pending' ? 'pending' : 'unavailable' };
+          } else {
+            terminal = { type: 'pending' };
+          }
+        } catch (_) {
+          terminal = { type: 'pending' };
+        } finally {
+          if (completionTimeout) clearTimeout(completionTimeout);
+          // Always release the in-process slot, including a stalled DB write.
+          stream.terminal = terminal;
+          stream.done = true;
+          publish(terminal);
+          if (this.finalAnswerStreams.get(key) === stream) this.finalAnswerStreams.delete(key);
+        }
+      };
+      // The producer is deliberately detached from the consumer's iterator lifecycle.
+      background().catch(() => {
+        stream.done = true;
+        stream.terminal = { type: 'pending' };
+        publish(stream.terminal);
+        if (this.finalAnswerStreams.get(key) === stream) this.finalAnswerStreams.delete(key);
+      });
+    }
+
+    try {
+      while (true) {
+        if (subscriber.queue.length) {
+          const frame = subscriber.queue.shift();
+          if (frame.type === 'final' || frame.type === 'pending' || frame.type === 'unavailable') return yield frame;
+          yield frame;
+          continue;
+        }
+        if (stream.done) {
+          if (stream.terminal) yield stream.terminal;
+          return;
+        }
+        const next = await new Promise(resolve => subscriber.waiters.push(resolve));
+        if (next.done) return;
+        if (next.value.type === 'final' || next.value.type === 'pending' || next.value.type === 'unavailable') {
+          yield next.value;
+          return;
+        }
+        yield next.value;
+      }
+    } finally {
+      subscriber.closed = true;
+      subscriber.waiters.splice(0).forEach(resolve => resolve({ done: true }));
+      stream.subscribers.delete(subscriber);
+      if (!leader && stream.followers > 0) stream.followers -= 1;
+    }
+  }
+
+  async getFinalAnswer(executionId, { persistencePrincipal = null } = {}) {
+    const prepared = await this.prepareFinalAnswer(executionId, persistencePrincipal);
+    if (prepared.state === 'completed') return prepared.answer;
+    if (prepared.state !== 'leader') return { text: null, status: prepared.state };
+    const { repository, executions, tenantId, begun } = prepared;
 
     let answer = { text: null, status: 'unavailable' };
     try {

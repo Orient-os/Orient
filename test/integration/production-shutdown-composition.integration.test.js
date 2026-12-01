@@ -4,6 +4,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const shutdownInOrder = require('../../src/core/runtime/shutdown-in-order');
 const createProductionShutdownStages = require('../../src/core/runtime/production-shutdown-stages');
+const OrientRuntime = require('../../src/core/runtime/orient-runtime');
+const TransientCredentialVault = require('../../src/infrastructure/security/transient-credential-vault');
 
 test('production shutdown composition drains each stage in the required order', async () => {
   const order = [];
@@ -93,4 +95,25 @@ test('production shutdown composition allows a missing persistence close hook', 
 
   await shutdownInOrder(stages);
   assert.deepEqual(order, ['http-ingress', 'observations', 'runtime']);
+});
+
+
+test('production shutdown clears provider credentials through the actual Runtime lifecycle', async () => {
+  const vault = new TransientCredentialVault({ allowedProviderIds: ['openai'] });
+  vault.setSecret('openai', 'TEST-SECRET-NOT-REAL');
+  const runtime = new OrientRuntime({
+    toolRegistry: {},
+    agentOrchestrator: {},
+    credentialVault: vault
+  });
+  const stages = createProductionShutdownStages({
+    server: { close(callback) { callback(null); } },
+    eventStoreSubscriber: { async stop() {} },
+    runtime
+  });
+  const failures = await shutdownInOrder(stages);
+  assert.deepEqual(failures, []);
+  assert.equal(vault.closed, true);
+  assert.throws(() => vault.hasSecret('openai'),
+    error => error.code === 'CREDENTIAL_VAULT_CLOSED');
 });

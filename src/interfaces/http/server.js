@@ -75,7 +75,7 @@ function isSameOrigin(req) {
   }
 }
 
-function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth = null, ownerProfile = null, ownerChatStore = null, ownerChatHistoryResolver = null, websiteHandler = null, unsandboxedExecution = false, tenantId = 'local', ownerId = 'owner' }) {
+function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth = null, ownerProfile = null, providerRoutes = null, ownerChatStore = null, ownerChatHistoryResolver = null, websiteHandler = null, unsandboxedExecution = false, tenantId = 'local', ownerId = 'owner' }) {
   return http.createServer(async (req, res) => {
     const requestStartedAt = Date.now();
     const requestId = randomUUID();
@@ -319,6 +319,16 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
             !['/owner/logout'].includes(requestUrl.pathname)) {
           sendJson(res, 403, { ok: false, code: 'OWNER_PASSWORD_CHANGE_REQUIRED', message: 'يجب تغيير كلمة مرور المالك قبل المتابعة.' });
           return;
+        }
+
+        if (providerRoutes && typeof providerRoutes.handle === 'function') {
+          const handled = await providerRoutes.handle(req, res, {
+            isSameOrigin,
+            verifyCsrf: () => ownerAuth.verifyCsrf(ownerSession, req.headers['x-orient-csrf']),
+            readBody,
+            sendJson
+          });
+          if (handled) return;
         }
 
         if (req.method === 'GET' && requestUrl.pathname === '/owner/chat/history') {

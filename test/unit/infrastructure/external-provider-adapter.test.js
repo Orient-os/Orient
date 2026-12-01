@@ -1,0 +1,152 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const ProviderCatalog = require('../../../src/core/model/provider-catalog');
+const ExternalProviderAdapter = require('../../../src/infrastructure/model/external-provider.adapter');
+const TransientCredentialVault = require('../../../src/infrastructure/security/transient-credential-vault');
+
+function streamResponse(text, status = 200) {
+  const bytes = new TextEncoder().encode(text);
+  return {
+    status,
+    headers: { get: () => String(bytes.byteLength) },
+    body: new ReadableStream({
+      start(controller) {
+        controller.enqueue(bytes);
+        controller.close();
+      }
+    }),
+    json() {
+      throw new Error('response.json must not be used');
+    }
+  };
+}
+
+function setup(fetchImpl, options = {}) {
+  const vault = new TransientCredentialVault({ allowedProviderIds: ['openai'] });
+  vault.setSecret('openai', 'TEST-SECRET-NOT-REAL');
+  const adapter = new ExternalProviderAdapter({
+    provider: ProviderCatalog.get('openai'),
+    credentialVault: vault,
+    fetchImpl,
+    ...options
+  });
+  return { vault, adapter };
+}
+
+test('adapter sends only model and messages and reads a bounded stream', async () => {
+  let captured;
+  let jsonCalled = false;
+  const { adapter } = setup(async (url, options) => {
+    captured = { url, options };
+    const response = streamResponse(JSON.stringify({ choices: [{ message: { content: 'safe answer' } }] }));
+    response.json = () => { jsonCalled = true; throw new Error('must not parse via json'); };
+    return response;
+  });
+
+  const result = await adapter.complete({
+    messages: [{ role: 'system', content: 'system prompt' }, { role: 'user', content: 'goal' }],
+    tools: [{ name: 'tool-not-sent' }],
+    format: { type: 'json_object' }
+  });
+
+  assert.equal(result.text, 'safe answer');
+  assert.equal(captured.url, ProviderCatalog.get('openai').endpoint + '/chat/completions');
+  assert.equal(captured.options.method, 'POST');
+  assert.equal(captured.options.redirect, 'manual');
+  assert.equal(captured.options.headers.authorization, 'Bearer TEST-SECRET-NOT-REAL');
+  const body = JSON.parse(captured.options.body);
+  assert.deepEqual(Object.keys(body), ['model', 'messages']);
+  assert.equal(body.tools, undefined);
+  assert.equal(body.response_format, undefined);
+  assert.equal(jsonCalled, false);
+  assert.equal(Object.values(adapter).includes('TEST-SECRET-NOT-REAL'), false);
+});
+
+test('adapter rechecks the vault key before fetch', async () => {
+  let calls = 0;
+  const vault = new TransientCredentialVault({ allowedProviderIds: ['openai'] });
+  const adapter = new ExternalProviderAdapter({
+    provider: ProviderCatalog.get('openai'),
+    credentialVault: vault,
+    fetchImpl: async () => { calls += 1; }
+  });
+  assert.equal(adapter.available(), false);
+  await assert.rejects(() => adapter.complete({
+    messages: [{ role: 'user', content: 'goal' }]
+  }), error => error.code === 'MODEL_PROVIDER_CREDENTIAL_MISSING');
+  assert.equal(calls, 0);
+});
+
+test('network TypeError becomes a fixed upstream error and is never retried', async () => {
+  let calls = 0;
+  const { adapter } = setup(async () => {
+    calls += 1;
+    throw new TypeError('UPSTREAM_SECRET_SENTINEL');
+  });
+  await assert.rejects(() => adapter.complete({
+    messages: [{ role: 'user', content: 'goal' }]
+  }), error => error.code === 'MODEL_PROVIDER_UPSTREAM_FAILED' &&
+    !error.message.includes('UPSTREAM_SECRET_SENTINEL') &&
+    !error.message.includes('gpt-5.6-sol'));
+  assert.equal(calls, 1);
+});
+
+test('adapter stops reading when the response byte limit is exceeded', async () => {
+  const { adapter } = setup(async () => ({
+    status: 200,
+    headers: { get: () => null },
+    body: new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('x'.repeat(64)));
+        controller.close();
+      }
+    }),
+    json() { throw new Error('response.json must not be used'); }
+  }), { maxResponseBytes: 16 });
+
+  await assert.rejects(() => adapter.complete({
+    messages: [{ role: 'user', content: 'goal' }]
+  }), error => error.code === 'MODEL_PROVIDER_RESPONSE_TOO_LARGE');
+});
+
+test('upstream HTTP errors do not parse or expose provider error bodies', async () => {
+  const { adapter } = setup(async () => ({
+    status: 429,
+    headers: { get: () => null },
+    body: new ReadableStream({ start(controller) { controller.close(); } }),
+    json() { throw new Error('PROVIDER_ERROR_SENTINEL'); }
+  }));
+  await assert.rejects(() => adapter.complete({
+    messages: [{ role: 'user', content: 'goal' }]
+  }), error => error.code === 'MODEL_PROVIDER_UPSTREAM_FAILED' &&
+    !error.message.includes('PROVIDER_ERROR_SENTINEL'));
+});
+
+
+test('adapter maps timeout and caller cancellation to stable codes', async () => {
+  const timed = setup((_url, options) => new Promise((resolve, reject) => {
+    options.signal.addEventListener('abort', () => {
+      reject(Object.assign(new Error('timeout sentinel'), { name: 'AbortError' }));
+    }, { once: true });
+  }), { timeoutMs: 10 });
+  await assert.rejects(() => timed.adapter.complete({
+    messages: [{ role: 'user', content: 'goal' }]
+  }), error => error.code === 'MODEL_PROVIDER_TIMEOUT' &&
+    !error.message.includes('timeout sentinel'));
+
+  const controller = new AbortController();
+  controller.abort();
+  const cancelled = setup(async (_url, options) => {
+    assert.equal(options.signal.aborted, true);
+    throw Object.assign(new Error('caller abort sentinel'), { name: 'AbortError' });
+  });
+  await assert.rejects(() => cancelled.adapter.complete({
+    messages: [{ role: 'user', content: 'goal' }],
+    signal: controller.signal
+  }), error => error.code === 'MODEL_PROVIDER_ABORTED' &&
+    !error.message.includes('caller abort sentinel'));
+  timed.vault.clear();
+  cancelled.vault.clear();
+});

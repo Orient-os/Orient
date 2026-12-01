@@ -43,7 +43,7 @@ function projectProgress(event) {
   const data = event.data && typeof event.data === 'object' ? event.data : {};
   const step = Object.prototype.hasOwnProperty.call(data, 'step') ? data.step : null;
 
-  if (STEP_EVENTS.has(event.type) && (!Number.isSafeInteger(step) || step < 1)) {
+  if (STEP_EVENTS.has(event.type) && (!Number.isInteger(step) || step < 1)) {
     return null;
   }
 

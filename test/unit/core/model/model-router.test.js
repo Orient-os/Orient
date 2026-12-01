@@ -139,3 +139,37 @@ test('a registered but failing local provider does not fall through to a remote 
     error => error.code === 'OLLAMA_OFFLINE');
   assert.equal(remote.calls, 0);
 });
+
+
+test('router streaming enforces consent and credential availability before provider invocation', async () => {
+  const deniedProvider = provider('denied-provider');
+  deniedProvider.completeStream = async function* () { yield { type: 'delta', text: 'unsafe' }; };
+  const denied = new ModelRouter({ providers: [deniedProvider], consentGate: () => false });
+  await assert.rejects(async () => { for await (const _ of denied.completeStream({})) {} },
+    error => error.code === 'MODEL_PROVIDER_CONSENT_REQUIRED');
+  assert.equal(deniedProvider.calls, 0);
+
+  const noKey = provider('no-key');
+  noKey.available = () => false;
+  noKey.completeStream = async function* () { yield { type: 'delta', text: 'unsafe' }; };
+  const missing = new ModelRouter({ providers: [noKey], consentGate: () => true });
+  await assert.rejects(async () => { for await (const _ of missing.completeStream({})) {} },
+    error => error.code === 'MODEL_PROVIDER_CREDENTIAL_MISSING');
+});
+
+test('router streams only delta and done items from the selected provider', async () => {
+  const remote = provider('stream-provider');
+  remote.completeStream = async function* () {
+    yield { type: 'delta', text: 'a' };
+    yield { type: 'delta', text: 'b' };
+    yield { type: 'done' };
+  };
+  const router = new ModelRouter({ providers: [remote], consentGate: () => true });
+  const items = [];
+  for await (const item of router.completeStream({})) items.push(item);
+  assert.deepEqual(items, [
+    { type: 'delta', text: 'a' },
+    { type: 'delta', text: 'b' },
+    { type: 'done' }
+  ]);
+});

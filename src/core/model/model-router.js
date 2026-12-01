@@ -95,6 +95,7 @@ class ModelRouter {
   }
 
   providerFor(providerId) {
+    const router = this;
     const provider = this.#providers.get(providerId);
     if (!provider) throw Object.assign(new Error('Unknown model provider ' + String(providerId)), {
       code: 'MODEL_PROVIDER_NOT_FOUND'
@@ -105,14 +106,45 @@ class ModelRouter {
       locality: provider.locality || 'remote',
       costClass: provider.costClass || 'unknown',
       complete: async request => {
-        this.assertConsent(provider);
-        if (this.#policy(provider, request || {}) === false) {
+        router.assertConsent(provider);
+        if (router.#policy(provider, request || {}) === false) {
           throw Object.assign(new Error('Model provider is not authorized: ' + String(provider.id)), {
             code: 'MODEL_PROVIDER_NOT_AUTHORIZED'
           });
         }
-        this.assertAvailable(provider);
+        router.assertAvailable(provider);
         return provider.complete(request);
+      },
+      completeStream: async function* (request = {}) {
+        router.assertConsent(provider);
+        if (router.#policy(provider, request) === false) {
+          throw Object.assign(new Error('Model provider is not authorized'), {
+            code: 'MODEL_PROVIDER_NOT_AUTHORIZED'
+          });
+        }
+        router.assertAvailable(provider);
+        if (typeof provider.completeStream !== 'function') {
+          throw Object.assign(new Error('Model provider does not support streaming'), {
+            code: 'MODEL_STREAM_UNAVAILABLE'
+          });
+        }
+        let done = false;
+        for await (const item of provider.completeStream(request)) {
+          if (item?.type === 'delta' && typeof item.text === 'string' && item.text.length) {
+            yield { type: 'delta', text: item.text };
+          } else if (item?.type === 'done' && Object.keys(item).length === 1) {
+            done = true;
+            yield { type: 'done' };
+            break;
+          } else {
+            throw Object.assign(new Error('Model provider emitted an invalid stream item'), {
+              code: 'MODEL_PROVIDER_RESPONSE_INVALID'
+            });
+          }
+        }
+        if (!done) throw Object.assign(new Error('Model provider stream ended incomplete'), {
+          code: 'MODEL_PROVIDER_RESPONSE_INVALID'
+        });
       }
     });
   }
@@ -124,6 +156,35 @@ class ModelRouter {
     this.assertAvailable(provider);
     const result = await provider.complete(request);
     return { ...result, routing: route };
+  }
+
+  async *completeStream(request = {}) {
+    const route = this.route(request);
+    const provider = this.#providers.get(route.providerId);
+    this.assertConsent(provider);
+    this.assertAvailable(provider);
+    if (typeof provider.completeStream !== 'function') {
+      throw Object.assign(new Error('Model provider does not support streaming'), {
+        code: 'MODEL_STREAM_UNAVAILABLE'
+      });
+    }
+    let done = false;
+    for await (const item of provider.completeStream(request)) {
+      if (item?.type === 'delta' && typeof item.text === 'string' && item.text.length) {
+        yield { type: 'delta', text: item.text };
+      } else if (item?.type === 'done' && Object.keys(item).length === 1) {
+        done = true;
+        yield { type: 'done' };
+        break;
+      } else {
+        throw Object.assign(new Error('Model provider emitted an invalid stream item'), {
+          code: 'MODEL_PROVIDER_RESPONSE_INVALID'
+        });
+      }
+    }
+    if (!done) throw Object.assign(new Error('Model provider stream ended incomplete'), {
+      code: 'MODEL_PROVIDER_RESPONSE_INVALID'
+    });
   }
 
   supports(provider, request) {

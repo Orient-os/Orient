@@ -116,6 +116,16 @@ class AgentOrchestrator {
     return result;
   }
 
+  async *completeModelStream(request = {}) {
+    if (!this.modelRouter || typeof this.modelRouter.completeStream !== 'function') {
+      throw Object.assign(
+        new Error('Model router streaming is not configured'),
+        { code: 'MODEL_ROUTER_REQUIRED' }
+      );
+    }
+    for await (const item of this.modelRouter.completeStream(request)) yield item;
+  }
+
   async replan({
     input,
     evaluation = null,

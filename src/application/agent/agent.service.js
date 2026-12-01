@@ -331,9 +331,7 @@ class AgentService {
 
   async prepareFinalAnswer(executionId, persistencePrincipal = null) {
     const status = await this.getExecutionStatus(executionId, { persistencePrincipal });
-    if (status?.status !== 'completed') {
-      return { state: status?.status === 'failed' || status?.status === 'cancelled' ? 'unavailable' : 'pending' };
-    }
+    if (status?.status !== 'completed') return { state: 'pending' };
 
     const persistence = this.runtime.persistence;
     const repository = persistence?.idempotency;

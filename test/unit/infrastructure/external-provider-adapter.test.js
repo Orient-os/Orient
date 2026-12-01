@@ -166,6 +166,85 @@ test('adapter maps timeout and caller cancellation to stable codes', async () =>
 });
 
 
+async function collectStream(stream) {
+  const chunks = [];
+  for await (const item of stream) chunks.push(item);
+  return chunks;
+}
+
+test('external adapter parses split OpenAI-compatible SSE and stops at DONE', async () => {
+  const body = 'data: {"choices":[{"delta":{"content":"Hello "}}]}\n\ndata: {"choices":[{"delta":{"content":"world"}}]}\n\ndata: [DONE]\n\n';
+  const { adapter } = setup(async (_url, options) => {
+    assert.equal(options.redirect, 'manual');
+    assert.equal(options.headers.accept, 'text/event-stream');
+    assert.equal(JSON.parse(options.body).stream, true);
+    const bytes = new TextEncoder().encode(body);
+    return {
+      status: 200,
+      headers: { get: () => String(bytes.byteLength) },
+      body: new ReadableStream({
+        start(controller) {
+          controller.enqueue(bytes.slice(0, 22));
+          controller.enqueue(bytes.slice(22, 61));
+          controller.enqueue(bytes.slice(61));
+          controller.close();
+        }
+      })
+    };
+  });
+  assert.deepEqual(await collectStream(adapter.completeStream({
+    messages: [{ role: 'user', content: 'goal' }]
+  })), [
+    { type: 'delta', text: 'Hello ' },
+    { type: 'delta', text: 'world' },
+    { type: 'done' }
+  ]);
+});
+
+test('external adapter rejects streaming without consented credential, bounds text and maps aborts', async () => {
+  const vault = new TransientCredentialVault({ allowedProviderIds: ['openai'] });
+  const missing = new ExternalProviderAdapter({
+    provider: ProviderCatalog.get('openai'), credentialVault: vault,
+    fetchImpl: async () => { throw new Error('must not fetch'); }
+  });
+  await assert.rejects(async () => { for await (const _ of missing.completeStream({
+    messages: [{ role: 'user', content: 'goal' }]
+  })) {} }, error => error.code === 'MODEL_PROVIDER_CREDENTIAL_MISSING');
+
+  const large = setup(async () => streamResponse(
+    'data: {"choices":[{"delta":{"content":"' + 'x'.repeat(12001) + '"}}]}\n\ndata: [DONE]\n\n'
+  ));
+  await assert.rejects(async () => { for await (const _ of large.adapter.completeStream({
+    messages: [{ role: 'user', content: 'goal' }]
+  })) {} }, error => error.code === 'MODEL_PROVIDER_RESPONSE_TOO_LARGE');
+
+  const caller = new AbortController();
+  caller.abort();
+  const aborted = setup(async () => { throw new Error('must not fetch'); });
+  await assert.rejects(async () => { for await (const _ of aborted.adapter.completeStream({
+    messages: [{ role: 'user', content: 'goal' }], signal: caller.signal
+  })) {} }, error => error.code === 'MODEL_PROVIDER_ABORTED');
+  large.vault.clear();
+  aborted.vault.clear();
+});
+
+test('external adapter rejects HTTP failures and streams missing the DONE terminator', async () => {
+  const failed = setup(async () => ({ status: 429, headers: { get: () => null } }));
+  await assert.rejects(async () => { for await (const _ of failed.adapter.completeStream({
+    messages: [{ role: 'user', content: 'goal' }]
+  })) {} }, error => error.code === 'MODEL_PROVIDER_UPSTREAM_FAILED');
+
+  const incomplete = setup(async () => streamResponse(
+    'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
+  ));
+  await assert.rejects(async () => { for await (const _ of incomplete.adapter.completeStream({
+    messages: [{ role: 'user', content: 'goal' }]
+  })) {} }, error => error.code === 'MODEL_PROVIDER_RESPONSE_INVALID');
+  failed.vault.clear();
+  incomplete.vault.clear();
+});
+
+
 test('external streaming maps timeout to the stable timeout code', async () => {
   const timed = setup((_url, options) => new Promise((resolve, reject) => {
     options.signal.addEventListener('abort', () => reject(new Error('timeout sentinel')), { once: true });

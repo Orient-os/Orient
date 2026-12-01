@@ -434,7 +434,7 @@ test('same-process follower limit accepts 20 followers and rejects the 21st', as
     const iterator = f.service.streamFinalAnswer('task-follower-cap');
     followers.push({ iterator, first: iterator.next() });
   }
-  await waitFor(() => f.service.finalAnswerStreams.get(JSON.stringify(['tenant-a', 'task-follower-cap']))?.followers === 20);
+  await waitFor(() => f.service.finalAnswerStreams.get(JSON.stringify(['tenant-a', 'task-follower-cap', null]))?.followers === 20);
   assert.deepEqual(await collect(f.service.streamFinalAnswer('task-follower-cap')), [{ type: 'unavailable' }]);
 
   release.resolve();

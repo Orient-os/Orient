@@ -30,11 +30,15 @@ test('owner provider routes require CSRF, reject extra key fields, gate fetch on
   const consentPolicy = new ProviderConsentPolicy({ repository });
   const vault = new TransientCredentialVault({ allowedProviderIds: catalog.list().map(provider => provider.id) });
   let fetchCalls = 0;
+  let sentModels = [];
+  const modelStore = new createProviderRoutes.ProviderModelStore({ filePath: modelFilePath, catalog: catalog.list() });
   const adapter = new ExternalProviderAdapter({
     provider: catalog.get('openai'),
     credentialVault: vault,
-    fetchImpl: async () => {
+    modelStore,
+    fetchImpl: async (_url, options) => {
       fetchCalls += 1;
+      sentModels.push(JSON.parse(options.body).model);
       return new Response(JSON.stringify({ choices: [{ message: { content: 'external answer' } }] }), {
         status: 200,
         headers: { 'content-type': 'application/json' }
@@ -47,7 +51,7 @@ test('owner provider routes require CSRF, reject extra key fields, gate fetch on
     consentGate: consentPolicy
   });
   const providerRoutes = createProviderRoutes({
-    catalog, consentPolicy, credentialVault: vault, modelRouter: router, modelFilePath
+    catalog, consentPolicy, credentialVault: vault, modelRouter: router, modelFilePath, modelStore
   });
   const ownerAuth = new OwnerAuthService({ password: PASSWORD });
   const server = createServer({
@@ -91,6 +95,10 @@ test('owner provider routes require CSRF, reject extra key fields, gate fetch on
   });
   assert.equal(noCsrf.status, 403);
 
+  await assert.rejects(() => router.complete({ messages: [{ role: 'user', content: 'goal' }] }),
+    error => error.code === 'MODEL_PROVIDER_CONSENT_REQUIRED');
+  assert.equal(fetchCalls, 0);
+
   const grant = await fetch(origin + '/owner/providers/openai/consent', {
     method: 'PUT',
     headers: {
@@ -129,6 +137,7 @@ test('owner provider routes require CSRF, reject extra key fields, gate fetch on
   const completed = await router.complete({ messages });
   assert.equal(completed.text, 'external answer');
   assert.equal(fetchCalls, 1);
+  assert.equal(sentModels[0], catalog.get('openai').defaultModel);
 
   const revoke = await fetch(origin + '/owner/providers/openai/consent', {
     method: 'DELETE',
@@ -168,6 +177,9 @@ test('owner provider routes require CSRF, reject extra key fields, gate fetch on
     body: JSON.stringify({ model: 'custom-model-v1' })
   });
   assert.equal(saveModel.status, 200);
+  await router.complete({ messages, model: 'caller-forged-model' });
+  assert.equal(sentModels[1], 'custom-model-v1');
+  assert.notEqual(sentModels[1], 'caller-forged-model');
   assert.equal(fs.statSync(modelFilePath).mode & 0o777, 0o600);
   assert.equal(fs.statSync(path.dirname(modelFilePath)).mode & 0o777, 0o700);
 
@@ -220,6 +232,13 @@ test('planner falls back to deterministic local rules after an external upstream
   vault.clear();
 });
 
+
+test('app.js production provider composition shares one validated model store across adapters and owner routes', () => {
+  const appSource = fs.readFileSync(path.join(__dirname, '../../app.js'), 'utf8');
+  assert.match(appSource, /modelStore:\s*providerModelStore/);
+  assert.match(appSource, /modelStore:\s*providerModelStore\s*\n\}\);/);
+  assert.match(appSource, /credentialVault\s*\n\s*\}\);/);
+});
 
 test('provider model file rejects unknown keys and invalid values and falls back to catalog defaults', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-provider-models-'));

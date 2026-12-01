@@ -35,6 +35,8 @@ function fixture({
   streamError = null,
   completeError = null,
   completeThrows = false,
+  completeNever = false,
+  completeReturnsNull = false,
   timeoutMs = 30000
 } = {}) {
   const records = new Map();
@@ -46,6 +48,10 @@ function fixture({
     async findByKey(key, options = {}) {
       persistenceOptions.push(options);
       const record = records.get(key) || null;
+      if (record && record.tenantId === options.tenantId &&
+          options.persistencePrincipal && record.ownerId !== options.persistencePrincipal.ownerId) {
+        throw Object.assign(new Error('principal does not own final-answer reservation'), { code: 'OWNER_SCOPE_MISMATCH' });
+      }
       return record && record.tenantId === options.tenantId ? record : null;
     },
     async begin(args) {
@@ -54,13 +60,22 @@ function fixture({
       if (existing && existing.tenantId === args.tenantId) {
         return { created: false, key, record: existing };
       }
-      const record = { ...args, key, tenantId: args.tenantId, status: 'running', result: null };
+      const record = {
+        ...args,
+        key,
+        tenantId: args.tenantId,
+        ownerId: args.persistencePrincipal?.ownerId ?? null,
+        status: 'running',
+        result: null
+      };
       records.set(key, record);
       return { created: true, key, record };
     },
     async complete(key, result, options = {}) {
       persistenceOptions.push(options);
       if (completeThrows) throw new Error('durable completion failed');
+      if (completeNever) return await new Promise(() => {});
+      if (completeReturnsNull) return null;
       const record = records.get(key);
       if (!record || record.tenantId !== options.tenantId || record.status !== 'running') return null;
       record.status = 'completed';
@@ -75,10 +90,10 @@ function fixture({
       idempotency,
       executions: {
         async findById(executionId, options = {}) {
-          assert.equal(options.tenantId, tenantId);
+          assert.equal(options.tenantId, runtime.tenantId);
           return executions.get(executionId) || {
             executionId,
-            tenantId,
+            tenantId: runtime.tenantId,
             status: statuses[executionId] || 'completed',
             input: 'ما نتيجة المهمة؟',
             result: { summary: 'أدلة التنفيذ', accessToken: 'must-not-be-sent' }
@@ -175,6 +190,32 @@ test('the leader continues and persists after its consumer returns early', async
   assert.equal(f.records.get(finalAnswerOperationId('tenant-a', 'task-disconnected')).result.text, 'saved after disconnect');
 });
 
+test('an active stream rejects a follower with a different persistence owner before subscription', async () => {
+  const started = deferred();
+  const release = deferred();
+  const f = fixture({
+    streamFactory: async function* () {
+      yield { type: 'delta', text: 'private owner answer' };
+      started.resolve();
+      await release.promise;
+      yield { type: 'done' };
+    }
+  });
+  const ownerA = { ownerId: 'owner-a', tenantId: 'tenant-a', sessionId: 'session-a' };
+  const ownerB = { ownerId: 'owner-b', tenantId: 'tenant-a', sessionId: 'session-b' };
+  const leader = f.service.streamFinalAnswer('task-owner-boundary', { persistencePrincipal: ownerA });
+  assert.deepEqual((await leader.next()).value, { type: 'delta', text: 'private owner answer' });
+  await started.promise;
+
+  const follower = f.service.streamFinalAnswer('task-owner-boundary', { persistencePrincipal: ownerB });
+  await assert.rejects(follower.next(), { code: 'OWNER_SCOPE_MISMATCH' });
+  assert.equal(f.service.finalAnswerStreams.get(JSON.stringify(['tenant-a', 'task-owner-boundary'])).followers, 0);
+
+  release.resolve();
+  await collect(leader);
+  assert.equal(f.streamCalls.length, 1);
+});
+
 test('two same-process followers receive the shared buffer and stream from one provider call', async () => {
   const started = deferred();
   const release = deferred();
@@ -240,14 +281,32 @@ test('a durable completion exception returns pending and never emits final', asy
   const frames = await collect(f.service.streamFinalAnswer('task-save-fails'));
   assert.equal(frames.some(frame => frame.type === 'final'), false);
   assert.deepEqual(frames.at(-1), { type: 'pending' });
+  assert.equal(f.service.finalAnswerStreams.size, 0);
 });
 
-test('the cumulative answer limit aborts the provider and emits no final frame', async () => {
+test('a null result from repository.complete returns pending and never emits final', async () => {
+  const f = fixture({ completeReturnsNull: true });
+  const frames = await collect(f.service.streamFinalAnswer('task-null-complete'));
+  assert.equal(frames.some(frame => frame.type === 'final'), false);
+  assert.deepEqual(frames.at(-1), { type: 'pending' });
+  assert.equal(f.service.finalAnswerStreams.size, 0);
+});
+
+test('a stalled repository.complete is timed out and releases the registry slot', async () => {
+  const f = fixture({ completeNever: true, timeoutMs: 15 });
+  const frames = await collect(f.service.streamFinalAnswer('task-db-timeout'));
+  assert.equal(frames.some(frame => frame.type === 'final'), false);
+  assert.deepEqual(frames.at(-1), { type: 'pending' });
+  assert.equal(f.service.finalAnswerStreams.size, 0);
+});
+
+test('multiple deltas whose cumulative length exceeds 12000 abort and emit no final frame', async () => {
   let signal;
   const f = fixture({
     streamFactory: async function* requestStream(request) {
       signal = request.signal;
-      yield { type: 'delta', text: 'x'.repeat(12001) };
+      yield { type: 'delta', text: 'x'.repeat(6000) };
+      yield { type: 'delta', text: 'y'.repeat(6001) };
       yield { type: 'done' };
     }
   });
@@ -255,6 +314,25 @@ test('the cumulative answer limit aborts the provider and emits no final frame',
   assert.deepEqual(frames, [{ type: 'unavailable' }]);
   assert.equal(signal?.aborted, true);
   assert.equal(f.records.get(finalAnswerOperationId('tenant-a', 'task-too-large')).result.status, 'unavailable');
+  assert.equal(f.service.finalAnswerStreams.size, 0);
+});
+
+test('multiple deltas totaling exactly 12000 characters are accepted', async () => {
+  const f = fixture({
+    streamFactory: async function* () {
+      yield { type: 'delta', text: 'a'.repeat(6000) };
+      yield { type: 'delta', text: 'b'.repeat(6000) };
+      yield { type: 'done' };
+    }
+  });
+  const frames = await collect(f.service.streamFinalAnswer('task-exact-limit'));
+  assert.equal(frames.length, 3);
+  assert.equal(frames[0].text.length, 6000);
+  assert.equal(frames[1].text.length, 6000);
+  assert.equal(frames[2].type, 'final');
+  assert.equal(frames[2].text.length, 12000);
+  assert.equal(f.records.get(finalAnswerOperationId('tenant-a', 'task-exact-limit')).result.text, frames[2].text);
+  assert.equal(f.service.finalAnswerStreams.size, 0);
 });
 
 test('a delta containing a control character is rejected without a final frame', async () => {
@@ -269,40 +347,41 @@ test('a delta containing a control character is rejected without a final frame',
   assert.equal(frames.some(frame => frame.type === 'final'), false);
 });
 
-test('same execution id under different tenants has isolated reservations and buffers', async () => {
+test('same service isolates same execution id by tenant in the registry and durable key', async () => {
   const aStarted = deferred();
   const aRelease = deferred();
-  const a = fixture({
+  const f = fixture({
     tenantId: 'tenant-a',
     streamFactory: async function* () {
-      yield { type: 'delta', text: 'tenant A' };
-      aStarted.resolve();
-      await aRelease.promise;
+      const tenant = f.runtime.tenantId;
+      yield { type: 'delta', text: tenant };
+      if (tenant === 'tenant-a') {
+        aStarted.resolve();
+        await aRelease.promise;
+      }
       yield { type: 'done' };
     }
   });
-  const b = fixture({
-    tenantId: 'tenant-b',
-    streamFactory: async function* () {
-      yield { type: 'delta', text: 'tenant B' };
-      yield { type: 'done' };
-    }
-  });
-  const aIterator = a.service.streamFinalAnswer('shared-execution');
-  assert.deepEqual((await aIterator.next()).value, { type: 'delta', text: 'tenant A' });
+
+  const aIterator = f.service.streamFinalAnswer('shared-execution');
+  assert.deepEqual((await aIterator.next()).value, { type: 'delta', text: 'tenant-a' });
   await aStarted.promise;
-  const bFrames = await collect(b.service.streamFinalAnswer('shared-execution'));
+
+  f.runtime.tenantId = 'tenant-b';
+  const bFrames = await collect(f.service.streamFinalAnswer('shared-execution'));
+  f.runtime.tenantId = 'tenant-a';
   aRelease.resolve();
   const aFrames = await collect(aIterator);
+
   assert.deepEqual(bFrames, [
-    { type: 'delta', text: 'tenant B' },
-    { type: 'final', text: 'tenant B' }
+    { type: 'delta', text: 'tenant-b' },
+    { type: 'final', text: 'tenant-b' }
   ]);
-  assert.deepEqual(aFrames, [{ type: 'final', text: 'tenant A' }]);
-  assert.equal(a.records.has(finalAnswerOperationId('tenant-a', 'shared-execution')), true);
-  assert.equal(b.records.has(finalAnswerOperationId('tenant-b', 'shared-execution')), true);
-  assert.equal(a.streamCalls.length, 1);
-  assert.equal(b.streamCalls.length, 1);
+  assert.deepEqual(aFrames, [{ type: 'final', text: 'tenant-a' }]);
+  assert.equal(f.records.has(finalAnswerOperationId('tenant-a', 'shared-execution')), true);
+  assert.equal(f.records.has(finalAnswerOperationId('tenant-b', 'shared-execution')), true);
+  assert.equal(f.service.finalAnswerStreams.size, 0);
+  assert.equal(f.streamCalls.length, 2);
 });
 
 test('an execution that is not completed returns pending without beginning a reservation', async () => {
@@ -324,6 +403,39 @@ test('a provider without streaming falls back to completeModel and emits one del
   ]);
   assert.equal(f.streamCalls.length, 1);
   assert.equal(f.completeCalls.length, 1);
+});
+
+test('same-process follower limit accepts 20 followers and rejects the 21st', async () => {
+  const started = deferred();
+  const release = deferred();
+  const f = fixture({
+    streamFactory: async function* () {
+      yield { type: 'delta', text: 'shared' };
+      started.resolve();
+      await release.promise;
+      yield { type: 'done' };
+    }
+  });
+  const leader = f.service.streamFinalAnswer('task-follower-cap');
+  assert.deepEqual((await leader.next()).value, { type: 'delta', text: 'shared' });
+  await started.promise;
+
+  const followers = [];
+  for (let index = 0; index < 20; index += 1) {
+    const iterator = f.service.streamFinalAnswer('task-follower-cap');
+    followers.push({ iterator, first: iterator.next() });
+  }
+  await waitFor(() => f.service.finalAnswerStreams.get(JSON.stringify(['tenant-a', 'task-follower-cap']))?.followers === 20);
+  assert.deepEqual(await collect(f.service.streamFinalAnswer('task-follower-cap')), [{ type: 'unavailable' }]);
+
+  release.resolve();
+  await collect(leader);
+  for (const follower of followers) {
+    await follower.first;
+    await collect(follower.iterator);
+  }
+  assert.equal(f.streamCalls.length, 1);
+  assert.equal(f.service.finalAnswerStreams.size, 0);
 });
 
 test('stream leader slots are bounded and released after completion', async () => {
@@ -373,4 +485,5 @@ test('stream leader timeout aborts its provider and releases its in-process slot
   assert.deepEqual(frames, [{ type: 'unavailable' }]);
   assert.equal(signal?.aborted, true);
   assert.equal(f.records.get(finalAnswerOperationId('tenant-a', 'task-timeout')).status, 'completed');
+  assert.equal(f.service.finalAnswerStreams.size, 0);
 });

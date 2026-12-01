@@ -209,7 +209,12 @@ test('an active stream rejects a follower with a different persistence owner bef
 
   const follower = f.service.streamFinalAnswer('task-owner-boundary', { persistencePrincipal: ownerB });
   await assert.rejects(follower.next(), { code: 'OWNER_SCOPE_MISMATCH' });
-  assert.equal(f.service.finalAnswerStreams.get(JSON.stringify(['tenant-a', 'task-owner-boundary'])).followers, 0);
+  const ownerlessFrames = await collect(f.service.streamFinalAnswer('task-owner-boundary'));
+  assert.deepEqual(ownerlessFrames, [{ type: 'pending' }]);
+  assert.equal(
+    f.service.finalAnswerStreams.get(JSON.stringify(['tenant-a', 'task-owner-boundary', 'owner-a'])).followers,
+    0
+  );
 
   release.resolve();
   await collect(leader);
@@ -311,7 +316,10 @@ test('multiple deltas whose cumulative length exceeds 12000 abort and emit no fi
     }
   });
   const frames = await collect(f.service.streamFinalAnswer('task-too-large'));
-  assert.deepEqual(frames, [{ type: 'unavailable' }]);
+  assert.equal(frames[0].type, 'delta');
+  assert.equal(frames[0].text.length, 6000);
+  assert.deepEqual(frames.at(-1), { type: 'unavailable' });
+  assert.equal(frames.some(frame => frame.type === 'final'), false);
   assert.equal(signal?.aborted, true);
   assert.equal(f.records.get(finalAnswerOperationId('tenant-a', 'task-too-large')).result.status, 'unavailable');
   assert.equal(f.service.finalAnswerStreams.size, 0);
@@ -345,6 +353,7 @@ test('a delta containing a control character is rejected without a final frame',
   const frames = await collect(f.service.streamFinalAnswer('task-control'));
   assert.deepEqual(frames, [{ type: 'unavailable' }]);
   assert.equal(frames.some(frame => frame.type === 'final'), false);
+  assert.equal(f.service.finalAnswerStreams.size, 0);
 });
 
 test('same service isolates same execution id by tenant in the registry and durable key', async () => {
@@ -467,6 +476,8 @@ test('stream leader slots are bounded and released after completion', async () =
     { type: 'delta', text: 'done' },
     { type: 'final', text: 'done' }
   ]);
+  assert.equal(f.service.finalAnswerStreams.size, 0);
+  assert.equal(f.service.finalAnswerStreamAdmissions.size, 0);
 });
 
 test('stream leader timeout aborts its provider and releases its in-process slot', async () => {

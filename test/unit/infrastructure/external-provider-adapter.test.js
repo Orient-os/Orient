@@ -299,3 +299,28 @@ test('external streaming enforces the byte response limit while reading', async 
   assert.equal(cancelled, true);
   vault.clear();
 });
+
+
+test('external complete and completeStream produce the same full text', async () => {
+  const fullText = 'same external answer';
+  const complete = setup(async () => streamResponse(JSON.stringify({
+    choices: [{ message: { content: fullText } }]
+  })));
+  const streaming = setup(async () => streamResponse(
+    'data: {"choices":[{"delta":{"content":"same external "}}]}\n\n' +
+    'data: {"choices":[{"delta":{"content":"answer"}}]}\n\n' +
+    'data: [DONE]\n\n'
+  ));
+  const result = await complete.adapter.complete({
+    messages: [{ role: 'user', content: 'goal' }]
+  });
+  const deltas = [];
+  for await (const item of streaming.adapter.completeStream({
+    messages: [{ role: 'user', content: 'goal' }]
+  })) {
+    if (item.type === 'delta') deltas.push(item.text);
+  }
+  assert.equal(deltas.join(''), result.text);
+  complete.vault.clear();
+  streaming.vault.clear();
+});

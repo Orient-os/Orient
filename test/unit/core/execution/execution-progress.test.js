@@ -26,6 +26,15 @@ test('projects every allowlisted event into a fixed safe progress record', () =>
   }
 });
 
+test('projects persisted step events when the event-data policy has removed the step number', () => {
+  for (const type of ['execution.step.started', 'execution.step.completed', 'execution.step.failed', 'execution.retry.scheduled']) {
+    const projected = projectProgress({ type, data: { tool: 'workspace.read' } });
+    assert.equal(projected.type, 'progress');
+    assert.equal(projected.step, null);
+    assert.ok(projected.text.includes('قراءة ملف'));
+  }
+});
+
 test('returns null for event types outside the exact allowlist', () => {
   for (const type of ['execution.failed', 'plan.created', 'recovery.started', 'goal.created', 'execution.started', 'observation.created', 'tool.selected']) {
     assert.equal(projectProgress({ type, data: { step: 1 } }), null, type);

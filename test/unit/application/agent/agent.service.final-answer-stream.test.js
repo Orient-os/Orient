@@ -221,6 +221,42 @@ test('an active stream rejects a follower with a different persistence owner bef
   assert.equal(f.streamCalls.length, 1);
 });
 
+test('same-owner follower returns pending without subscribing when execution is no longer completed', async () => {
+  const started = deferred();
+  const release = deferred();
+  const f = fixture({
+    streamFactory: async function* () {
+      yield { type: 'delta', text: 'leader prefix' };
+      started.resolve();
+      await release.promise;
+      yield { type: 'delta', text: 'leader suffix' };
+      yield { type: 'done' };
+    }
+  });
+  const principal = { ownerId: 'owner-a', tenantId: 'tenant-a', sessionId: 'session-a' };
+  const leader = f.service.streamFinalAnswer('task-owner-running', { persistencePrincipal: principal });
+  assert.deepEqual((await leader.next()).value, { type: 'delta', text: 'leader prefix' });
+  await started.promise;
+
+  f.runtime.getExecutionStatus = async executionId => ({ executionId, status: 'running' });
+  const followerFrames = await collect(
+    f.service.streamFinalAnswer('task-owner-running', { persistencePrincipal: principal })
+  );
+  assert.deepEqual(followerFrames, [{ type: 'pending' }]);
+  assert.equal(
+    f.service.finalAnswerStreams.get(JSON.stringify(['tenant-a', 'task-owner-running', 'owner-a'])).followers,
+    0
+  );
+
+  release.resolve();
+  const leaderFrames = await collect(leader);
+  assert.deepEqual(leaderFrames, [
+    { type: 'delta', text: 'leader suffix' },
+    { type: 'final', text: 'leader prefixleader suffix' }
+  ]);
+  assert.equal(f.streamCalls.length, 1);
+});
+
 test('two same-process followers receive the shared buffer and stream from one provider call', async () => {
   const started = deferred();
   const release = deferred();
@@ -412,6 +448,24 @@ test('a provider without streaming falls back to completeModel and emits one del
   ]);
   assert.equal(f.streamCalls.length, 1);
   assert.equal(f.completeCalls.length, 1);
+});
+
+test('a stream failure after partial deltas does not send a duplicate full-answer fallback', async () => {
+  const f = fixture({
+    completeResult: { text: 'complete fallback answer' },
+    streamFactory: async function* () {
+      yield { type: 'delta', text: 'visible prefix ' };
+      throw Object.assign(new Error('stream dropped'), { code: 'MODEL_STREAM_UNAVAILABLE' });
+    }
+  });
+  const frames = await collect(f.service.streamFinalAnswer('task-partial-stream-fallback'));
+  assert.deepEqual(frames, [
+    { type: 'delta', text: 'visible prefix ' },
+    { type: 'unavailable' }
+  ]);
+  assert.equal(f.completeCalls.length, 0);
+  assert.equal(frames.some(frame => frame.type === 'final'), false);
+  assert.equal(f.service.finalAnswerStreams.size, 0);
 });
 
 test('same-process follower limit accepts 20 followers and rejects the 21st', async () => {

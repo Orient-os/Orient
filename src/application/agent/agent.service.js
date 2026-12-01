@@ -332,7 +332,9 @@ class AgentService {
 
   async prepareFinalAnswer(executionId, persistencePrincipal = null) {
     const status = await this.getExecutionStatus(executionId, { persistencePrincipal });
-    if (status?.status !== 'completed') return { state: 'pending' };
+    if (status?.status !== 'completed') {
+      return { state: 'pending', executionStatus: status?.status ?? null };
+    }
 
     const persistence = this.runtime.persistence;
     const repository = persistence?.idempotency;
@@ -352,7 +354,11 @@ class AgentService {
       return { state: 'completed', answer: normalizeFinalAnswer(existing.result), record: existing };
     }
     if (existing) {
-      return { state: existing.status === 'failed' ? 'unavailable' : 'pending', record: existing };
+      return {
+        state: existing.status === 'failed' ? 'unavailable' : 'pending',
+        record: existing,
+        executionStatus: status.status
+      };
     }
 
     const begun = await repository.begin({
@@ -368,7 +374,11 @@ class AgentService {
       if (begun.record?.status === 'completed') {
         return { state: 'completed', answer: normalizeFinalAnswer(begun.record.result), record: begun.record };
       }
-      return { state: begun.record?.status === 'failed' ? 'unavailable' : 'pending', record: begun.record };
+      return {
+        state: begun.record?.status === 'failed' ? 'unavailable' : 'pending',
+        record: begun.record,
+        executionStatus: status.status
+      };
     }
     return { state: 'leader', begun, repository, executions, tenantId, options };
   }
@@ -397,7 +407,8 @@ class AgentService {
       if (ownsAdmission) this.finalAnswerStreamAdmissions.delete(key);
       throw error;
     }
-    if (prepared.state === 'pending' && this.finalAnswerStreams.has(key)) {
+    if (prepared.state === 'pending' && prepared.executionStatus === 'completed' &&
+        this.finalAnswerStreams.has(key)) {
       prepared = { state: 'active' };
     }
     // Another concurrent caller may have won the reservation and installed
@@ -526,6 +537,9 @@ class AgentService {
                   }
                 } catch (error) {
                   if (error?.code !== 'MODEL_STREAM_UNAVAILABLE' || controller.signal.aborted) throw error;
+                  // Once any delta has reached clients, a full-answer fallback
+                  // would duplicate the already-visible prefix. Fail closed instead.
+                  if (text.length > 0) throw error;
                   const fallback = await this.runtime.agentOrchestrator.completeModel(request);
                   if (controller.signal.aborted) {
                     throw Object.assign(new Error('Final answer fallback was aborted'), { code: 'FINAL_ANSWER_STREAM_ABORTED' });

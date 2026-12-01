@@ -127,7 +127,7 @@ class AgentService {
     }
   }
 
-  async createTask({ goal, idempotencyKey, ownerSessionContext = null, persistencePrincipal = null } = {}) {
+  async startTask({ goal, idempotencyKey, ownerSessionContext = null, persistencePrincipal = null } = {}) {
     const clean = typeof goal === 'string' ? goal.trim() : '';
     if (!clean) {
       throw new AppError('الهدف مطلوب', 400, 'TASK_GOAL_REQUIRED');
@@ -186,7 +186,14 @@ class AgentService {
       throw new AppError('لا يمكن إعادة استخدام مفتاح منع التكرار لطلب مختلف', 409, 'IDEMPOTENCY_KEY_REUSED');
     }
     if (!begun.created && begun.record?.status === 'completed' && begun.record.result) {
-      return { task: begun.record.result, replayed: true };
+      const task = begun.record.result;
+      const replayExecutionId = task?.id || begun.record.executionId;
+      let runPromise;
+      const run = () => {
+        if (!runPromise) runPromise = Promise.resolve({ task, replayed: true });
+        return runPromise;
+      };
+      return { executionId: replayExecutionId, replayed: true, run };
     }
     if (!begun.created && begun.record?.status !== 'running') {
       throw new AppError('سجل منع التكرار وصل إلى حالة نهائية ولا يمكن إعادة تشغيله', 409, 'IDEMPOTENCY_KEY_CONFLICT');
@@ -217,68 +224,89 @@ class AgentService {
       }
       if (persistedExecution) {
         assertTaskExecutionIdentity(persistedExecution, executionId, tenantId, persistencePrincipal);
-        return completeTaskFromExecution(
+        const completed = await completeTaskFromExecution(
           this, repository, begun.key, executionId, tenantId, persistencePrincipal, true
         );
+        let runPromise;
+        const run = () => {
+          if (!runPromise) runPromise = Promise.resolve(completed);
+          return runPromise;
+        };
+        return { executionId, replayed: true, run };
       }
     }
 
-    let result;
-    try {
-      result = await this.execute(clean, { executionId, ownerSessionContext, persistencePrincipal });
-    } catch (error) {
-      const approvalExecutionId = error?.code === 'APPROVAL_REQUIRED'
-        ? error.executionContext?.executionId
-        : null;
-      if (typeof approvalExecutionId === 'string' && approvalExecutionId) {
-        if (approvalExecutionId !== executionId) {
-          throw new AppError('هوية التنفيذ المعلقة لا تطابق الهوية المحجوزة', 409, 'TASK_EXECUTION_ID_MISMATCH');
-        }
-        result = { execution: { executionId: approvalExecutionId }, awaitingApproval: true };
-      } else {
-        if (error?.executionAdmission === 'rejected') {
+    let runPromise;
+    const run = () => {
+      if (!runPromise) {
+        runPromise = (async () => {
+          let result;
           try {
-            await repository.fail(begun.key, {
-              code: error?.code || 'TASK_CREATION_REJECTED',
-              message: error?.message || 'Task creation was rejected before admission'
-            }, { tenantId, ...(persistencePrincipal ? { persistencePrincipal } : {}) });
-          } catch (_) {
-            // A failed terminal write leaves the reservation blocked, never replayable.
+            result = await this.execute(clean, { executionId, ownerSessionContext, persistencePrincipal });
+          } catch (error) {
+            const approvalExecutionId = error?.code === 'APPROVAL_REQUIRED'
+              ? error.executionContext?.executionId
+              : null;
+            if (typeof approvalExecutionId === 'string' && approvalExecutionId) {
+              if (approvalExecutionId !== executionId) {
+                throw new AppError('هوية التنفيذ المعلقة لا تطابق الهوية المحجوزة', 409, 'TASK_EXECUTION_ID_MISMATCH');
+              }
+              result = { execution: { executionId: approvalExecutionId }, awaitingApproval: true };
+            } else {
+              if (error?.executionAdmission === 'rejected') {
+                try {
+                  await repository.fail(begun.key, {
+                    code: error?.code || 'TASK_CREATION_REJECTED',
+                    message: error?.message || 'Task creation was rejected before admission'
+                  }, { tenantId, ...(persistencePrincipal ? { persistencePrincipal } : {}) });
+                } catch (_) {
+                  // A failed terminal write leaves the reservation blocked, never replayable.
+                }
+              }
+              throw error;
+            }
           }
-        }
-        throw error;
+
+          if (result?.executionAdmission === 'rejected') {
+            const rejection = new AppError(
+              result.message || 'Runtime rejected the task before durable admission',
+              400,
+              result.code || 'TASK_ADMISSION_REJECTED'
+            );
+            rejection.executionAdmission = 'rejected';
+            try {
+              await repository.fail(begun.key, {
+                code: rejection.code,
+                message: rejection.message
+              }, { tenantId, ...(persistencePrincipal ? { persistencePrincipal } : {}) });
+            } catch (_) {
+              // A failed terminal write leaves the reservation blocked, never replayable.
+            }
+            throw rejection;
+          }
+
+          const returnedExecutionId = result?.execution?.executionId || result?.executionId;
+          if (typeof returnedExecutionId !== 'string' || !returnedExecutionId) {
+            throw new AppError('لم يُرجع Runtime معرّف مهمة قابلًا للتحقق', 502, 'TASK_EXECUTION_ID_MISSING');
+          }
+          if (returnedExecutionId !== executionId) {
+            throw new AppError('Runtime أنشأ تنفيذًا بهوية مختلفة عن الهوية المحجوزة', 409, 'TASK_EXECUTION_ID_MISMATCH');
+          }
+
+          return completeTaskFromExecution(
+            this, repository, begun.key, executionId, tenantId, persistencePrincipal, replayed
+          );
+        })();
       }
-    }
+      return runPromise;
+    };
 
-    if (result?.executionAdmission === 'rejected') {
-      const rejection = new AppError(
-        result.message || 'Runtime rejected the task before durable admission',
-        400,
-        result.code || 'TASK_ADMISSION_REJECTED'
-      );
-      rejection.executionAdmission = 'rejected';
-      try {
-        await repository.fail(begun.key, {
-          code: rejection.code,
-          message: rejection.message
-        }, { tenantId, ...(persistencePrincipal ? { persistencePrincipal } : {}) });
-      } catch (_) {
-        // A failed terminal write leaves the reservation blocked, never replayable.
-      }
-      throw rejection;
-    }
+    return { executionId, replayed, run };
+  }
 
-    const returnedExecutionId = result?.execution?.executionId || result?.executionId;
-    if (typeof returnedExecutionId !== 'string' || !returnedExecutionId) {
-      throw new AppError('لم يُرجع Runtime معرّف مهمة قابلًا للتحقق', 502, 'TASK_EXECUTION_ID_MISSING');
-    }
-    if (returnedExecutionId !== executionId) {
-      throw new AppError('Runtime أنشأ تنفيذًا بهوية مختلفة عن الهوية المحجوزة', 409, 'TASK_EXECUTION_ID_MISMATCH');
-    }
-
-    return completeTaskFromExecution(
-      this, repository, begun.key, executionId, tenantId, persistencePrincipal, replayed
-    );
+  async createTask(args = {}) {
+    const started = await this.startTask(args);
+    return await started.run();
   }
 
 

@@ -373,3 +373,168 @@ test('runtime cannot substitute a different execution ID for the reserved task i
   assert.equal(fixture.executions, 1);
   assert.equal(fixture.records.values().next().value.status, 'running');
 });
+
+
+test('createTask keeps its legacy result shape and executes immediately', async () => {
+  const fixture = createRuntime();
+  const result = await fixture.service.createTask({
+    goal: 'legacy compatibility contract',
+    idempotencyKey: 'request-key-0006'
+  });
+
+  assert.deepEqual(Object.keys(result).sort(), ['replayed', 'task']);
+  assert.equal(result.replayed, false);
+  assert.equal(result.task.id, fixture.records.values().next().value.executionId);
+  assert.equal(fixture.executions, 1);
+});
+
+test('startTask reserves the execution identity without executing until run', async () => {
+  const fixture = createRuntime();
+  const started = await fixture.service.startTask({
+    goal: 'deferred execution',
+    idempotencyKey: 'deferred-start-key-001'
+  });
+
+  assert.equal(typeof started.executionId, 'string');
+  assert.ok(started.executionId.length > 0);
+  assert.equal(started.replayed, false);
+  assert.equal(typeof started.run, 'function');
+  assert.equal(fixture.executions, 0);
+
+  const result = await started.run();
+  assert.equal(result.task.id, started.executionId);
+  assert.equal(fixture.records.values().next().value.executionId, started.executionId);
+  assert.equal(fixture.executions, 1);
+});
+
+test('startTask run returns one shared promise and dispatches execute once', async () => {
+  let release;
+  let notifyExecute;
+  const gate = new Promise(resolve => { release = resolve; });
+  const executeStarted = new Promise(resolve => { notifyExecute = resolve; });
+  const fixture = createRuntime({
+    execute: async (_goal, options) => {
+      notifyExecute();
+      await gate;
+      return { execution: { executionId: options.executionId } };
+    }
+  });
+  const started = await fixture.service.startTask({
+    goal: 'single run promise',
+    idempotencyKey: 'single-run-key-001'
+  });
+
+  const first = started.run();
+  const second = started.run();
+  assert.strictEqual(second, first);
+  await executeStarted;
+  assert.equal(fixture.executions, 1);
+  release();
+  const result = await first;
+  assert.equal(result.task.id, started.executionId);
+  assert.equal(fixture.executions, 1);
+});
+
+test('startTask completed replay uses result id and never executes again', async () => {
+  const fixture = createRuntime();
+  const created = await fixture.service.createTask({
+    goal: 'completed replay identity',
+    idempotencyKey: 'completed-replay-key-001'
+  });
+  const record = fixture.records.values().next().value;
+  const started = await fixture.service.startTask({
+    goal: 'completed replay identity',
+    idempotencyKey: 'completed-replay-key-001'
+  });
+
+  assert.equal(started.executionId, record.result.id);
+  assert.equal(started.replayed, true);
+  const result = await started.run();
+  assert.deepEqual(result, { task: record.result, replayed: true });
+  assert.deepEqual(result, { task: created.task, replayed: true });
+  delete record.result.id;
+  const fallback = await fixture.service.startTask({
+    goal: 'completed replay identity',
+    idempotencyKey: 'completed-replay-key-001'
+  });
+  assert.equal(fallback.executionId, record.executionId);
+  assert.deepEqual(await fallback.run(), { task: record.result, replayed: true });
+  record.executionId = undefined;
+  const missingIdentity = await fixture.service.startTask({
+    goal: 'completed replay identity',
+    idempotencyKey: 'completed-replay-key-001'
+  });
+  assert.equal(missingIdentity.executionId, undefined);
+  assert.deepEqual(await missingIdentity.run(), { task: record.result, replayed: true });
+  assert.equal(fixture.executions, 1);
+});
+
+test('startTask reconciles an existing persisted execution before returning run', async () => {
+  const fixture = createRuntime({ status: 'completed' });
+  const created = await fixture.service.createTask({
+    goal: 'reconcile before run',
+    idempotencyKey: 'reconcile-before-run-001'
+  });
+  const record = fixture.records.values().next().value;
+  record.status = 'running';
+  record.result = null;
+
+  const started = await fixture.service.startTask({
+    goal: 'reconcile before run',
+    idempotencyKey: 'reconcile-before-run-001'
+  });
+  assert.equal(started.executionId, created.task.id);
+  assert.equal(started.replayed, true);
+  const result = await started.run();
+  assert.deepEqual(result, { task: record.result, replayed: true });
+  assert.equal(fixture.executions, 1);
+  assert.equal(record.status, 'completed');
+});
+
+test('startTask preserves reconciliation-unavailable failure before returning run', async () => {
+  const fixture = createRuntime();
+  const crypto = require('node:crypto');
+  const digest = crypto.createHash('sha256').update('start-reconcile-503-001').digest('hex');
+  const ownerScopeDigest = crypto.createHash('sha256')
+    .update(JSON.stringify(['tenant-test', 'owner-test', digest]), 'utf8')
+    .digest('hex');
+  const operationId = 'api-v1-task-create:tenant-test:' + ownerScopeDigest;
+  const requestDigest = crypto.createHash('sha256').update('unavailable reconciliation').digest('hex');
+  fixture.records.set(operationId, {
+    key: operationId,
+    executionId: 'reserved-unavailable-execution',
+    tool: 'api.v1.tasks.create:' + requestDigest,
+    status: 'running',
+    result: null
+  });
+  fixture.runtime.getExecutionStatus = async () => {
+    throw Object.assign(new Error('database temporarily unavailable'), { code: 'EXECUTION_STORAGE_UNAVAILABLE' });
+  };
+
+  await assert.rejects(
+    fixture.service.startTask({
+      goal: 'unavailable reconciliation',
+      idempotencyKey: 'start-reconcile-503-001'
+    }),
+    error => error.code === 'TASK_EXECUTION_RECONCILIATION_REQUIRED' && error.statusCode === 503
+  );
+  assert.equal(fixture.executions, 0);
+});
+
+test('startTask preserves validation failures before creating a reservation', async () => {
+  const fixture = createRuntime();
+  await assert.rejects(
+    fixture.service.startTask({ goal: '   ', idempotencyKey: 'invalid-goal-key-001' }),
+    error => error.code === 'TASK_GOAL_REQUIRED'
+  );
+  await assert.rejects(
+    fixture.service.startTask({ goal: 'x'.repeat(5001), idempotencyKey: 'request-key-0007' }),
+    error => error.code === 'AGENT_INPUT_TOO_LONG'
+  );
+  await assert.rejects(
+    fixture.service.startTask({ goal: 'valid goal', idempotencyKey: 'short' }),
+    error => error.code === 'IDEMPOTENCY_KEY_REQUIRED'
+  );
+  assert.equal(fixture.records.size, 0);
+  assert.equal(fixture.executions, 0);
+});

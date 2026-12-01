@@ -185,16 +185,18 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
         ownerChatStreamConnectionCount = Math.max(0, ownerChatStreamConnectionCount - 1);
       };
 
+      const unsubscribeProgress = () => {
+        if (typeof unsubscribe !== 'function') return;
+        try { unsubscribe(); } catch {}
+        unsubscribe = null;
+      };
       const cleanup = () => {
         if (closed) return;
         closed = true;
         if (pollTimer) clearInterval(pollTimer);
         if (heartbeatTimer) clearInterval(heartbeatTimer);
         if (maxAgeTimer) clearTimeout(maxAgeTimer);
-        if (typeof unsubscribe === 'function') {
-          try { unsubscribe(); } catch {}
-          unsubscribe = null;
-        }
+        unsubscribeProgress();
         abortController.abort();
         releaseSlot();
         resolveFinished();
@@ -298,7 +300,7 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
           return;
         }
         if (closed) {
-          cleanup();
+          unsubscribeProgress();
           return;
         }
         if (typeof unsubscribe !== 'function') unsubscribe = () => {};

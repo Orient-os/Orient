@@ -126,6 +126,7 @@ class AgentOrchestrator {
 
     if (typeof this.modelRouter.route !== 'function' ||
         typeof this.modelRouter.providerFor !== 'function') {
+      // Preserve passthrough for legacy routers without route metadata.
       for await (const item of this.modelRouter.completeStream(request)) yield item;
       return;
     }

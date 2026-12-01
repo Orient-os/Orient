@@ -135,7 +135,8 @@ test('app.js production composition blocks external fetch without consent or key
       filter(source) {
         const relative = path.relative(sourceRoot, source);
         if (!relative) return true;
-        return !['.git', 'node_modules', 'data', '.orient-data', 'coverage', '.next'].includes(relative.split(path.sep)[0]);
+        const top = relative.split(path.sep)[0];
+        return !['.git', 'node_modules', 'data', '.orient-data', 'coverage', '.next'].includes(top) && !top.startsWith('.env');
       }
     });
     const modules = path.join(sourceRoot, 'node_modules');
@@ -185,6 +186,11 @@ test('app.js production composition blocks external fetch without consent or key
         ORIENT_OWNER_BOOTSTRAP_PASSWORD: '1234567890',
         ORIENT_OWNER_EMAIL: 'integration@orient.invalid',
         ORIENT_PERSISTENCE: 'json',
+        ORIENT_PERSISTENCE_PROFILE: 'local',
+        ORIENT_DATABASE_URL: '',
+        DATABASE_URL: '',
+        ORIENT_MODEL_PROVIDER: 'none',
+        ORIENT_ALLOW_UNSANDBOXED: '',
         HOST: '127.0.0.1',
         PORT: String(port),
         ORIENT_SHUTDOWN_GRACE_MS: '15000'

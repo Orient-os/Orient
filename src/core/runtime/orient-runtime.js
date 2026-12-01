@@ -2,6 +2,7 @@ const version = require('../version');
 const PersistenceCapabilityError = require('../persistence/contracts/persistence-capability-errors');
 const { PERSISTENCE_CONTRACT_VERSION, CORE_GUARANTEES } = require('../persistence/contracts/persistence-capability.constants');
 const { isTrustedPersistenceContract } = require('../persistence/contracts/persistence-capability-validator');
+const { assertCredentialVault } = require('../security/credential-vault.interface');
 
 const AgentLoop =
   require('../execution/agent-loop');
@@ -49,6 +50,9 @@ function assertConcretePersistenceContract(persistence, capabilities, phase) {
 }
 
 class OrientRuntime {
+  #credentialVault = null;
+  #credentialVaultCleared = false;
+
   constructor({
     toolRegistry,
     agentOrchestrator,
@@ -75,7 +79,8 @@ class OrientRuntime {
     approvalDecisionAuthorizer = null,
     ownerSessionAuthorizer = null,
     deferPersistenceStartup = false,
-    persistenceCapabilities = null
+    persistenceCapabilities = null,
+    credentialVault = null
   }) {
     if (!toolRegistry) {
       throw new TypeError(
@@ -90,6 +95,7 @@ class OrientRuntime {
     }
 
     assertConcretePersistenceContract(persistence, persistenceCapabilities, 'runtime-construction');
+    if (credentialVault !== null) this.#credentialVault = assertCredentialVault(credentialVault);
 
     this.toolRegistry =
       toolRegistry;
@@ -391,15 +397,52 @@ class OrientRuntime {
           // must still attempt to close infrastructure after a failed start.
         }
       }
+
+      let result;
+      let infrastructureError = null;
+      let cleanupError = null;
+
       try {
-        const result = await this.infrastructureCoordinator.shutdown(options);
-        this.lifecycleState = 'STOPPED';
-        return result;
+        result = await this.infrastructureCoordinator.shutdown(options);
       } catch (error) {
+        infrastructureError = error;
+      } finally {
+        if (this.#credentialVault && !this.#credentialVaultCleared) {
+          this.#credentialVaultCleared = true;
+          try {
+            await this.#credentialVault.clear();
+          } catch (error) {
+            cleanupError = error;
+          }
+        }
+      }
+
+      if (infrastructureError) {
         this.lifecycleState = 'FAILED_TERMINAL';
+        this.startFailure = this.startFailure || infrastructureError;
+        if (cleanupError && (typeof infrastructureError === 'object' || typeof infrastructureError === 'function')) {
+          try {
+            Object.defineProperty(infrastructureError, 'cleanupError', {
+              value: cleanupError,
+              enumerable: false,
+              configurable: false,
+              writable: false
+            });
+          } catch {}
+        }
+        throw infrastructureError;
+      }
+
+      if (cleanupError) {
+        this.lifecycleState = 'FAILED_TERMINAL';
+        const error = new Error('Credential vault cleanup failed');
+        error.code = 'CREDENTIAL_VAULT_CLEAR_FAILED';
         this.startFailure = this.startFailure || error;
         throw error;
       }
+
+      this.lifecycleState = 'STOPPED';
+      return result;
     })();
 
     this.shutdownPromise = operation;

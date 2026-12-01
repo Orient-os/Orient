@@ -195,6 +195,159 @@ class ExternalProviderAdapter {
       callerSignal?.removeEventListener?.('abort', abortFromCaller);
     }
   }
+
+  async *completeStream(request = {}) {
+    let credential;
+    try {
+      if (this.credentialVault.closed !== false ||
+          this.credentialVault.hasSecret(this.id) !== true) {
+        throw failure('MODEL_PROVIDER_CREDENTIAL_MISSING');
+      }
+      credential = this.credentialVault.getSecret(this.id);
+    } catch {
+      throw failure('MODEL_PROVIDER_CREDENTIAL_MISSING');
+    }
+
+    let prepared;
+    try {
+      let selectedModel = this.defaultModel;
+      if (this.modelStore) {
+        try {
+          const saved = this.modelStore.read()?.[this.id];
+          if (RequestPolicy.isSafeModel(saved)) selectedModel = saved;
+        } catch {}
+      }
+      const base = RequestPolicy.prepareRequest({
+        id: this.id, endpoint: this.endpoint, defaultModel: this.defaultModel
+      }, { ...request, model: selectedModel });
+      const body = { ...base.body, stream: true };
+      const serialized = JSON.stringify(body);
+      if (Buffer.byteLength(serialized, 'utf8') > RequestPolicy.MAX_REQUEST_BYTES) {
+        throw failure('MODEL_PROVIDER_REQUEST_TOO_LARGE');
+      }
+      prepared = { url: base.url, body, serialized };
+    } catch (error) {
+      credential = null;
+      const code = [
+        'MODEL_PROVIDER_REQUEST_INVALID',
+        'MODEL_PROVIDER_MODEL_INVALID',
+        'MODEL_PROVIDER_REQUEST_TOO_LARGE'
+      ].includes(error?.code) ? error.code : 'MODEL_PROVIDER_REQUEST_INVALID';
+      throw failure(code);
+    }
+
+    const controller = new AbortController();
+    const callerSignal = request.signal;
+    let timedOut = false;
+    let reader = null;
+    const abortFromCaller = () => controller.abort();
+    if (callerSignal?.aborted) controller.abort();
+    else callerSignal?.addEventListener?.('abort', abortFromCaller, { once: true });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, this.timeoutMs);
+
+    try {
+      const response = await this.fetchImpl(prepared.url, {
+        method: 'POST',
+        redirect: 'manual',
+        headers: {
+          authorization: 'Bearer ' + credential,
+          'content-type': 'application/json',
+          accept: 'text/event-stream'
+        },
+        body: prepared.serialized,
+        signal: controller.signal
+      });
+      if (!response || response.status < 200 || response.status >= 300) {
+        throw failure('MODEL_PROVIDER_UPSTREAM_FAILED');
+      }
+      const declaredLength = Number(response.headers?.get?.('content-length'));
+      if (Number.isFinite(declaredLength) && declaredLength > this.maxResponseBytes) {
+        throw failure('MODEL_PROVIDER_RESPONSE_TOO_LARGE');
+      }
+      if (!response.body || typeof response.body.getReader !== 'function') {
+        throw failure('MODEL_PROVIDER_RESPONSE_INVALID');
+      }
+
+      reader = response.body.getReader();
+      const cancelReader = () => { reader?.cancel().catch(() => {}); };
+      controller.signal.addEventListener('abort', cancelReader, { once: true });
+      const decoder = new TextDecoder();
+      let pending = '';
+      let totalBytes = 0;
+      let totalChars = 0;
+      let receivedText = false;
+      let receivedDone = false;
+
+      const processLine = function* (line) {
+        const value = line.replace(/\r$/, '');
+        if (!value || value.startsWith(':') || !value.startsWith('data:')) return;
+        const data = value.slice(5).trimStart();
+        if (data === '[DONE]') {
+          receivedDone = true;
+          return;
+        }
+        let payload;
+        try { payload = JSON.parse(data); }
+        catch { throw failure('MODEL_PROVIDER_RESPONSE_INVALID'); }
+        const delta = payload?.choices?.[0]?.delta?.content;
+        if (delta !== undefined && delta !== null && typeof delta !== 'string') {
+          throw failure('MODEL_PROVIDER_RESPONSE_INVALID');
+        }
+        if (typeof delta === 'string' && delta.length) {
+          totalChars += delta.length;
+          if (totalChars > 12000) throw failure('MODEL_PROVIDER_RESPONSE_TOO_LARGE');
+          receivedText = true;
+          yield { type: 'delta', text: delta };
+        }
+      };
+
+      while (true) {
+        const item = await reader.read();
+        if (item.done) break;
+        const bytes = Buffer.from(item.value);
+        totalBytes += bytes.byteLength;
+        if (totalBytes > this.maxResponseBytes) {
+          throw failure('MODEL_PROVIDER_RESPONSE_TOO_LARGE');
+        }
+        pending += decoder.decode(bytes, { stream: true });
+        const lines = pending.split('\n');
+        pending = lines.pop();
+        for (const line of lines) {
+          for (const event of processLine(line)) yield event;
+        }
+        if (receivedDone) break;
+      }
+      pending += decoder.decode();
+      if (!receivedDone && pending) {
+        for (const event of processLine(pending)) yield event;
+      }
+      if (callerSignal?.aborted) throw failure('MODEL_PROVIDER_ABORTED');
+      if (timedOut) throw failure('MODEL_PROVIDER_TIMEOUT');
+      if (!receivedDone || !receivedText) throw failure('MODEL_PROVIDER_RESPONSE_INVALID');
+      yield { type: 'done' };
+    } catch (error) {
+      if (error?.code && [
+        'MODEL_PROVIDER_RESPONSE_TOO_LARGE',
+        'MODEL_PROVIDER_RESPONSE_INVALID',
+        'MODEL_PROVIDER_UPSTREAM_FAILED',
+        'MODEL_PROVIDER_REQUEST_TOO_LARGE'
+      ].includes(error.code)) throw failure(error.code);
+      if (timedOut) throw failure('MODEL_PROVIDER_TIMEOUT');
+      if (callerSignal?.aborted) throw failure('MODEL_PROVIDER_ABORTED');
+      throw failure('MODEL_PROVIDER_UPSTREAM_FAILED');
+    } finally {
+      credential = null;
+      clearTimeout(timer);
+      if (reader) {
+        try { await reader.cancel(); } catch {}
+        try { reader.releaseLock(); } catch {}
+      }
+      callerSignal?.removeEventListener?.('abort', abortFromCaller);
+    }
+  }
 }
 
 module.exports = ExternalProviderAdapter;

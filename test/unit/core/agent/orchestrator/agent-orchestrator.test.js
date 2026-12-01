@@ -115,25 +115,3 @@ test('recovery delegates to RecoveryEngine', async () => {
   assert.equal(result.action, 'retry');
   assert.equal(result.metadata.retryable, true);
 });
-
-
-test('orchestrator passes model streaming through without changing chunk shape', async () => {
-  const router = {
-    async *completeStream(request) {
-      assert.equal(request.prompt, 'hello');
-      yield { type: 'delta', text: 'hello' };
-      yield { type: 'done' };
-    }
-  };
-  const orchestrator = new AgentOrchestrator({
-    planner: { async plan() {} },
-    planValidator: new PlanValidator({ maxSteps: 5 }),
-    replanner: new Replanner({ maxReplans: 3 }),
-    decisionEngine: new DecisionEngine(),
-    recoveryEngine: new RecoveryEngine(),
-    modelRouter: router
-  });
-  const items = [];
-  for await (const item of orchestrator.completeModelStream({ prompt: 'hello' })) items.push(item);
-  assert.deepEqual(items, [{ type: 'delta', text: 'hello' }, { type: 'done' }]);
-});

@@ -5,6 +5,7 @@ const ProviderCatalog = require('./provider-catalog');
 const MAX_REQUEST_BYTES = 64 * 1024;
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 30000;
+const MAX_STREAM_CHARS = 12000;
 const ALLOWED_ROLES = new Set(['system', 'user', 'assistant']);
 
 function failure(code) {
@@ -70,6 +71,7 @@ function prepareRequest(provider, request = {}) {
 module.exports = Object.freeze({
   MAX_REQUEST_BYTES,
   MAX_RESPONSE_BYTES,
+  MAX_STREAM_CHARS,
   DEFAULT_TIMEOUT_MS,
   isSafeModel,
   prepareRequest

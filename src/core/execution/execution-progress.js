@@ -41,15 +41,17 @@ function projectProgress(event) {
   if (!phase) return null;
 
   const data = event.data && typeof event.data === 'object' ? event.data : {};
-  const step = Object.prototype.hasOwnProperty.call(data, 'step') ? data.step : null;
+  const hasStep = Object.prototype.hasOwnProperty.call(data, 'step');
+  const step = hasStep ? data.step : null;
+  const validStep = Number.isSafeInteger(step) && step >= 1;
 
-  if (STEP_EVENTS.has(event.type) && (!Number.isInteger(step) || step < 1)) {
+  if ((hasStep && !validStep) || (STEP_EVENTS.has(event.type) && !validStep)) {
     return null;
   }
 
   const tool = typeof data.tool === 'string' ? data.tool : '';
   const toolLabel = TOOL_LABELS.get(tool) || 'أداة';
-  const stepLabel = step === null ? '' : ` — الخطوة ${step}`;
+  const stepLabel = validStep ? ` — الخطوة ${step}` : '';
 
   let text;
   switch (event.type) {

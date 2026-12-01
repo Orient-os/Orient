@@ -1,8 +1,9 @@
 class ExecutionPersistenceCoordinator {
-  constructor({ persistence = null, tenantId = 'local', persistedEventOffsets = null } = {}) {
+  constructor({ persistence = null, tenantId = 'local', persistedEventOffsets = null, progressHub = null } = {}) {
     this.persistence = persistence;
     this.tenantId = tenantId || 'local';
     this.persistedEventOffsets = persistedEventOffsets || new WeakMap();
+    this.progressHub = progressHub;
   }
 
   persistEvents(context, persistencePrincipal = null) {
@@ -67,6 +68,16 @@ class ExecutionPersistenceCoordinator {
         pendingEvents,
         { tenantId: this.tenantId, ...(persistencePrincipal ? { persistencePrincipal } : {}) }
       );
+    }
+
+    if (this.progressHub && Array.isArray(persistedEvents) && persistedEvents.length) {
+      try {
+        this.progressHub.publish({
+          tenantId: context.tenantId,
+          executionId: context.executionId,
+          events: persistedEvents
+        });
+      } catch {}
     }
 
     this.persistedEventOffsets.set(context, events.length);

@@ -155,7 +155,7 @@ test('checkpoint publishes only newly persisted events once, scoped by context i
   const context = createContext();
   const published = [];
   const coordinator = new ExecutionPersistenceCoordinator({
-    tenantId: 'runtime-tenant',
+    tenantId: 'tenant-context',
     persistence: createPersistence(async events => [events[1]]),
     progressHub: { publish(payload) { published.push(payload); } }
   });

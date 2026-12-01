@@ -106,6 +106,7 @@ class AgentService {
   constructor(runtime) {
     this.runtime = runtime;
     this.finalAnswerStreams = new Map();
+    this.finalAnswerStreamAdmissions = new Set();
   }
 
   async assertOwnerPersistenceContext(ownerSessionContext = null, persistencePrincipal = null) {
@@ -376,23 +377,35 @@ class AgentService {
     const tenantId = this.runtime.tenantId || 'local';
     const key = JSON.stringify([tenantId, executionId]);
     const activeStream = this.finalAnswerStreams.get(key);
-    if (!activeStream && this.finalAnswerStreams.size >= 100) {
+    const ownsAdmission = !activeStream && !this.finalAnswerStreamAdmissions.has(key);
+    if (ownsAdmission &&
+        this.finalAnswerStreams.size + this.finalAnswerStreamAdmissions.size >= 100) {
       yield { type: 'unavailable' };
       return;
     }
+    if (ownsAdmission) this.finalAnswerStreamAdmissions.add(key);
+
     // Every caller, including an in-process follower, must pass the durable
     // execution-state and principal-scoped reservation checks before subscribing.
-    let prepared = await this.prepareFinalAnswer(executionId, persistencePrincipal);
+    let prepared;
+    try {
+      prepared = await this.prepareFinalAnswer(executionId, persistencePrincipal);
+    } catch (error) {
+      if (ownsAdmission) this.finalAnswerStreamAdmissions.delete(key);
+      throw error;
+    }
     if (prepared.state === 'pending' && this.finalAnswerStreams.has(key)) {
       prepared = { state: 'active' };
     }
     if (prepared.state === 'completed') {
+      if (ownsAdmission) this.finalAnswerStreamAdmissions.delete(key);
       const answer = prepared.answer;
       if (answer.status === 'available') yield { type: 'final', text: answer.text };
       else yield { type: answer.status === 'pending' ? 'pending' : 'unavailable' };
       return;
     }
     if (prepared.state !== 'leader' && prepared.state !== 'active') {
+      if (ownsAdmission) this.finalAnswerStreamAdmissions.delete(key);
       yield { type: prepared.state };
       return;
     }
@@ -401,6 +414,8 @@ class AgentService {
     let leader = false;
     if (!stream) {
       if (this.finalAnswerStreams.size >= 100) {
+        if (ownsAdmission) this.finalAnswerStreamAdmissions.delete(key);
+        // This is a defensive invariant check; admissions should make it unreachable.
         // prepareFinalAnswer already created a durable running reservation.
         // Close it as unavailable rather than orphaning it in running state.
         let completionTimeout;
@@ -427,6 +442,7 @@ class AgentService {
       }
       stream = { buffer: '', subscribers: new Set(), done: false, terminal: null, followers: 0 };
       this.finalAnswerStreams.set(key, stream);
+      if (ownsAdmission) this.finalAnswerStreamAdmissions.delete(key);
       leader = true;
     } else if (stream.followers >= 20) {
       yield { type: 'unavailable' };

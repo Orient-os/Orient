@@ -164,3 +164,59 @@ test('adapter maps timeout and caller cancellation to stable codes', async () =>
   timed.vault.clear();
   cancelled.vault.clear();
 });
+
+
+test('external streaming maps timeout to the stable timeout code', async () => {
+  const timed = setup((_url, options) => new Promise((resolve, reject) => {
+    options.signal.addEventListener('abort', () => reject(new Error('timeout sentinel')), { once: true });
+  }), { timeoutMs: 5 });
+  await assert.rejects(async () => { for await (const _ of timed.adapter.completeStream({
+    messages: [{ role: 'user', content: 'goal' }]
+  })) {} }, error => error.code === 'MODEL_PROVIDER_TIMEOUT' &&
+    !error.message.includes('timeout sentinel'));
+  timed.vault.clear();
+});
+
+test('external streaming cancellation during a body read cancels the reader immediately', async () => {
+  const caller = new AbortController();
+  let cancelled = false;
+  const { adapter, vault } = setup(async () => ({
+    status: 200,
+    headers: { get: () => null },
+    body: new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(
+          'data: {"choices":[{"delta":{"content":"part"}}]}\n\n'
+        ));
+      },
+      cancel() { cancelled = true; }
+    })
+  }));
+  const iterator = adapter.completeStream({
+    messages: [{ role: 'user', content: 'goal' }], signal: caller.signal
+  });
+  assert.deepEqual(await iterator.next(), { value: { type: 'delta', text: 'part' }, done: false });
+  caller.abort();
+  await assert.rejects(() => iterator.next(), error => error.code === 'MODEL_PROVIDER_ABORTED');
+  assert.equal(cancelled, true);
+  vault.clear();
+});
+
+test('external streaming enforces the byte response limit while reading', async () => {
+  let cancelled = false;
+  const { adapter, vault } = setup(async () => ({
+    status: 200,
+    headers: { get: () => null },
+    body: new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('x'.repeat(64)));
+      },
+      cancel() { cancelled = true; }
+    })
+  }), { maxResponseBytes: 16 });
+  await assert.rejects(async () => { for await (const _ of adapter.completeStream({
+    messages: [{ role: 'user', content: 'goal' }]
+  })) {} }, error => error.code === 'MODEL_PROVIDER_RESPONSE_TOO_LARGE');
+  assert.equal(cancelled, true);
+  vault.clear();
+});

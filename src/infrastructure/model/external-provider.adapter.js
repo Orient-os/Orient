@@ -298,7 +298,7 @@ class ExternalProviderAdapter {
         }
         if (typeof delta === 'string' && delta.length) {
           totalChars += delta.length;
-          if (totalChars > 12000) throw failure('MODEL_PROVIDER_RESPONSE_TOO_LARGE');
+          if (totalChars > RequestPolicy.MAX_STREAM_CHARS) throw failure('MODEL_PROVIDER_RESPONSE_TOO_LARGE');
           receivedText = true;
           yield { type: 'delta', text: delta };
         }

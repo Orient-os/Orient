@@ -1,6 +1,7 @@
 'use strict';
 
 const net = require('node:net');
+const RequestPolicy = require('../../core/model/provider-request-policy');
 
 function validateLocalBaseUrl(value) {
   const rawUrl = String(value);
@@ -227,7 +228,7 @@ class OllamaProvider {
         }
         if (typeof value === 'string' && value.length) {
           totalChars += value.length;
-          if (totalChars > 12000) {
+          if (totalChars > RequestPolicy.MAX_STREAM_CHARS) {
             throw Object.assign(new Error('Model stream exceeded its text limit'), {
               code: 'MODEL_PROVIDER_RESPONSE_TOO_LARGE'
             });
@@ -247,6 +248,7 @@ class OllamaProvider {
         for (const line of lines) {
           for (const event of processLine(line.replace(/\r$/, ''))) yield event;
         }
+        if (receivedDone) break;
       }
       pending += decoder.decode();
       if (pending) {

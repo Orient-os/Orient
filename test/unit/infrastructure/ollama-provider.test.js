@@ -168,3 +168,26 @@ test('OllamaProvider accepts only literal loopback IPv4 and IPv6 endpoints', () 
     );
   }
 });
+
+
+test('Ollama complete and completeStream produce the same full text', async () => {
+  const fullText = 'same answer';
+  const completeProvider = new OllamaProvider({
+    fetchImpl: async () => ({
+      ok: true,
+      json: async () => ({ message: { content: fullText } })
+    })
+  });
+  const streamingProvider = new OllamaProvider({
+    fetchImpl: async () => ndjsonResponse([
+      '{"message":{"content":"same "},"done":false}\n',
+      '{"message":{"content":"answer"},"done":true}\n'
+    ])
+  });
+  const complete = await completeProvider.complete({ input: 'same' });
+  const deltas = [];
+  for await (const item of streamingProvider.completeStream({ input: 'same' })) {
+    if (item.type === 'delta') deltas.push(item.text);
+  }
+  assert.equal(deltas.join(''), complete.text);
+});

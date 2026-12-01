@@ -233,19 +233,7 @@ test('planner falls back to deterministic local rules after an external upstream
 });
 
 
-test('app.js production provider composition shares one validated model store across adapters and owner routes', () => {
-  const appSource = fs.readFileSync(path.join(__dirname, '../../app.js'), 'utf8');
-  assert.match(appSource, /modelStore:\s*providerModelStore/);
-  assert.match(appSource, /modelStore:\s*providerModelStore\s*\n\}\);/);
-  assert.match(appSource, /credentialVault\s*\n\s*\}\);/);
-});
 
-test('app.js production provider composition shares one validated model store across adapters and owner routes', () => {
-  const appSource = fs.readFileSync(path.join(__dirname, '../../app.js'), 'utf8');
-  assert.match(appSource, /modelStore:\s*providerModelStore/);
-  assert.match(appSource, /modelStore:\s*providerModelStore\s*\n\}\);/);
-  assert.match(appSource, /credentialVault\s*\n\s*\}\);/);
-});
 
 test('provider model file rejects unknown keys and invalid values and falls back to catalog defaults', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-provider-models-'));

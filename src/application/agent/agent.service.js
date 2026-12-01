@@ -376,6 +376,10 @@ class AgentService {
     const tenantId = this.runtime.tenantId || 'local';
     const key = JSON.stringify([tenantId, executionId]);
     const activeStream = this.finalAnswerStreams.get(key);
+    if (!activeStream && this.finalAnswerStreams.size >= 100) {
+      yield { type: 'unavailable' };
+      return;
+    }
     let prepared = activeStream
       ? { state: 'active' }
       : await this.prepareFinalAnswer(executionId, persistencePrincipal);
@@ -459,7 +463,6 @@ class AgentService {
                   controller.abort();
                   reject(Object.assign(new Error('Final answer stream timed out'), { code: 'FINAL_ANSWER_STREAM_TIMEOUT' }));
                 }, timeoutMs);
-                timeout.unref?.();
               });
               const consume = async () => {
                 let text = '';

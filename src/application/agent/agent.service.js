@@ -400,6 +400,9 @@ class AgentService {
     if (prepared.state === 'pending' && this.finalAnswerStreams.has(key)) {
       prepared = { state: 'active' };
     }
+    // Another concurrent caller may have won the reservation and installed
+    // the stream while this caller was awaiting the durable checks.
+    if (this.finalAnswerStreams.has(key)) this.finalAnswerStreamAdmissions.delete(key);
     if (prepared.state === 'completed') {
       if (ownsAdmission) this.finalAnswerStreamAdmissions.delete(key);
       const answer = prepared.answer;
@@ -445,7 +448,7 @@ class AgentService {
       }
       stream = { buffer: '', subscribers: new Set(), done: false, terminal: null, followers: 0 };
       this.finalAnswerStreams.set(key, stream);
-      if (ownsAdmission) this.finalAnswerStreamAdmissions.delete(key);
+      this.finalAnswerStreamAdmissions.delete(key);
       leader = true;
     } else if (stream.followers >= 20) {
       yield { type: 'unavailable' };

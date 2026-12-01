@@ -525,8 +525,11 @@ class AgentService {
                     publish({ type: 'delta', text: item.text });
                   }
                 } catch (error) {
-                  if (error?.code !== 'MODEL_STREAM_UNAVAILABLE') throw error;
+                  if (error?.code !== 'MODEL_STREAM_UNAVAILABLE' || controller.signal.aborted) throw error;
                   const fallback = await this.runtime.agentOrchestrator.completeModel(request);
+                  if (controller.signal.aborted) {
+                    throw Object.assign(new Error('Final answer fallback was aborted'), { code: 'FINAL_ANSWER_STREAM_ABORTED' });
+                  }
                   const fallbackText = validateFinalAnswerText(fallback?.text);
                   if (fallbackText === null) return null;
                   text = fallbackText;

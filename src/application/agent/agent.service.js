@@ -376,9 +376,12 @@ class AgentService {
     const tenantId = this.runtime.tenantId || 'local';
     const key = JSON.stringify([tenantId, executionId]);
     const activeStream = this.finalAnswerStreams.get(key);
-    const prepared = activeStream
+    let prepared = activeStream
       ? { state: 'active' }
       : await this.prepareFinalAnswer(executionId, persistencePrincipal);
+    if (prepared.state === 'pending' && this.finalAnswerStreams.has(key)) {
+      prepared = { state: 'active' };
+    }
     if (prepared.state === 'completed') {
       const answer = prepared.answer;
       if (answer.status === 'available') yield { type: 'final', text: answer.text };

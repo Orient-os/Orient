@@ -99,10 +99,6 @@ test('owner provider routes require CSRF, reject extra key fields, gate fetch on
     error => error.code === 'MODEL_PROVIDER_CONSENT_REQUIRED');
   assert.equal(fetchCalls, 0);
 
-  await assert.rejects(() => router.complete({ messages: [{ role: 'user', content: 'goal' }] }),
-    error => error.code === 'MODEL_PROVIDER_CONSENT_REQUIRED');
-  assert.equal(fetchCalls, 0);
-
   const grant = await fetch(origin + '/owner/providers/openai/consent', {
     method: 'PUT',
     headers: {
@@ -141,7 +137,6 @@ test('owner provider routes require CSRF, reject extra key fields, gate fetch on
   const completed = await router.complete({ messages });
   assert.equal(completed.text, 'external answer');
   assert.equal(fetchCalls, 1);
-  assert.equal(sentModels[0], catalog.get('openai').defaultModel);
   assert.equal(sentModels[0], catalog.get('openai').defaultModel);
 
   const revoke = await fetch(origin + '/owner/providers/openai/consent', {

@@ -116,14 +116,37 @@ class AgentOrchestrator {
     return result;
   }
 
-  async *completeModelStream(request = {}) {
+  async *completeModelStream(request = {}, context = {}) {
     if (!this.modelRouter || typeof this.modelRouter.completeStream !== 'function') {
       throw Object.assign(
         new Error('Model router streaming is not configured'),
         { code: 'MODEL_ROUTER_REQUIRED' }
       );
     }
-    for await (const item of this.modelRouter.completeStream(request)) yield item;
+
+    if (typeof this.modelRouter.route !== 'function' ||
+        typeof this.modelRouter.providerFor !== 'function') {
+      // Preserve passthrough for legacy routers without route metadata.
+      for await (const item of this.modelRouter.completeStream(request)) yield item;
+      return;
+    }
+
+    const routing = this.modelRouter.route(request);
+    const provider = this.modelRouter.providerFor(routing.providerId);
+    if (provider.supportsStreaming !== true) {
+      throw Object.assign(new Error('Model provider does not support streaming'), {
+        code: 'MODEL_STREAM_UNAVAILABLE'
+      });
+    }
+
+    await this.publishEvent({
+      type: 'model.routing.completed',
+      executionId: context.executionId || null,
+      goalId: context.goalId || null,
+      data: { routing }
+    });
+
+    for await (const item of provider.completeStream(request)) yield item;
   }
 
   async replan({

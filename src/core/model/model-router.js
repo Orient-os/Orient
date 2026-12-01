@@ -105,6 +105,7 @@ class ModelRouter {
       capabilities: Object.freeze([...new Set(provider.capabilities || [])]),
       locality: provider.locality || 'remote',
       costClass: provider.costClass || 'unknown',
+      supportsStreaming: typeof provider.completeStream === 'function',
       complete: async request => {
         router.assertConsent(provider);
         if (router.#policy(provider, request || {}) === false) {

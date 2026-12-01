@@ -98,7 +98,7 @@ class ProviderModelStore {
   }
 }
 
-function createProviderRoutes({ catalog, consentPolicy, credentialVault, modelRouter, modelFilePath } = {}) {
+function createProviderRoutes({ catalog, consentPolicy, credentialVault, modelRouter, modelFilePath, modelStore = null } = {}) {
   if (!catalog || typeof catalog.list !== 'function' || typeof catalog.get !== 'function') {
     throw new TypeError('Provider catalog is required');
   }
@@ -113,7 +113,10 @@ function createProviderRoutes({ catalog, consentPolicy, credentialVault, modelRo
   if (!modelRouter || typeof modelRouter.list !== 'function') throw new TypeError('Model router is required');
 
   const entries = catalog.list();
-  const modelStore = new ProviderModelStore({ filePath: modelFilePath, catalog: entries });
+  const store = modelStore || new ProviderModelStore({ filePath: modelFilePath, catalog: entries });
+  if (!store || typeof store.read !== 'function' || typeof store.write !== 'function') {
+    throw new TypeError('Provider model store is required');
+  }
 
   async function readJson(req, helpers) {
     if (!String(req.headers['content-type'] || '').toLowerCase().includes('application/json')) {
@@ -152,7 +155,7 @@ function createProviderRoutes({ catalog, consentPolicy, credentialVault, modelRo
 
     if (req.method === 'GET' && pathname === '/owner/providers') {
       try {
-        const models = modelStore.read();
+        const models = store.read();
         const providers = entries.map(provider => ({
           providerId: provider.id,
           origin: new URL(provider.endpoint).origin,
@@ -265,7 +268,7 @@ function createProviderRoutes({ catalog, consentPolicy, credentialVault, modelRo
         return true;
       }
       try {
-        modelStore.write(providerId, parsed.value.model);
+        store.write(providerId, parsed.value.model);
         helpers.sendJson(res, 200, { ok: true, providerId, model: parsed.value.model });
       } catch {
         helpers.sendJson(res, 503, fixedFailure('MODEL_PROVIDER_STORAGE_FAILED'));
@@ -277,7 +280,7 @@ function createProviderRoutes({ catalog, consentPolicy, credentialVault, modelRo
     return true;
   }
 
-  return Object.freeze({ handle });
+  return Object.freeze({ handle, modelStore: store });
 }
 
 createProviderRoutes.ProviderModelStore = ProviderModelStore;

@@ -27,6 +27,13 @@ const TERMINAL_EVENTS = new Set([
   'execution.cancelled'
 ]);
 
+const STEP_EVENTS = new Set([
+  'execution.step.started',
+  'execution.step.completed',
+  'execution.step.failed',
+  'execution.retry.scheduled'
+]);
+
 function projectProgress(event) {
   if (!event || typeof event !== 'object') return null;
 
@@ -34,10 +41,12 @@ function projectProgress(event) {
   if (!phase) return null;
 
   const data = event.data && typeof event.data === 'object' ? event.data : {};
-  const hasStep = Object.prototype.hasOwnProperty.call(data, 'step');
-  const step = hasStep ? data.step : null;
+  const step = Object.prototype.hasOwnProperty.call(data, 'step') ? data.step : null;
 
-  if (hasStep && (!Number.isSafeInteger(step) || step < 1)) return null;
+  if (STEP_EVENTS.has(event.type) && (!Number.isSafeInteger(step) || step < 1)) {
+    return null;
+  }
+
   const tool = typeof data.tool === 'string' ? data.tool : '';
   const toolLabel = TOOL_LABELS.get(tool) || 'أداة';
   const stepLabel = step === null ? '' : ` — الخطوة ${step}`;

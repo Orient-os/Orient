@@ -46,6 +46,7 @@ test('adapter sends only model and messages and reads a bounded stream', async (
   });
 
   const result = await adapter.complete({
+    model: 'caller-forged-model',
     messages: [{ role: 'system', content: 'system prompt' }, { role: 'user', content: 'goal' }],
     tools: [{ name: 'tool-not-sent' }],
     format: { type: 'json_object' }
@@ -58,6 +59,7 @@ test('adapter sends only model and messages and reads a bounded stream', async (
   assert.equal(captured.options.headers.authorization, 'Bearer TEST-SECRET-NOT-REAL');
   const body = JSON.parse(captured.options.body);
   assert.deepEqual(Object.keys(body), ['model', 'messages']);
+  assert.equal(body.model, ProviderCatalog.get('openai').defaultModel);
   assert.equal(body.tools, undefined);
   assert.equal(body.response_format, undefined);
   assert.equal(jsonCalled, false);
@@ -124,6 +126,18 @@ test('upstream HTTP errors do not parse or expose provider error bodies', async 
     !error.message.includes('PROVIDER_ERROR_SENTINEL'));
 });
 
+
+test('adapter does not follow a 3xx Location and performs exactly one fetch', async () => {
+  let calls = 0;
+  const { adapter } = setup(async () => {
+    calls += 1;
+    return { status: 302, headers: { get: name => name === 'location' ? 'https://redirect.invalid/steal' : null } };
+  });
+  await assert.rejects(() => adapter.complete({
+    messages: [{ role: 'user', content: 'goal' }]
+  }), error => error.code === 'MODEL_PROVIDER_UPSTREAM_FAILED');
+  assert.equal(calls, 1);
+});
 
 test('adapter maps timeout and caller cancellation to stable codes', async () => {
   const timed = setup((_url, options) => new Promise((resolve, reject) => {

@@ -99,6 +99,10 @@ test('owner provider routes require CSRF, reject extra key fields, gate fetch on
     error => error.code === 'MODEL_PROVIDER_CONSENT_REQUIRED');
   assert.equal(fetchCalls, 0);
 
+  await assert.rejects(() => router.complete({ messages: [{ role: 'user', content: 'goal' }] }),
+    error => error.code === 'MODEL_PROVIDER_CONSENT_REQUIRED');
+  assert.equal(fetchCalls, 0);
+
   const grant = await fetch(origin + '/owner/providers/openai/consent', {
     method: 'PUT',
     headers: {
@@ -137,6 +141,7 @@ test('owner provider routes require CSRF, reject extra key fields, gate fetch on
   const completed = await router.complete({ messages });
   assert.equal(completed.text, 'external answer');
   assert.equal(fetchCalls, 1);
+  assert.equal(sentModels[0], catalog.get('openai').defaultModel);
   assert.equal(sentModels[0], catalog.get('openai').defaultModel);
 
   const revoke = await fetch(origin + '/owner/providers/openai/consent', {
@@ -232,6 +237,13 @@ test('planner falls back to deterministic local rules after an external upstream
   vault.clear();
 });
 
+
+test('app.js production provider composition shares one validated model store across adapters and owner routes', () => {
+  const appSource = fs.readFileSync(path.join(__dirname, '../../app.js'), 'utf8');
+  assert.match(appSource, /modelStore:\s*providerModelStore/);
+  assert.match(appSource, /modelStore:\s*providerModelStore\s*\n\}\);/);
+  assert.match(appSource, /credentialVault\s*\n\s*\}\);/);
+});
 
 test('app.js production provider composition shares one validated model store across adapters and owner routes', () => {
   const appSource = fs.readFileSync(path.join(__dirname, '../../app.js'), 'utf8');

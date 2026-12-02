@@ -74,7 +74,6 @@ test('owner can suspend a user, revoke active sessions, and restore access', asy
   const accountResponse = await fetch(baseUrl + '/api/auth/me', { headers: { Cookie: userCookie } });
   assert.equal(accountResponse.status, 200);
   const resolvedUserSession = instance.resolveUserSession({ headers: { cookie: userCookie } });
-  assert.equal(resolvedUserSession.userId, (await accountResponse.json()).id);
   assert.equal(typeof resolvedUserSession.sessionId, 'string');
   assert.equal(instance.resolveUserSession({ headers: {} }), null);
 
@@ -83,6 +82,7 @@ test('owner can suspend a user, revoke active sessions, and restore access', asy
   const usersData = await usersResponse.json();
   const user = usersData.users.find(item => item.username === 'test-user');
   assert.ok(user);
+  assert.equal(resolvedUserSession.userId, user.id);
 
   const rejectedOrigin = await fetch(baseUrl + '/api/owner/users/' + user.id, {
     method: 'PATCH',

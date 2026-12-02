@@ -108,7 +108,7 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
 
     try {
       const requestCookies = parseCookies(req.headers.cookie);
-      const userSession = !requestCookies.orient_owner_session &&
+      const userSession = (!requestCookies.orient_owner_session || !ownerAuth) &&
         typeof userSessionResolver === 'function'
         ? userSessionResolver(req)
         : null;

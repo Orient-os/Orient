@@ -317,13 +317,15 @@ test('valid user session and unauthenticated requests remain blocked from Runtim
   });
 
   assert.equal(runtimeCalls, 0);
+  assert.equal(memoryCalls, 0);
 });
 
 
 test('a user principal remains blocked from Runtime even when owner authentication is not composed', async () => {
   let runtimeCalls = 0;
+  let memoryCalls = 0;
   const server = createServer({
-    memoryRoutes: {},
+    memoryRoutes: { add() { memoryCalls += 1; }, home() {}, delete() {} },
     agentRoutes: {
       async createTask() { runtimeCalls += 1; }
     },
@@ -339,12 +341,18 @@ test('a user principal remains blocked from Runtime even when owner authenticati
     const response = await fetch(origin + '/api/v1/tasks', {
       method: 'POST',
       headers: {
-        Cookie: 'orient_user_session=valid-user-token',
+        Cookie: 'orient_owner_session=invalid-owner; orient_user_session=valid-user-token',
         'content-type': 'application/json'
       },
       body: JSON.stringify({ goal: 'must not execute' })
     });
     assert.equal(response.status, 401);
+    const memoryResponse = await fetch(origin + '/memory/add', {
+      method: 'POST',
+      headers: { Cookie: 'orient_user_session=valid-user-token', 'content-type': 'application/json' },
+      body: '{}'
+    });
+    assert.equal(memoryResponse.status, 401);
   });
 
   assert.equal(runtimeCalls, 0);

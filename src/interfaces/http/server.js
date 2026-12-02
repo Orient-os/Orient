@@ -197,6 +197,14 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
         : null;
       req.persistencePrincipal = ownerPersistencePrincipal || userPersistencePrincipal;
 
+      // A valid public-user session is never sufficient to enter operational
+      // Runtime routes, even if this listener was composed without ownerAuth.
+      if (userPersistencePrincipal && isRuntimeOwnedPath) {
+        authenticationOutcome = 'unauthenticated';
+        sendJson(res, 401, { ok: false, code: 'OWNER_AUTH_REQUIRED', message: 'يلزم تسجيل دخول المالك.' });
+        return;
+      }
+
       if (req.method === 'GET' &&
           (requestUrl.pathname === '/workbench' || requestUrl.pathname === '/workbench.js' || requestUrl.pathname === '/chat' || requestUrl.pathname === '/chat.js')) {
         if (!ownerSession) {

@@ -13,7 +13,7 @@ const PUBLIC_CREDENTIAL = ['public', 'user', 'test', 'password'].join('-');
 
 async function startServer(t) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-owner-users-'));
-  const { server } = createOwnerServer({
+  const instance = createOwnerServer({
     dataDir,
     bootstrapPassword: BOOTSTRAP_CREDENTIAL,
     log: () => {}
@@ -27,7 +27,7 @@ async function startServer(t) {
     await new Promise(resolve => server.close(resolve));
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
-  return { baseUrl };
+  return { baseUrl, instance };
 }
 
 function cookieFrom(response) {
@@ -45,7 +45,7 @@ async function postJson(url, body, cookie, origin, csrfToken) {
 }
 
 test('owner can suspend a user, revoke active sessions, and restore access', async t => {
-  const { baseUrl } = await startServer(t);
+  const { baseUrl, instance } = await startServer(t);
 
   const ownerLogin = await postJson(baseUrl + '/api/owner/login', {
     username: 'Admin',
@@ -73,6 +73,10 @@ test('owner can suspend a user, revoke active sessions, and restore access', asy
   const userCookie = cookieFrom(registration);
   const accountResponse = await fetch(baseUrl + '/api/auth/me', { headers: { Cookie: userCookie } });
   assert.equal(accountResponse.status, 200);
+  const resolvedUserSession = instance.resolveUserSession({ headers: { cookie: userCookie } });
+  assert.equal(resolvedUserSession.userId, (await accountResponse.json()).id);
+  assert.equal(typeof resolvedUserSession.sessionId, 'string');
+  assert.equal(instance.resolveUserSession({ headers: {} }), null);
 
   const usersResponse = await fetch(baseUrl + '/api/owner/users', { headers: { Cookie: ownerCookie } });
   assert.equal(usersResponse.status, 200);
@@ -97,6 +101,7 @@ test('owner can suspend a user, revoke active sessions, and restore access', asy
 
   const revokedSession = await fetch(baseUrl + '/api/auth/me', { headers: { Cookie: userCookie } });
   assert.equal(revokedSession.status, 401);
+  assert.equal(instance.resolveUserSession({ headers: { cookie: userCookie } }), null);
 
   const disabledLogin = await postJson(baseUrl + '/api/auth/login', {
     username: 'test-user',
@@ -117,4 +122,13 @@ test('owner can suspend a user, revoke active sessions, and restore access', asy
     password: PUBLIC_CREDENTIAL
   }, null, baseUrl);
   assert.equal(enabledLogin.status, 200);
+  const freshUserCookie = cookieFrom(enabledLogin);
+  assert.ok(instance.resolveUserSession({ headers: { cookie: freshUserCookie } }));
+  const originalNow = Date.now;
+  try {
+    Date.now = () => originalNow() + 9 * 60 * 60 * 1000;
+    assert.equal(instance.resolveUserSession({ headers: { cookie: freshUserCookie } }), null);
+  } finally {
+    Date.now = originalNow;
+  }
 });

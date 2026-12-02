@@ -30,18 +30,24 @@ function createPoolHarness({ failAt = null } = {}) {
 }
 
 test('persistence principal validates required identifiers and is immutable', () => {
-  assert.throws(() => createPersistencePrincipal({ tenantId: 'tenant-a', ownerId: 'owner-a' }),
+  assert.throws(() => createPersistencePrincipal({ tenantId: 'tenant-a', userId: 'owner-a', role: 'owner' }),
     error => error.code === 'PERSISTENCE_PRINCIPAL_INVALID');
-  assert.throws(() => createPersistencePrincipal({ tenantId: ' ', ownerId: 'owner-a', sessionId: 'session-a' }),
+  assert.throws(() => createPersistencePrincipal({ tenantId: 'tenant-a', userId: 'owner-a', role: 'admin', sessionId: 'session-a' }),
+    error => error.code === 'PERSISTENCE_PRINCIPAL_INVALID');
+  assert.throws(() => createPersistencePrincipal({ tenantId: ' ', userId: 'owner-a', role: 'owner', sessionId: 'session-a' }),
     error => error.code === 'PERSISTENCE_PRINCIPAL_INVALID');
 
   const principal = createPersistencePrincipal({
     tenantId: 'tenant-a',
-    ownerId: 'owner-a',
+    userId: 'owner-a',
+    role: 'owner',
     sessionId: 'session-a'
   });
   assert.equal(Object.isFrozen(principal), true);
   assert.equal(principal.tenantId, 'tenant-a');
+  assert.equal(principal.userId, 'owner-a');
+  assert.equal(principal.role, 'owner');
+  assert.equal(principal.ownerId, 'owner-a');
   assert.throws(() => { principal.tenantId = 'tenant-b'; }, TypeError);
   assert.throws(() => assertPersistencePrincipal({ ...principal }),
     error => error.code === 'PERSISTENCE_PRINCIPAL_REQUIRED');

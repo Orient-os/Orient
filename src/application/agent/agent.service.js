@@ -383,7 +383,7 @@ class AgentService {
     return { state: 'leader', begun, repository, executions, tenantId, options };
   }
 
-  async *streamFinalAnswer(executionId, { persistencePrincipal = null } = {}) {
+  async *streamFinalAnswer(executionId, { persistencePrincipal = null, signal = null } = {}) {
     const tenantId = this.runtime.tenantId || 'local';
     const ownerId = persistencePrincipal?.ownerId || null;
     // Owner scope prevents a principal-less or different-owner caller from
@@ -406,6 +406,10 @@ class AgentService {
     } catch (error) {
       if (ownsAdmission) this.finalAnswerStreamAdmissions.delete(key);
       throw error;
+    }
+    if (signal?.aborted) {
+      if (ownsAdmission) this.finalAnswerStreamAdmissions.delete(key);
+      return;
     }
     if (prepared.state === 'pending' && prepared.executionStatus === 'completed' &&
         this.finalAnswerStreams.has(key)) {
@@ -466,7 +470,20 @@ class AgentService {
       return;
     }
 
-    const subscriber = { queue: [], waiters: [], closed: false };
+    const subscriber = { queue: [], waiters: [], closed: false, detached: false };
+    const detachSubscriber = () => {
+      if (subscriber.detached) return;
+      subscriber.detached = true;
+      stream.subscribers.delete(subscriber);
+      if (!leader && stream.followers > 0) stream.followers -= 1;
+    };
+    const abortSubscriber = () => {
+      if (subscriber.closed) return;
+      subscriber.closed = true;
+      subscriber.queue.length = 0;
+      subscriber.waiters.splice(0).forEach(resolve => resolve({ done: true }));
+      detachSubscriber();
+    };
     const push = (frame) => {
       if (subscriber.closed) return;
       const waiter = subscriber.waiters.shift();
@@ -475,6 +492,7 @@ class AgentService {
     };
     const publish = (frame) => {
       for (const target of [...stream.subscribers]) {
+        if (target.closed) continue;
         const waiter = target.waiters.shift();
         if (waiter) waiter({ value: frame, done: false });
         else target.queue.push(frame);
@@ -487,6 +505,10 @@ class AgentService {
       if (stream.buffer) push({ type: 'delta', text: stream.buffer });
     }
     stream.subscribers.add(subscriber);
+    if (signal && typeof signal.addEventListener === 'function') {
+      signal.addEventListener('abort', abortSubscriber, { once: true });
+      if (signal.aborted) abortSubscriber();
+    }
 
     if (leader) {
       const background = async () => {
@@ -605,6 +627,7 @@ class AgentService {
 
     try {
       while (true) {
+        if (subscriber.closed || signal?.aborted) return;
         if (subscriber.queue.length) {
           const frame = subscriber.queue.shift();
           if (frame.type === 'final' || frame.type === 'pending' || frame.type === 'unavailable') return yield frame;
@@ -624,10 +647,13 @@ class AgentService {
         yield next.value;
       }
     } finally {
+      if (signal && typeof signal.removeEventListener === 'function') {
+        signal.removeEventListener('abort', abortSubscriber);
+      }
       subscriber.closed = true;
+      subscriber.queue.length = 0;
       subscriber.waiters.splice(0).forEach(resolve => resolve({ done: true }));
-      stream.subscribers.delete(subscriber);
-      if (!leader && stream.followers > 0) stream.followers -= 1;
+      detachSubscriber();
     }
   }
 
@@ -716,6 +742,25 @@ class AgentService {
 
   getExecutionEvents(executionId, options = {}) {
     return this.runtime.getExecutionEvents(executionId, options);
+  }
+
+  async subscribeProgress(executionId, { persistencePrincipal = null, onProgress } = {}) {
+    if (typeof onProgress !== 'function') {
+      throw new TypeError('onProgress must be a function');
+    }
+    const status = await this.getExecutionStatus(executionId, { persistencePrincipal });
+    if (!status || status.executionId !== executionId) {
+      throw Object.assign(new Error('Execution not found'), {
+        statusCode: 404,
+        code: 'EXECUTION_NOT_FOUND'
+      });
+    }
+    const hub = this.runtime.progressHub;
+    if (!hub || typeof hub.subscribe !== 'function') return () => {};
+    return hub.subscribe({
+      tenantId: this.runtime.tenantId || 'local',
+      executionId
+    }, onProgress);
   }
 
   getExecutionStatus(executionId, options = {}) {

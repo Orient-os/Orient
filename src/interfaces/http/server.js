@@ -418,6 +418,16 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
           return;
         }
 
+        const ownerChatStreamMatch = requestUrl.pathname.match(/^\/owner\/chat\/([A-Za-z0-9_-]{1,200})\/stream$/);
+        if (req.method === 'GET' && ownerChatStreamMatch) {
+          if (!agentRoutes || typeof agentRoutes.taskStream !== 'function') {
+            sendJson(res, 503, { ok: false, code: 'OWNER_CHAT_STREAM_UNAVAILABLE', message: 'بث المحادثة غير متاح حاليًا.' });
+            return;
+          }
+          await agentRoutes.taskStream(req, res, ownerChatStreamMatch[1], ownerPersistencePrincipal);
+          return;
+        }
+
         const ownerChatResponseMatch = requestUrl.pathname.match(/^\/owner\/chat\/([A-Za-z0-9_-]{1,200})\/response$/);
         if (req.method === 'GET' && ownerChatResponseMatch) {
           if (!agentRoutes || typeof agentRoutes.taskResponse !== 'function') {
@@ -851,6 +861,11 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
 
       res.end('Not found');
     } catch (error) {
+      if (res.headersSent) {
+        res.destroy();
+        return;
+      }
+
       logger.error(error.message, {
         code: error.code,
         statusCode: error.statusCode

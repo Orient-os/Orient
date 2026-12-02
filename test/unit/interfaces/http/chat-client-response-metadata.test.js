@@ -359,12 +359,21 @@ test('owner chat SSE client behavior', async t => {
     assert.equal(liveAnswer(h)?.textContent, 'final after limit');
   });
 
-  await t.test('missing EventSource displays the final answer from response polling', async () => {
-    const h = await makeHarness({ noEventSource: true, responseText: 'answer without EventSource' });
+  await t.test('missing EventSource waits for response before creating the answer element', async () => {
+    const h = await makeHarness({ noEventSource: true, responseText: 'answer without EventSource', deferResponse: true });
     assert.equal(h.eventSources.length, 0);
+    assert.equal(liveAnswer(h), null);
+    h.resolveResponse();
     await h.settle();
     assert.equal(liveAnswer(h)?.textContent, 'answer without EventSource');
     assert.equal(h.bubble.querySelectorAll('.live-answer').length, 1);
+  });
+
+  await t.test('polling restores unavailable and failed answer messages', async () => {
+    const unavailable = await makeHarness({ noEventSource: true, responseStatus: 'unavailable' });
+    assert.match(liveAnswer(unavailable)?.textContent || '', /الإجابة النهائية غير متاحة/);
+    const failed = await makeHarness({ noEventSource: true, responseStatus: 'failed' });
+    assert.match(liveAnswer(failed)?.textContent || '', /فشل تنفيذ المهمة/);
   });
 
   await t.test('401 from task polling preserves the existing owner-session error handling', async () => {

@@ -187,12 +187,12 @@
           const assistant = response?.assistant || {};
           if (typeof assistant.text === 'string' && assistant.text.trim()) {
             renderFinalAnswer(bubble, assistant.text);
-          } else if (assistant.status === 'unavailable' || status === 'completed') {
-            renderFinalAnswer(bubble, 'الإجابة النهائية غير متاحة من Runtime؛ لم يتم اختلاق إجابة.');
           } else if (assistant.status === 'pending' || ['pending', 'awaiting_approval'].includes(status)) {
             renderFinalAnswer(bubble, 'الإجابة ما زالت معلقة أو تحتاج إلى موافقة المالك.');
           } else if (['failed', 'cancelled', 'rejected'].includes(assistant.status) || ['failed', 'cancelled', 'rejected'].includes(status)) {
             renderFinalAnswer(bubble, 'فشل تنفيذ المهمة أو تم إلغاؤها؛ راجع حالة Runtime وسجل الأحداث.');
+          } else if (assistant.status === 'unavailable' || status === 'completed') {
+            renderFinalAnswer(bubble, 'الإجابة النهائية غير متاحة من Runtime؛ لم يتم اختلاق إجابة.');
           }
         }
         stateLine.replaceChildren();

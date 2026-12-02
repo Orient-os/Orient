@@ -103,13 +103,20 @@
       root.append(row);
     }
   }
-  function renderFinalAnswer(container, answer, force = false) {
+  function renderFinalAnswer(container, answer, force = false, placeholder = false) {
     if (typeof answer !== 'string' || !answer.trim()) return;
     const content = ensureLiveAnswer(container);
     const section = content.parentNode;
-    if (section?.classList.contains('final-answer') && !force) return;
+    const isPlaceholder = section?.classList.contains('answer-placeholder');
+    if (section?.classList.contains('final-answer') && !isPlaceholder && !force) return;
     content.textContent = answer;
-    section?.classList.add('final-answer');
+    if (placeholder) {
+      section?.classList.remove('final-answer');
+      section?.classList.add('answer-placeholder');
+    } else {
+      section?.classList.remove('answer-placeholder');
+      section?.classList.add('final-answer');
+    }
     section?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block:'end' });
   }
   function renderResponseMetadata(container, response) {
@@ -187,12 +194,12 @@
           const assistant = response?.assistant || {};
           if (typeof assistant.text === 'string' && assistant.text.trim()) {
             renderFinalAnswer(bubble, assistant.text);
-          } else if (assistant.status === 'pending' || ['pending', 'awaiting_approval'].includes(status)) {
-            renderFinalAnswer(bubble, 'الإجابة ما زالت معلقة أو تحتاج إلى موافقة المالك.');
-          } else if (['failed', 'cancelled', 'rejected'].includes(assistant.status) || ['failed', 'cancelled', 'rejected'].includes(status)) {
-            renderFinalAnswer(bubble, 'فشل تنفيذ المهمة أو تم إلغاؤها؛ راجع حالة Runtime وسجل الأحداث.');
-          } else if (assistant.status === 'unavailable' || status === 'completed') {
-            renderFinalAnswer(bubble, 'الإجابة النهائية غير متاحة من Runtime؛ لم يتم اختلاق إجابة.');
+          } else if (!streamState.hasDeltas && (assistant.status === 'pending' || ['pending', 'awaiting_approval'].includes(status))) {
+            renderFinalAnswer(bubble, 'الإجابة ما زالت معلقة أو تحتاج إلى موافقة المالك.', false, true);
+          } else if (!streamState.hasDeltas && (['failed', 'cancelled', 'rejected'].includes(assistant.status) || ['failed', 'cancelled', 'rejected'].includes(status))) {
+            renderFinalAnswer(bubble, 'فشل تنفيذ المهمة أو تم إلغاؤها؛ راجع حالة Runtime وسجل الأحداث.', false, true);
+          } else if (!streamState.hasDeltas && (assistant.status === 'unavailable' || status === 'completed')) {
+            renderFinalAnswer(bubble, 'الإجابة النهائية غير متاحة من Runtime؛ لم يتم اختلاق إجابة.', false, true);
           }
         }
         stateLine.replaceChildren();
@@ -258,6 +265,7 @@
     const clearDeltas = () => {
       stream.deltaText = '';
       stream.overflowed = false;
+      streamState.hasDeltas = false;
       liveAnswer.textContent = '';
     };
     const payloadFrom = event => {
@@ -301,6 +309,8 @@
         return;
       }
       stream.deltaText = next;
+      streamState.hasDeltas = stream.deltaText.length > 0;
+      liveAnswer.parentNode?.classList.remove('answer-placeholder');
       liveAnswer.textContent = stream.deltaText;
     });
 
@@ -448,7 +458,7 @@
       $('counter').textContent = '0 / 4000';
       setStatus('تم إنشاء المهمة ' + task.id + '. النتيجة النهائية تُعرض فقط بقدر ما يقدمه Runtime فعليًا.');
       const stateLine = createTaskStateLine(runtimeBubble);
-      const streamState = { finalReceived: false, allowResponseFallback: true };
+      const streamState = { finalReceived: false, allowResponseFallback: true, hasDeltas: false };
       let monitoringStarted = false;
       const startMonitoring = () => {
         if (monitoringStarted) return;

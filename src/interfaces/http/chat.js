@@ -2,7 +2,7 @@
 
 (() => {
   const $ = id => document.getElementById(id);
-  const state = { csrfToken: null, files: [], sending: false, tasks: new Set(), profilePreferences: '' };
+  const state = { csrfToken: null, files: [], sending: false, tasks: new Set(), profilePreferences: '', activeStream: null };
   const allowedExtensions = new Set(['txt','md','json','csv','log','js','ts','tsx','jsx','html','css','xml','yaml','yml','toml','py','kt','sh','sql','diff','patch']);
   const terminal = new Set(['completed','failed','cancelled','rejected']);
   const labels = { queued:'في الانتظار', pending:'معلق', running:'قيد التنفيذ', paused:'متوقف مؤقتًا', awaiting_approval:'ينتظر الموافقة', completed:'اكتمل التنفيذ', failed:'فشل التنفيذ', cancelled:'أُلغي التنفيذ', rejected:'رُفض التنفيذ' };
@@ -15,6 +15,32 @@
   function setStatus(text, isError = false) {
     $('composer-status').textContent = text;
     $('composer-status').classList.toggle('error', isError);
+  }
+
+  function closeStream(stream) {
+    if (!stream || stream.closed) return;
+    stream.closed = true;
+    if (state.activeStream === stream) state.activeStream = null;
+    try { stream.source.close(); } catch (_) {}
+  }
+  function closeActiveStream() {
+    closeStream(state.activeStream);
+  }
+  function ensureLiveAnswer(container) {
+    let answer = container.querySelector('.live-answer');
+    if (!answer) {
+      const section = document.createElement('section');
+      section.className = 'answer-section';
+      section.setAttribute('aria-label', 'إجابة ORIENT النهائية');
+      const heading = document.createElement('strong');
+      heading.textContent = 'إجابة ORIENT';
+      answer = document.createElement('div');
+      answer.className = 'content live-answer';
+      answer.setAttribute('dir', 'auto');
+      section.append(heading, answer);
+      container.append(section);
+    }
+    return answer;
   }
   function requestError(payload, status) {
     const error = new Error(payload.message || payload.code || ('HTTP ' + status));
@@ -77,19 +103,14 @@
       root.append(row);
     }
   }
-  function renderFinalAnswer(container, answer) {
-    if (typeof answer !== 'string' || !answer.trim() || container.querySelector('.final-answer')) return;
-    const section = document.createElement('section');
-    section.className = 'final-answer';
-    section.setAttribute('aria-label', 'إجابة ORIENT النهائية');
-    const heading = document.createElement('strong');
-    heading.textContent = 'إجابة ORIENT';
-    const content = document.createElement('div');
-    content.className = 'content';
+  function renderFinalAnswer(container, answer, force = false) {
+    if (typeof answer !== 'string' || !answer.trim()) return;
+    const content = ensureLiveAnswer(container);
+    const section = content.parentNode;
+    if (section?.classList.contains('final-answer') && !force) return;
     content.textContent = answer;
-    section.append(heading, content);
-    container.append(section);
-    section.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block:'end' });
+    section?.classList.add('final-answer');
+    section?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block:'end' });
   }
   function renderResponseMetadata(container, response) {
     if (!response || response.apiVersion !== 'v1') return;
@@ -132,13 +153,17 @@
     if (!section.childElementCount) section.remove();
   }
 
-  async function monitorTask(task, bubble) {
+  function createTaskStateLine(bubble) {
     const stateLine = document.createElement('div');
     stateLine.className = 'task-state';
     stateLine.setAttribute('role', 'status');
     stateLine.setAttribute('aria-live', 'polite');
     stateLine.textContent = 'تم إنشاء المهمة؛ جارٍ التحقق من حالتها الفعلية…';
     bubble.append(stateLine);
+    return stateLine;
+  }
+
+  async function monitorTask(task, bubble, stateLine) {
     const startedAt = Date.now();
     let lastEventSignature = '';
     while (Date.now() - startedAt < 180000) {
@@ -152,13 +177,10 @@
           response = await request('/owner/chat/' + encodeURIComponent(task.id) + '/response');
         } catch (error) {
           if (error.status === 401 || error.status === 403) throw error;
-          // Status and sanitized events remain useful if the optional answer
-          // retrieval endpoint is temporarily unavailable.
+          // Status and sanitized events remain useful if optional metadata is unavailable.
         }
-        const answer = response?.apiVersion === 'v1' ? response?.assistant?.text : null;
-        const answerStatus = response?.apiVersion === 'v1' ? response?.assistant?.status : null;
-        renderResponseMetadata(bubble, response);
-        if (typeof answer === 'string' && answer.trim()) renderFinalAnswer(bubble, answer);
+        const hasVersionedResponse = response?.apiVersion === 'v1';
+        if (hasVersionedResponse) renderResponseMetadata(bubble, response);
         const actual = detail.task || {};
         const status = String(actual.status || task.status || 'unknown').toLowerCase();
         stateLine.replaceChildren();
@@ -173,19 +195,7 @@
           lastEventSignature = signature;
           renderEvents(bubble, events);
         }
-        if (terminal.has(status)) {
-          const truth = document.createElement('p');
-          truth.className = 'hint';
-          truth.textContent = status === 'completed'
-            ? (bubble.querySelector('.final-answer')
-              ? 'أعلن Runtime اكتمال المهمة وعرض النص النهائي الذي أعاده عقد الاستجابة.'
-              : (answerStatus === 'unavailable'
-                ? 'اكتمل التنفيذ، لكن لم تتوفر إجابة نهائية من النموذج. لم يتم اختلاق إجابة من نتائج الأدوات.'
-                : 'أعلن Runtime اكتمال المهمة، لكنه لم يوفّر نص إجابة نهائية. لن أستنتج إجابة من أحداث الأدوات.'))
-            : 'أعلن Runtime حالة نهائية غير ناجحة. راجع أحداث التنفيذ ومركز المالك للموافقات أو التشخيص.';
-          stateLine.append(truth);
-          return;
-        }
+        if (terminal.has(status)) return;
       } catch (error) {
         if (error.status === 401 || error.status === 403) {
           setConnection(false, 'انتهت الجلسة أو لم تعد مخوّلة؛ سجّل الدخول مجددًا من مركز المالك.');
@@ -203,6 +213,140 @@
     timeout.className = 'hint';
     timeout.textContent = 'توقف التحديث التلقائي بعد 3 دقائق. المهمة لا تزال محفوظة في Runtime؛ افتح سجل المهام لمتابعتها.';
     stateLine.append(timeout);
+  }
+
+  function startOwnerChatStream(task, bubble, stateLine, startMonitoring) {
+    closeActiveStream();
+    const liveAnswer = ensureLiveAnswer(bubble);
+    if (typeof EventSource !== 'function') {
+      startMonitoring();
+      return;
+    }
+
+    let source;
+    try {
+      source = new EventSource('/owner/chat/' + encodeURIComponent(task.id) + '/stream');
+    } catch (_) {
+      liveAnswer.textContent = 'تعذر فتح البث المباشر؛ ستتم متابعة المهمة عبر التحقق الدوري.';
+      startMonitoring();
+      return;
+    }
+
+    const stream = {
+      taskId: task.id,
+      source,
+      closed: false,
+      finalReceived: false,
+      terminalFrame: false,
+      deltaText: '',
+      overflowed: false
+    };
+    state.activeStream = stream;
+
+    const current = () => !stream.closed && state.activeStream === stream;
+    const clearDeltas = () => {
+      stream.deltaText = '';
+      stream.overflowed = false;
+      liveAnswer.textContent = '';
+    };
+    const payloadFrom = event => {
+      try {
+        const payload = JSON.parse(event?.data || '{}');
+        return payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : null;
+      } catch (_) {
+        return null;
+      }
+    };
+    const showStreamError = () => {
+      if (!current()) return;
+      stream.terminalFrame = true;
+      clearDeltas();
+      liveAnswer.textContent = 'تعذر إكمال عرض الإجابة المباشرة. راجع حالة المهمة وسجل الأحداث.';
+      closeStream(stream);
+    };
+    const handleTransportError = () => {
+      if (!current() || stream.finalReceived || stream.terminalFrame) return;
+      clearDeltas();
+      stateLine.textContent = 'انقطع اتصال البث المباشر؛ تتم متابعة المهمة عبر التحقق الدوري.';
+      closeStream(stream);
+      startMonitoring();
+    };
+
+    source.addEventListener('progress', event => {
+      if (!current()) return;
+      const payload = payloadFrom(event);
+      if (!payload) return;
+      if (typeof payload.text === 'string') stateLine.textContent = payload.text;
+    });
+
+    source.addEventListener('delta', event => {
+      if (!current() || stream.overflowed) return;
+      const payload = payloadFrom(event);
+      if (!payload || typeof payload.text !== 'string') return;
+      const next = stream.deltaText + payload.text;
+      if (next.length > 100000) {
+        stream.overflowed = true;
+        return;
+      }
+      stream.deltaText = next;
+      liveAnswer.textContent = stream.deltaText;
+    });
+
+    source.addEventListener('final', event => {
+      if (!current()) return;
+      const payload = payloadFrom(event);
+      if (!payload || typeof payload.text !== 'string') {
+        showStreamError();
+        return;
+      }
+      stream.finalReceived = true;
+      stream.deltaText = '';
+      stream.overflowed = false;
+      liveAnswer.textContent = '';
+      if (payload.text.trim()) renderFinalAnswer(bubble, payload.text, true);
+      closeStream(stream);
+    });
+
+    source.addEventListener('unavailable', () => {
+      if (!current()) return;
+      stream.terminalFrame = true;
+      clearDeltas();
+      liveAnswer.textContent = 'مفيش إجابة نهائية متاحة.';
+      closeStream(stream);
+    });
+
+    source.addEventListener('pending', () => {
+      if (!current()) return;
+      stream.terminalFrame = true;
+      clearDeltas();
+      liveAnswer.textContent = 'الإجابة لسه معلقة أو محتاجة موافقة من المالك.';
+      closeStream(stream);
+    });
+
+    source.addEventListener('status', event => {
+      if (!current()) return;
+      const payload = payloadFrom(event);
+      if (!payload || !['failed', 'cancelled'].includes(payload.status)) return;
+      stream.terminalFrame = true;
+      stateLine.textContent = 'حالة Runtime: ' + (labels[payload.status] || payload.status);
+      closeStream(stream);
+    });
+
+    source.addEventListener('timeout', () => {
+      if (!current()) return;
+      stream.terminalFrame = true;
+      clearDeltas();
+      stateLine.textContent = 'انتهت مهلة البث المباشر؛ تتم متابعة المهمة عبر التحقق الدوري.';
+      closeStream(stream);
+      startMonitoring();
+    });
+
+    source.addEventListener('error', event => {
+      // The server's named "error" frame carries JSON data; a transport error does not.
+      if (typeof event?.data === 'string') showStreamError();
+      else handleTransportError();
+    });
+    source.onerror = handleTransportError;
   }
   function renderFiles() {
     const root = $('files');
@@ -257,6 +401,7 @@
     }
     let key;
     try { key = makeKey(); } catch (error) { setStatus(error.message, true); return; }
+    closeActiveStream();
     state.sending = true;
     $('send').disabled = true;
     const originalFiles = state.files.slice();
@@ -285,7 +430,15 @@
       renderFiles();
       $('counter').textContent = '0 / 4000';
       setStatus('تم إنشاء المهمة ' + task.id + '. النتيجة النهائية تُعرض فقط بقدر ما يقدمه Runtime فعليًا.');
-      void monitorTask(task, runtimeBubble);
+      const stateLine = createTaskStateLine(runtimeBubble);
+      let monitoringStarted = false;
+      const startMonitoring = () => {
+        if (monitoringStarted) return;
+        monitoringStarted = true;
+        void monitorTask(task, runtimeBubble, stateLine);
+      };
+      startMonitoring();
+      startOwnerChatStream(task, runtimeBubble, stateLine, startMonitoring);
     } catch (error) {
       runtimeBubble.querySelector('.content').textContent = 'تعذر تأكيد قبول المهمة: ' + error.message;
       setConnection(false, error.status === 401 ? 'يلزم تسجيل دخول المالك' : 'لم يتم تأكيد قبول المهمة');
@@ -296,8 +449,10 @@
       $('message').focus();
     }
   }
+  window.addEventListener('pagehide', closeActiveStream);
   $('clear-history').addEventListener('click', async () => {
     if (!window.confirm('هل تريد حذف سجل المحادثة المحفوظ؟ لن يؤدي ذلك إلى إلغاء المهام الجارية.')) return;
+    closeActiveStream();
     const button = $('clear-history');
     button.disabled = true;
     try {

@@ -552,6 +552,7 @@ const server =
       }
     },
     websiteHandler: website.handler,
+    userSessionResolver: website.resolveUserSession,
     tenantId: config.defaultTenantId,
     ownerId: 'owner',
     unsandboxedExecution

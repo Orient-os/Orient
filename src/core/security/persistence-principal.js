@@ -18,12 +18,28 @@ function validateIdentifier(value, field) {
  * authenticated owner session; never populate it from request-body identity
  * fields.
  */
-function createPersistencePrincipal({ tenantId, ownerId, sessionId } = {}) {
-  const principal = Object.freeze({
+function createPersistencePrincipal({ tenantId, userId, role, sessionId } = {}) {
+  if (role !== 'owner' && role !== 'user') {
+    throw Object.assign(new TypeError("role must be 'owner' or 'user'"), {
+      code: 'PERSISTENCE_PRINCIPAL_INVALID'
+    });
+  }
+  const principal = {
     tenantId: validateIdentifier(tenantId, 'tenantId'),
-    ownerId: validateIdentifier(ownerId, 'ownerId'),
+    userId: validateIdentifier(userId, 'userId'),
+    role,
     sessionId: validateIdentifier(sessionId, 'sessionId')
+  };
+  // PostgreSQL owner-scoped repositories still use the legacy scope name.
+  // Keep it as a read-only, non-enumerable alias without expanding the
+  // public principal contract or changing any persistence schema.
+  Object.defineProperty(principal, 'ownerId', {
+    value: principal.userId,
+    enumerable: false,
+    writable: false,
+    configurable: false
   });
+  Object.freeze(principal);
   issuedPrincipals.add(principal);
   return principal;
 }

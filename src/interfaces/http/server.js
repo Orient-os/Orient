@@ -75,7 +75,7 @@ function isSameOrigin(req) {
   }
 }
 
-function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth = null, ownerProfile = null, providerRoutes = null, ownerChatStore = null, ownerChatHistoryResolver = null, websiteHandler = null, unsandboxedExecution = false, tenantId = 'local', ownerId = 'owner' }) {
+function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth = null, ownerProfile = null, providerRoutes = null, ownerChatStore = null, ownerChatHistoryResolver = null, websiteHandler = null, userSessionResolver = null, unsandboxedExecution = false, tenantId = 'local', ownerId = 'owner' }) {
   return http.createServer(async (req, res) => {
     const requestStartedAt = Date.now();
     const requestId = randomUUID();
@@ -178,11 +178,24 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
       const ownerSession = ownerAuth && ownerAuth.enabled
         ? ownerAuth.authenticate(ownerCookie)
         : null;
-      // Issue persistence identity from trusted server configuration and the
-      // authenticated session only; never trust request-supplied identity fields.
+      // Issue persistence identity from trusted server configuration and
+      // authenticated server-side sessions only. Client body/query/header identity
+      // fields are never read. User principals are context-only for now: the
+      // operational Runtime gate below continues to require an owner session.
       const ownerPersistencePrincipal = ownerSession
-        ? createPersistencePrincipal({ tenantId, ownerId, sessionId: ownerSession.sessionId })
+        ? createPersistencePrincipal({
+            tenantId, userId: ownerId, role: 'owner', sessionId: ownerSession.sessionId
+          })
         : null;
+      const userSession = !ownerSession && typeof userSessionResolver === 'function'
+        ? userSessionResolver(req)
+        : null;
+      const userPersistencePrincipal = userSession
+        ? createPersistencePrincipal({
+            tenantId, userId: userSession.userId, role: 'user', sessionId: userSession.sessionId
+          })
+        : null;
+      req.persistencePrincipal = ownerPersistencePrincipal || userPersistencePrincipal;
 
       if (req.method === 'GET' &&
           (requestUrl.pathname === '/workbench' || requestUrl.pathname === '/workbench.js' || requestUrl.pathname === '/chat' || requestUrl.pathname === '/chat.js')) {

@@ -144,6 +144,10 @@ async function makeHarness(options = {}) {
     querySelectorAll: () => []
   };
   const calls = [];
+  let releaseResponse;
+  const responseGate = options.deferResponse
+    ? new Promise(resolve => { releaseResponse = resolve; })
+    : null;
   const fetch = async (url, init = {}) => {
     calls.push({ url, method: init.method || 'GET' });
     let payload = {};
@@ -152,8 +156,19 @@ async function makeHarness(options = {}) {
     else if (url === '/owner/profile') payload = { profile: {} };
     else if (url === '/owner/chat' && init.method === 'POST') payload = { task: { id: 'task-one', status: 'running' } };
     else if (url.startsWith('/api/v1/tasks/') && url.endsWith('/events?limit=50')) payload = { items: [] };
-    else if (url.startsWith('/api/v1/tasks/')) payload = { task: { id: 'task-one', status: options.taskStatus || 'completed' } };
-    else if (url.startsWith('/owner/chat/') && url.endsWith('/response')) payload = { apiVersion: 'v1', assistant: { status: 'unavailable' } };
+    else if (url === '/api/v1/tasks/task-one' && options.taskStatusHttpStatus) {
+      return { ok: false, status: options.taskStatusHttpStatus, text: async () => JSON.stringify({ message: 'not authorized' }) };
+    } else if (url.startsWith('/api/v1/tasks/')) payload = { task: { id: 'task-one', status: options.taskStatus || 'completed' } };
+    else if (url.startsWith('/owner/chat/') && url.endsWith('/response')) {
+      if (responseGate) await responseGate;
+      payload = {
+        apiVersion: 'v1',
+        assistant: {
+          status: options.responseStatus || (options.responseText ? 'available' : 'unavailable'),
+          ...(typeof options.responseText === 'string' ? { text: options.responseText } : {})
+        }
+      };
+    }
     return { ok: true, status: 200, text: async () => JSON.stringify(payload) };
   };
   const windowListeners = {};
@@ -180,6 +195,7 @@ async function makeHarness(options = {}) {
   return {
     elements, calls, bubble, windowListeners,
     eventSources: FakeEventSource.instances,
+    resolveResponse: () => releaseResponse?.(),
     async settle() {
       for (let index = 0; index < 12; index += 1) await Promise.resolve();
       await new Promise(resolve => setImmediate(resolve));
@@ -233,13 +249,14 @@ test('owner chat SSE client behavior', async t => {
     assert.equal(stream(h).closeCalls, 1);
   });
 
-  await t.test('timeout clears deltas and uses the existing polling path once', async () => {
-    const h = await makeHarness();
+  await t.test('timeout clears deltas and displays the response fallback once', async () => {
+    const h = await makeHarness({ responseText: 'answer from response after timeout', deferResponse: true });
     stream(h).emit('delta', { text: 'partial' });
     stream(h).emit('timeout');
+    h.resolveResponse();
     await h.settle();
-    assert.equal(liveAnswer(h)?.textContent, '');
-    assert.equal(h.calls.filter(call => call.url === '/api/v1/tasks/task-one').length, 1);
+    assert.equal(liveAnswer(h)?.textContent, 'answer from response after timeout');
+    assert.equal(h.bubble.querySelectorAll('.live-answer').length, 1);
     assert.equal(stream(h).closeCalls, 1);
   });
 
@@ -253,23 +270,27 @@ test('owner chat SSE client behavior', async t => {
     assert.equal(h.eventSources.length, 1);
   });
 
-  await t.test('onerror before a frame closes SSE and falls back to polling once', async () => {
-    const h = await makeHarness();
+  await t.test('onerror before a frame closes SSE and displays the response fallback once', async () => {
+    const h = await makeHarness({ responseText: 'answer from response after transport error', deferResponse: true });
     stream(h).fail();
+    h.resolveResponse();
     await h.settle();
     assert.equal(stream(h).closeCalls, 1);
     assert.equal(h.eventSources.length, 1);
-    assert.equal(h.calls.filter(call => call.url === '/api/v1/tasks/task-one').length, 1);
+    assert.equal(liveAnswer(h)?.textContent, 'answer from response after transport error');
+    assert.equal(h.bubble.querySelectorAll('.live-answer').length, 1);
   });
 
-  await t.test('onerror after final does not start polling fallback', async () => {
-    const h = await makeHarness();
-    stream(h).emit('final', { text: 'final' });
+  await t.test('response text does not render a second answer after the SSE final frame', async () => {
+    const h = await makeHarness({ responseText: 'different response fallback text', deferResponse: true });
+    stream(h).emit('final', { text: 'authoritative stream final' });
+    h.resolveResponse();
     await h.settle();
-    const pollsBeforeError = h.calls.filter(call => call.url === '/api/v1/tasks/task-one').length;
+    assert.equal(liveAnswer(h)?.textContent, 'authoritative stream final');
+    assert.equal(h.bubble.querySelectorAll('.live-answer').length, 1);
     stream(h).fail();
     await h.settle();
-    assert.equal(h.calls.filter(call => call.url === '/api/v1/tasks/task-one').length, pollsBeforeError);
+    assert.equal(liveAnswer(h)?.textContent, 'authoritative stream final');
   });
 
   await t.test('HTML-looking delta is rendered literally without creating elements', async () => {
@@ -328,20 +349,30 @@ test('owner chat SSE client behavior', async t => {
     assert.equal(second.closeCalls, 1);
   });
 
-  await t.test('delta display is bounded at 100000 characters and final remains authoritative', async () => {
+  await t.test('two deltas crossing the 100000 character cap preserve the accepted prefix', async () => {
     const h = await makeHarness();
-    const oversized = 'x'.repeat(100001);
-    stream(h).emit('delta', { text: oversized });
-    assert.ok((liveAnswer(h)?.textContent || '').length <= 100000);
+    stream(h).emit('delta', { text: 'x'.repeat(60000) });
+    stream(h).emit('delta', { text: 'y'.repeat(60000) });
+    assert.equal((liveAnswer(h)?.textContent || '').length, 60000);
+    assert.equal(liveAnswer(h)?.textContent, 'x'.repeat(60000));
     stream(h).emit('final', { text: 'final after limit' });
     assert.equal(liveAnswer(h)?.textContent, 'final after limit');
   });
 
-  await t.test('missing EventSource falls back to polling', async () => {
-    const h = await makeHarness({ noEventSource: true });
+  await t.test('missing EventSource displays the final answer from response polling', async () => {
+    const h = await makeHarness({ noEventSource: true, responseText: 'answer without EventSource' });
     assert.equal(h.eventSources.length, 0);
     await h.settle();
-    assert.equal(h.calls.filter(call => call.url === '/api/v1/tasks/task-one').length, 1);
+    assert.equal(liveAnswer(h)?.textContent, 'answer without EventSource');
+    assert.equal(h.bubble.querySelectorAll('.live-answer').length, 1);
+  });
+
+  await t.test('401 from task polling preserves the existing owner-session error handling', async () => {
+    const h = await makeHarness({ taskStatusHttpStatus: 401 });
+    await h.settle();
+    assert.match(h.elements.get('connection').textContent, /انتهت الجلسة/);
+    assert.match(h.bubble.querySelector('.task-state')?.textContent || '', /جلسة المالك/);
+    assert.ok(h.elements.get('dot').classList.contains('bad'));
   });
 });
 

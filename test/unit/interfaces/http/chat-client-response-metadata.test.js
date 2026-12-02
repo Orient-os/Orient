@@ -144,6 +144,9 @@ async function makeHarness(options = {}) {
     querySelectorAll: () => []
   };
   const calls = [];
+  const timers = [];
+  let taskPollCount = 0;
+  let responsePollCount = 0;
   let releaseResponse;
   const responseGate = options.deferResponse
     ? new Promise(resolve => { releaseResponse = resolve; })
@@ -158,14 +161,18 @@ async function makeHarness(options = {}) {
     else if (url.startsWith('/api/v1/tasks/') && url.endsWith('/events?limit=50')) payload = { items: [] };
     else if (url === '/api/v1/tasks/task-one' && options.taskStatusHttpStatus) {
       return { ok: false, status: options.taskStatusHttpStatus, text: async () => JSON.stringify({ message: 'not authorized' }) };
-    } else if (url.startsWith('/api/v1/tasks/')) payload = { task: { id: 'task-one', status: options.taskStatus || 'completed' } };
-    else if (url.startsWith('/owner/chat/') && url.endsWith('/response')) {
+    } else if (url.startsWith('/api/v1/tasks/')) {
+      const index = taskPollCount++;
+      payload = { task: { id: 'task-one', status: options.taskStatuses?.[index] || options.taskStatus || 'completed' } };
+    } else if (url.startsWith('/owner/chat/') && url.endsWith('/response')) {
       if (responseGate) await responseGate;
+      const index = responsePollCount++;
+      const responseText = options.responseTexts?.[index] ?? options.responseText;
       payload = {
         apiVersion: 'v1',
         assistant: {
-          status: options.responseStatus || (options.responseText ? 'available' : 'unavailable'),
-          ...(typeof options.responseText === 'string' ? { text: options.responseText } : {})
+          status: options.responseStatuses?.[index] || options.responseStatus || (responseText ? 'available' : 'unavailable'),
+          ...(typeof responseText === 'string' ? { text: responseText } : {})
         }
       };
     }
@@ -181,7 +188,8 @@ async function makeHarness(options = {}) {
     document, window, fetch, crypto: { randomUUID: () => 'idempotency-key' },
     EventSource: options.noEventSource ? undefined : FakeEventSource,
     matchMedia: () => ({ matches: true }),
-    setTimeout, clearTimeout, setInterval, clearInterval,
+    setTimeout: (callback, delay) => { timers.push({ callback, delay }); return timers.length; },
+    clearTimeout: () => {}, setInterval, clearInterval,
     Date, Promise, Set, Map, Array, Object, String, Number, Math, JSON, Error,
     console
   };
@@ -196,6 +204,13 @@ async function makeHarness(options = {}) {
     elements, calls, bubble, windowListeners,
     eventSources: FakeEventSource.instances,
     resolveResponse: () => releaseResponse?.(),
+    async advanceTimer() {
+      const timer = timers.shift();
+      assert.ok(timer, 'expected a scheduled polling timer');
+      assert.equal(timer.delay, 1800);
+      timer.callback();
+      await this.settle();
+    },
     async settle() {
       for (let index = 0; index < 12; index += 1) await Promise.resolve();
       await new Promise(resolve => setImmediate(resolve));
@@ -367,6 +382,32 @@ test('owner chat SSE client behavior', async t => {
     await h.settle();
     assert.equal(liveAnswer(h)?.textContent, 'answer without EventSource');
     assert.equal(h.bubble.querySelectorAll('.live-answer').length, 1);
+  });
+
+  await t.test('two polling passes replace a pending placeholder with the real response exactly once', async () => {
+    const h = await makeHarness({
+      noEventSource: true,
+      taskStatuses: ['running', 'completed'],
+      responseStatuses: ['pending', 'available'],
+      responseTexts: [undefined, 'real answer from second poll']
+    });
+    const section = liveAnswer(h)?.parentNode;
+    assert.equal(liveAnswer(h)?.textContent, 'الإجابة ما زالت معلقة أو تحتاج إلى موافقة المالك.');
+    assert.equal(section?.classList.contains('final-answer'), false);
+    assert.equal(section?.classList.contains('answer-placeholder'), true);
+    await h.advanceTimer();
+    assert.equal(liveAnswer(h)?.textContent, 'real answer from second poll');
+    assert.equal(section?.classList.contains('answer-placeholder'), false);
+    assert.equal(section?.classList.contains('final-answer'), true);
+    assert.equal(h.bubble.querySelectorAll('.live-answer').length, 1);
+  });
+
+  await t.test('polling pending status does not replace deltas already arriving from SSE', async () => {
+    const h = await makeHarness({ responseStatus: 'pending', deferResponse: true });
+    stream(h).emit('delta', { text: 'streamed answer in progress' });
+    h.resolveResponse();
+    await h.settle();
+    assert.equal(liveAnswer(h)?.textContent, 'streamed answer in progress');
   });
 
   await t.test('polling restores unavailable and failed answer messages', async () => {

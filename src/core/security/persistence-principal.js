@@ -18,16 +18,23 @@ function validateIdentifier(value, field) {
  * authenticated owner session; never populate it from request-body identity
  * fields.
  */
-function createPersistencePrincipal({ tenantId, userId, role, sessionId } = {}) {
-  if (role !== 'owner' && role !== 'user') {
+function createPersistencePrincipal({ tenantId, userId, ownerId, role, sessionId } = {}) {
+  // Existing internal owner-scoped callers may still provide ownerId. Treat
+  // that legacy form as an owner principal while requiring explicit role for
+  // every canonical userId-based call.
+  const resolvedUserId = userId === undefined ? ownerId : userId;
+  const resolvedRole = role === undefined && userId === undefined && ownerId !== undefined
+    ? 'owner'
+    : role;
+  if (resolvedRole !== 'owner' && resolvedRole !== 'user') {
     throw Object.assign(new TypeError("role must be 'owner' or 'user'"), {
       code: 'PERSISTENCE_PRINCIPAL_INVALID'
     });
   }
   const principal = {
     tenantId: validateIdentifier(tenantId, 'tenantId'),
-    userId: validateIdentifier(userId, 'userId'),
-    role,
+    userId: validateIdentifier(resolvedUserId, 'userId'),
+    role: resolvedRole,
     sessionId: validateIdentifier(sessionId, 'sessionId')
   };
   // PostgreSQL owner-scoped repositories still use the legacy scope name.

@@ -52,6 +52,12 @@ test('persistence principal validates required identifiers and is immutable', ()
   assert.throws(() => assertPersistencePrincipal({ ...principal }),
     error => error.code === 'PERSISTENCE_PRINCIPAL_REQUIRED');
   assert.equal(assertPersistencePrincipal(principal), principal);
+  assert.deepEqual(Object.keys(principal), ['tenantId', 'userId', 'role', 'sessionId']);
+  const legacyOwner = createPersistencePrincipal({
+    tenantId: 'tenant-a', ownerId: 'legacy-owner', sessionId: 'legacy-session'
+  });
+  assert.equal(legacyOwner.userId, 'legacy-owner');
+  assert.equal(legacyOwner.role, 'owner');
 });
 
 test('principal transaction sets tenant, owner and session locally on the checked-out client', async () => {

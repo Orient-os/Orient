@@ -15,8 +15,8 @@ function validateIdentifier(value, field) {
 /**
  * Immutable identity envelope for one authenticated persistence operation.
  * Construct this only after the HTTP/runtime boundary has resolved the
- * authenticated owner session; never populate it from request-body identity
- * fields.
+ * authenticated owner or user session; never populate it from client-supplied
+ * identity fields.
  */
 function createPersistencePrincipal({ tenantId, userId, ownerId, role, sessionId } = {}) {
   // Existing internal owner-scoped callers may still provide ownerId. Treat

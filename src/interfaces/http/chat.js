@@ -173,6 +173,8 @@
   async function monitorTask(task, bubble, stateLine, streamState) {
     const startedAt = Date.now();
     let lastEventSignature = '';
+    let completedResponseRetries = 0;
+    const maxCompletedResponseRetries = 3;
     while (Date.now() - startedAt < 180000) {
       try {
         const [detail, eventPage] = await Promise.all([
@@ -190,9 +192,11 @@
         if (hasVersionedResponse) renderResponseMetadata(bubble, response);
         const actual = detail.task || {};
         const status = String(actual.status || task.status || 'unknown').toLowerCase();
+        const assistant = response?.assistant || {};
+        const hasAssistantText = typeof assistant.text === 'string' && assistant.text.trim().length > 0;
+        let retryCompletedResponse = false;
         if (!streamState.finalReceived && streamState.allowResponseFallback) {
-          const assistant = response?.assistant || {};
-          if (typeof assistant.text === 'string' && assistant.text.trim()) {
+          if (hasAssistantText) {
             renderFinalAnswer(bubble, assistant.text);
           } else if (!streamState.hasDeltas && (assistant.status === 'pending' || ['pending', 'awaiting_approval'].includes(status))) {
             renderFinalAnswer(bubble, 'الإجابة ما زالت معلقة أو تحتاج إلى موافقة المالك.', false, true);
@@ -200,6 +204,21 @@
             renderFinalAnswer(bubble, 'فشل تنفيذ المهمة أو تم إلغاؤها؛ راجع حالة Runtime وسجل الأحداث.', false, true);
           } else if (!streamState.hasDeltas && (assistant.status === 'unavailable' || status === 'completed')) {
             renderFinalAnswer(bubble, 'الإجابة النهائية غير متاحة من Runtime؛ لم يتم اختلاق إجابة.', false, true);
+          }
+        }
+        if (
+          status === 'completed' &&
+          !hasAssistantText &&
+          !streamState.finalReceived &&
+          streamState.allowResponseFallback &&
+          ['pending', 'unavailable'].includes(assistant.status)
+        ) {
+          if (completedResponseRetries < maxCompletedResponseRetries) {
+            completedResponseRetries += 1;
+            retryCompletedResponse = true;
+          } else {
+            renderFinalAnswer(bubble, 'الإجابة النهائية غير متاحة من Runtime؛ لم يتم اختلاق إجابة.', false, true);
+            return;
           }
         }
         stateLine.replaceChildren();
@@ -214,7 +233,7 @@
           lastEventSignature = signature;
           renderEvents(bubble, events);
         }
-        if (terminal.has(status)) return;
+        if (terminal.has(status) && !retryCompletedResponse) return;
       } catch (error) {
         if (error.status === 401 || error.status === 403) {
           setConnection(false, 'انتهت الجلسة أو لم تعد مخوّلة؛ سجّل الدخول مجددًا من مركز المالك.');

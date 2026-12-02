@@ -107,6 +107,18 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
     });
 
     try {
+      const requestCookies = parseCookies(req.headers.cookie);
+      const userSession = !requestCookies.orient_owner_session &&
+        typeof userSessionResolver === 'function'
+        ? userSessionResolver(req)
+        : null;
+      const userPersistencePrincipal = userSession
+        ? createPersistencePrincipal({
+            tenantId, userId: userSession.userId, role: 'user', sessionId: userSession.sessionId
+          })
+        : null;
+      req.persistencePrincipal = userPersistencePrincipal;
+
       // Explicit route ownership for the unified listener: website auth/API and
       // public assets are delegated before Runtime routes, while /owner and all
       // /owner/* operational endpoints remain owned by the Runtime.
@@ -125,6 +137,7 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
         requestUrl.pathname.startsWith('/owner/') ||
         requestUrl.pathname.startsWith('/api/v1/') ||
         requestUrl.pathname.startsWith('/executions/') ||
+        requestUrl.pathname === '/memory' || requestUrl.pathname.startsWith('/memory/') ||
         ['/agent', '/dashboard', '/owner-dashboard.js', '/command-scene.js'].includes(requestUrl.pathname);
       const websiteOwnsRequest = websiteHandler &&
         !isRuntimeOwnedPath &&
@@ -174,7 +187,7 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
         return;
       }
 
-      const ownerCookie = parseCookies(req.headers.cookie).orient_owner_session;
+      const ownerCookie = requestCookies.orient_owner_session;
       const ownerSession = ownerAuth && ownerAuth.enabled
         ? ownerAuth.authenticate(ownerCookie)
         : null;
@@ -187,27 +200,7 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
             tenantId, userId: ownerId, role: 'owner', sessionId: ownerSession.sessionId
           })
         : null;
-      const userSession = !ownerSession && typeof userSessionResolver === 'function'
-        ? userSessionResolver(req)
-        : null;
-      const userPersistencePrincipal = userSession
-        ? createPersistencePrincipal({
-            tenantId, userId: userSession.userId, role: 'user', sessionId: userSession.sessionId
-          })
-        : null;
       req.persistencePrincipal = ownerPersistencePrincipal || userPersistencePrincipal;
-
-      // A valid public-user session is never sufficient to enter operational
-      // Runtime routes, even if this listener was composed without ownerAuth.
-      const isRuntimeApiPath = requestUrl.pathname.startsWith('/owner/') ||
-        requestUrl.pathname.startsWith('/api/v1/') ||
-        requestUrl.pathname.startsWith('/executions/') ||
-        requestUrl.pathname === '/agent';
-      if (userPersistencePrincipal && isRuntimeApiPath && !ownerAuth) {
-        authenticationOutcome = 'unauthenticated';
-        sendJson(res, 401, { ok: false, code: 'OWNER_AUTH_REQUIRED', message: 'يلزم تسجيل دخول المالك.' });
-        return;
-      }
 
       if (req.method === 'GET' &&
           (requestUrl.pathname === '/workbench' || requestUrl.pathname === '/workbench.js' || requestUrl.pathname === '/chat' || requestUrl.pathname === '/chat.js')) {
@@ -247,6 +240,14 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
           'X-Frame-Options': 'DENY'
         });
         res.end(require('node:fs').readFileSync(require('node:path').join(__dirname, requestUrl.pathname === '/chat' ? 'chat.html' : 'workbench.html'), 'utf8'));
+        return;
+      }
+
+      // User sessions never authorize Runtime-owned paths, including memory
+      // routes. The normal ownerAuth gate remains responsible when configured.
+      if (userPersistencePrincipal && isRuntimeOwnedPath && !ownerAuth) {
+        authenticationOutcome = 'unauthenticated';
+        sendJson(res, 401, { ok: false, code: 'OWNER_AUTH_REQUIRED', message: 'يلزم تسجيل دخول المالك.' });
         return;
       }
 

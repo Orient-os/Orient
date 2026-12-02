@@ -229,26 +229,23 @@ test('agent route callbacks preserve the same validated persistence principal th
 test('user persistence principal is built only from the authenticated session and never from request identity fields', async () => {
   const observedPrincipals = [];
   const server = createServer({
-    memoryRoutes: {
-      home() {},
-      add(req, res) {
-        observedPrincipals.push(req.persistencePrincipal);
-        res.writeHead(204);
-        res.end();
-      },
-      delete() {}
-    },
+    memoryRoutes: {},
     agentRoutes: {},
     tenantId: 'tenant-from-server-config',
     userSessionResolver(req) {
       return req.headers.cookie === 'orient_user_session=valid-user-token'
         ? { userId: 'user-record-123', sessionId: 'user-session-456' }
         : null;
+    },
+    websiteHandler(req, res) {
+      observedPrincipals.push(req.persistencePrincipal);
+      res.writeHead(204);
+      res.end();
     }
   });
 
   await withServer(server, async origin => {
-    const response = await fetch(origin + '/memory/add?userId=query-forgery&role=owner&tenantId=query-forgery', {
+    const response = await fetch(origin + '/api/auth/me?userId=query-forgery&role=owner&tenantId=query-forgery', {
       method: 'POST',
       headers: {
         Cookie: 'orient_user_session=valid-user-token',
@@ -265,7 +262,7 @@ test('user persistence principal is built only from the authenticated session an
       })
     });
     assert.equal(response.status, 204);
-    const anonymous = await fetch(origin + '/memory/add', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    const anonymous = await fetch(origin + '/api/auth/me');
     assert.equal(anonymous.status, 204);
   });
 

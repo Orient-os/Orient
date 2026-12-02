@@ -198,8 +198,15 @@ test('disabled accounts and expired user sessions receive 401 from the real Runt
   assert.ok(user);
 
   let runtimeCalls = 0;
+  const resolvedRuntimeSessions = [];
   const runtimeBaseUrl = await startRuntimeServer(
-    t, instance.resolveUserSession, () => { runtimeCalls += 1; }
+    t,
+    req => {
+      const session = instance.resolveUserSession(req);
+      resolvedRuntimeSessions.push(session);
+      return session;
+    },
+    () => { runtimeCalls += 1; }
   );
 
   const suspend = await fetch(baseUrl + '/api/owner/users/' + user.id, {
@@ -215,6 +222,7 @@ test('disabled accounts and expired user sessions receive 401 from the real Runt
 
   const disabledAccountRequest = await postRuntimeTask(runtimeBaseUrl, originalUserCookie);
   assert.equal(disabledAccountRequest.status, 401);
+  assert.equal(resolvedRuntimeSessions[0], null, 'the real session resolver must reject the disabled account');
 
   const restore = await fetch(baseUrl + '/api/owner/users/' + user.id, {
     method: 'PATCH',
@@ -237,6 +245,7 @@ test('disabled accounts and expired user sessions receive 401 from the real Runt
     Date.now = () => originalNow() + 9 * 60 * 60 * 1000;
     const expiredSessionRequest = await postRuntimeTask(runtimeBaseUrl, activeUserCookie);
     assert.equal(expiredSessionRequest.status, 401);
+    assert.equal(resolvedRuntimeSessions[1], null, 'the real session resolver must reject the expired session');
   } finally {
     Date.now = originalNow;
   }

@@ -317,7 +317,6 @@ test('valid user session and unauthenticated requests remain blocked from Runtim
   });
 
   assert.equal(runtimeCalls, 0);
-  assert.equal(memoryCalls, 0);
 });
 
 
@@ -331,7 +330,7 @@ test('a user principal remains blocked from Runtime even when owner authenticati
     },
     tenantId: 'tenant-from-server-config',
     userSessionResolver(req) {
-      return req.headers.cookie === 'orient_user_session=valid-user-token'
+      return (req.headers.cookie || '').includes('orient_user_session=valid-user-token')
         ? { userId: 'user-record-123', sessionId: 'user-session-456' }
         : null;
     }
@@ -356,4 +355,5 @@ test('a user principal remains blocked from Runtime even when owner authenticati
   });
 
   assert.equal(runtimeCalls, 0);
+  assert.equal(memoryCalls, 0);
 });

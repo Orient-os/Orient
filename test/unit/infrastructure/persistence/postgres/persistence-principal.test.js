@@ -58,7 +58,7 @@ test('principal transaction sets tenant, owner and session locally on the checke
   const harness = createPoolHarness();
   const db = new PostgresDatabase({ pool: harness.pool });
   const principal = createPersistencePrincipal({
-    tenantId: 'tenant-a', ownerId: 'owner-a', sessionId: 'session-a'
+    tenantId: 'tenant-a', userId: 'owner-a', role: 'owner', sessionId: 'session-a'
   });
   const result = await db.transactionWithPrincipal(principal, async (client, received) => {
     assert.equal(received, principal);
@@ -81,7 +81,7 @@ test('principal transaction rolls back and releases the client when work fails',
   const harness = createPoolHarness();
   const db = new PostgresDatabase({ pool: harness.pool });
   const principal = createPersistencePrincipal({
-    tenantId: 'tenant-a', ownerId: 'owner-a', sessionId: 'session-a'
+    tenantId: 'tenant-a', userId: 'owner-a', role: 'owner', sessionId: 'session-a'
   });
 
   await assert.rejects(
@@ -101,7 +101,7 @@ test('principal transaction rejects unissued identity before acquiring a connect
     pool: { query() {}, async connect() { connects += 1; throw new Error('unexpected connect'); } }
   });
   await assert.rejects(
-    () => db.transactionWithPrincipal({ tenantId: 'tenant-a', ownerId: 'owner-a', sessionId: 'session-a' }, async () => {}),
+    () => db.transactionWithPrincipal({ tenantId: 'tenant-a', userId: 'owner-a', role: 'owner', sessionId: 'session-a' }, async () => {}),
     error => error.code === 'PERSISTENCE_PRINCIPAL_REQUIRED'
   );
   assert.equal(connects, 0);

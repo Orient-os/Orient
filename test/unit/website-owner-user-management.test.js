@@ -19,12 +19,12 @@ async function startServer(t) {
     log: () => {}
   });
   await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
+    instance.server.once('error', reject);
+    instance.server.listen(0, '127.0.0.1', resolve);
   });
-  const baseUrl = 'http://127.0.0.1:' + server.address().port;
+  const baseUrl = 'http://127.0.0.1:' + instance.server.address().port;
   t.after(async () => {
-    await new Promise(resolve => server.close(resolve));
+    await new Promise(resolve => instance.server.close(resolve));
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
   return { baseUrl, instance };

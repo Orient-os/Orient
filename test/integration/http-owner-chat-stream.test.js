@@ -72,6 +72,31 @@ async function fixture(t, ownerId = 'owner-sse') {
   return { origin, cookie, server, routes, service, state, calls };
 }
 
+async function sharedOwnerFixture(t, base, ownerId) {
+  const ownerAuth = new OwnerAuthService({ password: PASSWORD });
+  const server = createServer({
+    memoryRoutes: { home() {}, add() {}, delete() {} },
+    agentRoutes: base.routes,
+    ownerAuth,
+    tenantId: 'tenant-sse',
+    ownerId
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const login = await fetch(origin + '/owner/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', Origin: origin },
+    body: JSON.stringify({ password: PASSWORD })
+  });
+  assert.equal(login.status, 200);
+  const cookie = login.headers.get('set-cookie').split(';')[0];
+  t.after(async () => {
+    if (server.listening) await new Promise(resolve => server.close(() => resolve()));
+  });
+  return { origin, cookie, server, service: base.service, routes: base.routes };
+}
+
 function request(f, id = 'stream-1', signal) {
   return fetch(f.origin + '/owner/chat/' + id + '/stream', {
     headers: { Cookie: f.cookie },
@@ -105,13 +130,28 @@ test('owner chat SSE endpoint contract', async t => {
     assert.equal(f.calls.stream, 0);
   });
 
-  await t.test('2 another owner execution is 404 before subscription', async t => {
-    const f = await fixture(t);
-    f.state.status = null;
-    const r = await request(f);
-    assert.equal(r.status, 404);
+  await t.test('2 shared service returns an execution only to owner A; owner B gets JSON 404 before either stream call', async t => {
+    const f = await fixture(t, 'owner-a');
+    f.service.getExecutionStatus = async (id, options) => {
+      f.calls.status++;
+      f.calls.principal = options?.persistencePrincipal;
+      return options?.persistencePrincipal?.ownerId === 'owner-a'
+        ? { executionId: id, status: 'completed' }
+        : null;
+    };
+    const ownerB = await sharedOwnerFixture(t, f, 'owner-b');
+    const denied = await request(ownerB);
+    assert.equal(denied.status, 404);
+    assert.match(denied.headers.get('content-type') || '', /^application\\/json/i);
+    assert.doesNotMatch(denied.headers.get('content-type') || '', /text\\/event-stream/i);
     assert.equal(f.calls.subscribe, 0);
     assert.equal(f.calls.stream, 0);
+
+    const allowed = await request(f);
+    assert.equal(allowed.status, 200);
+    assert.ok((await allowed.text()).includes('event: final'));
+    assert.equal(f.calls.subscribe, 1);
+    assert.equal(f.calls.stream, 1);
   });
 
   await t.test('3 missing execution is JSON 404 without SSE headers', async t => {
@@ -167,9 +207,12 @@ test('owner chat SSE endpoint contract', async t => {
   await t.test('7 disconnect unsubscribes while detached leader work completes', async t => {
     const f = await fixture(t);
     let leaderFinished = false;
+    let leaderPersisted = false;
     f.state.stream = async function* () {
       await new Promise(resolve => setTimeout(resolve, 70));
       leaderFinished = true;
+      // The detached leader's durable write completes before it publishes final.
+      leaderPersisted = true;
       yield { type: 'final', text: 'durable' };
     };
     const controller = new AbortController();
@@ -179,6 +222,8 @@ test('owner chat SSE endpoint contract', async t => {
     await new Promise(resolve => setTimeout(resolve, 100));
     assert.equal(f.calls.unsubscribe, 1);
     assert.equal(leaderFinished, true);
+    assert.equal(leaderPersisted, true);
+    assert.equal(f.calls.final, 0, 'disconnect before final must skip the HTTP onFinalAnswer callback');
   });
 
   await t.test('8 disconnect aborts a follower waiting for its next frame', async t => {
@@ -220,7 +265,8 @@ test('owner chat SSE endpoint contract', async t => {
     };
     const r = await request(f);
     assert.equal(r.status, 200);
-    await r.text().catch(() => {});
+    await assert.rejects(() => r.text(), /terminated|aborted|socket|closed/i);
+    assert.equal(f.server.listening, true);
     const next = await fetch(f.origin + '/owner/chat/stream-1/response', { headers: { Cookie: f.cookie } });
     assert.equal(next.status, 200);
   });
@@ -238,6 +284,9 @@ test('owner chat SSE endpoint contract', async t => {
     }
     const sixth = await request(f, 'stream-1', controllers[5].signal);
     assert.equal(sixth.status, 429);
+    assert.match(sixth.headers.get('content-type') || '', /^application\\/json/i);
+    assert.doesNotMatch(sixth.headers.get('content-type') || '', /text\\/event-stream/i);
+    assert.deepEqual(await sixth.json(), { ok: false, code: 'OWNER_CHAT_STREAM_LIMIT_REACHED' });
     controllers[0].abort();
     await new Promise(resolve => setTimeout(resolve, 30));
     const seventh = await request(f, 'stream-1', controllers[5].signal);
@@ -275,18 +324,28 @@ test('owner chat SSE endpoint contract', async t => {
     await reader.cancel().catch(() => {});
   });
 
-  await t.test('14 distinct owners receive isolated streams', async t => {
-    const one = await fixture(t, 'owner-one');
-    const two = await fixture(t, 'owner-two');
-    one.state.stream = async function* () { yield { type: 'final', text: 'one-only' }; };
-    two.state.stream = async function* () { yield { type: 'final', text: 'two-only' }; };
-    const [a, b] = await Promise.all([request(one), request(two)]);
-    assert.equal(a.status, 200);
-    assert.equal(b.status, 200);
-    const [ab, bb] = await Promise.all([a.text(), b.text()]);
-    assert.ok(ab.includes('one-only'));
-    assert.ok(bb.includes('two-only'));
-    assert.notEqual(one.calls.principal?.ownerId, two.calls.principal?.ownerId);
+  await t.test('14 owner B cannot join owner A active stream through the same service and route instance', async t => {
+    const ownerA = await fixture(t, 'owner-a');
+    ownerA.service.getExecutionStatus = async (id, options) => {
+      ownerA.calls.status++;
+      return options?.persistencePrincipal?.ownerId === 'owner-a'
+        ? { executionId: id, status: 'completed' }
+        : null;
+    };
+    ownerA.state.stream = async function* (id, { signal }) {
+      await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+    };
+    const ownerB = await sharedOwnerFixture(t, ownerA, 'owner-b');
+    const controller = new AbortController();
+    const allowed = await request(ownerA, 'stream-1', controller.signal);
+    assert.equal(allowed.status, 200);
+    const denied = await request(ownerB);
+    assert.equal(denied.status, 404);
+    assert.match(denied.headers.get('content-type') || '', /^application\\/json/i);
+    assert.equal(ownerA.calls.subscribe, 1);
+    assert.equal(ownerA.calls.stream, 1);
+    controller.abort();
+    await allowed.body.cancel().catch(() => {});
   });
 
   await t.test('15 final answer callback is once-only and its failure does not break SSE', async t => {
@@ -311,4 +370,44 @@ test('owner chat SSE endpoint contract', async t => {
     controller.abort();
     await r.body.cancel().catch(() => {});
   });
+  await t.test('17 malformed and overlong execution ids return JSON 404 before SSE subscription', async t => {
+    const f = await fixture(t);
+    for (const id of ['x'.repeat(201), 'a.b']) {
+      const r = await request(f, id);
+      assert.equal(r.status, 404);
+      assert.match(r.headers.get('content-type') || '', /^application\\/json/i);
+      assert.doesNotMatch(r.headers.get('content-type') || '', /text\\/event-stream/i);
+      await r.text();
+    }
+    assert.equal(f.calls.subscribe, 0);
+    assert.equal(f.calls.stream, 0);
+  });
+
+  await t.test('18 global connection cap rejects connection 51 with JSON 429', async t => {
+    const base = await fixture(t, 'global-owner-0');
+    base.state.stream = async function* (id, { signal }) {
+      await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+    };
+    const owners = [base];
+    for (let index = 1; index < 10; index += 1) {
+      owners.push(await sharedOwnerFixture(t, base, 'global-owner-' + index));
+    }
+    const controllers = Array.from({ length: 50 }, () => new AbortController());
+    const active = [];
+    for (let ownerIndex = 0; ownerIndex < owners.length; ownerIndex += 1) {
+      for (let slot = 0; slot < 5; slot += 1) {
+        const response = await request(owners[ownerIndex], 'stream-1', controllers[active.length].signal);
+        assert.equal(response.status, 200);
+        active.push(response);
+      }
+    }
+    const overflow = await request(owners[0]);
+    assert.equal(overflow.status, 429);
+    assert.match(overflow.headers.get('content-type') || '', /^application\\/json/i);
+    assert.doesNotMatch(overflow.headers.get('content-type') || '', /text\\/event-stream/i);
+    assert.deepEqual(await overflow.json(), { ok: false, code: 'OWNER_CHAT_STREAM_LIMIT_REACHED' });
+    controllers.forEach(controller => controller.abort());
+    await Promise.all(active.map(response => response.body.cancel().catch(() => {})));
+  });
+
 });

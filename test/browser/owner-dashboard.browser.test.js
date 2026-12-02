@@ -68,6 +68,7 @@ test('real Chromium owner first-run flow, dashboard runtime failure state, and p
   // final answer contains HTML-looking text and must remain plain text in the DOM.
   let chatPostIntercepted = false;
   let answerIntercepted = false;
+  let streamIntercepted = false;
   await ownerPage.route('**/*', async route => {
     const request = route.request();
     if (request.method() === 'POST' && new URL(request.url()).pathname === '/owner/chat') {
@@ -76,6 +77,16 @@ test('real Chromium owner first-run flow, dashboard runtime failure state, and p
         status: 201,
         contentType: 'application/json',
         body: JSON.stringify({ apiVersion: 'v1', task: { id: 'browser-final-answer', status: 'running' }, replayed: false })
+      });
+      return;
+    }
+    if (request.method() === 'GET' && new URL(request.url()).pathname === '/owner/chat/browser-final-answer/stream') {
+      streamIntercepted = true;
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream; charset=utf-8',
+        headers: { 'Cache-Control': 'no-cache' },
+        body: 'event: final\ndata: ' + JSON.stringify({ text: 'نص آمن <img src=x data-test=literal>' }) + '\n\n'
       });
       return;
     }
@@ -120,7 +131,8 @@ test('real Chromium owner first-run flow, dashboard runtime failure state, and p
   await ownerPage.getByRole('button', { name: 'إرسال المهمة' }).click();
   assert.equal(chatPostIntercepted, true, 'owner chat POST fixture must intercept the submitted request');
   await ownerPage.waitForTimeout(250);
-  assert.equal(answerIntercepted, true, 'owner final-answer fixture must intercept the response poll');
+  assert.equal(answerIntercepted, true, 'owner response-metadata fixture must intercept the response poll');
+  assert.equal(streamIntercepted, true, 'owner SSE fixture must intercept the final answer stream');
   const finalAnswer = ownerPage.locator('.final-answer .content');
   await finalAnswer.waitFor({ timeout: 10000 });
   assert.equal(await finalAnswer.textContent(), 'نص آمن <img src=x data-test=literal>');

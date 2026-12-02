@@ -142,8 +142,8 @@ test('owner chat SSE endpoint contract', async t => {
     const ownerB = await sharedOwnerFixture(t, f, 'owner-b');
     const denied = await request(ownerB);
     assert.equal(denied.status, 404);
-    assert.match(denied.headers.get('content-type') || '', /^application\\/json/i);
-    assert.doesNotMatch(denied.headers.get('content-type') || '', /text\\/event-stream/i);
+    assert.match(denied.headers.get('content-type') || '', /^application\/json/i);
+    assert.doesNotMatch(denied.headers.get('content-type') || '', /text\/event-stream/i);
     assert.equal(f.calls.subscribe, 0);
     assert.equal(f.calls.stream, 0);
 
@@ -293,8 +293,8 @@ test('owner chat SSE endpoint contract', async t => {
     }
     const sixth = await request(f, 'stream-1', controllers[5].signal);
     assert.equal(sixth.status, 429);
-    assert.match(sixth.headers.get('content-type') || '', /^application\\/json/i);
-    assert.doesNotMatch(sixth.headers.get('content-type') || '', /text\\/event-stream/i);
+    assert.match(sixth.headers.get('content-type') || '', /^application\/json/i);
+    assert.doesNotMatch(sixth.headers.get('content-type') || '', /text\/event-stream/i);
     assert.deepEqual(await sixth.json(), { ok: false, code: 'OWNER_CHAT_STREAM_LIMIT_REACHED' });
     controllers[0].abort();
     await new Promise(resolve => setTimeout(resolve, 30));
@@ -350,7 +350,7 @@ test('owner chat SSE endpoint contract', async t => {
     assert.equal(allowed.status, 200);
     const denied = await request(ownerB);
     assert.equal(denied.status, 404);
-    assert.match(denied.headers.get('content-type') || '', /^application\\/json/i);
+    assert.match(denied.headers.get('content-type') || '', /^application\/json/i);
     assert.equal(ownerA.calls.subscribe, 1);
     assert.equal(ownerA.calls.stream, 1);
     controller.abort();
@@ -384,8 +384,8 @@ test('owner chat SSE endpoint contract', async t => {
     for (const id of ['x'.repeat(201), 'a.b']) {
       const r = await request(f, id);
       assert.equal(r.status, 404);
-      assert.match(r.headers.get('content-type') || '', /^application\\/json/i);
-      assert.doesNotMatch(r.headers.get('content-type') || '', /text\\/event-stream/i);
+      assert.match(r.headers.get('content-type') || '', /^application\/json/i);
+      assert.doesNotMatch(r.headers.get('content-type') || '', /text\/event-stream/i);
       await r.text();
     }
     assert.equal(f.calls.subscribe, 0);
@@ -412,8 +412,8 @@ test('owner chat SSE endpoint contract', async t => {
     }
     const overflow = await request(owners[10]);
     assert.equal(overflow.status, 429);
-    assert.match(overflow.headers.get('content-type') || '', /^application\\/json/i);
-    assert.doesNotMatch(overflow.headers.get('content-type') || '', /text\\/event-stream/i);
+    assert.match(overflow.headers.get('content-type') || '', /^application\/json/i);
+    assert.doesNotMatch(overflow.headers.get('content-type') || '', /text\/event-stream/i);
     assert.deepEqual(await overflow.json(), { ok: false, code: 'OWNER_CHAT_STREAM_LIMIT_REACHED' });
     controllers.forEach(controller => controller.abort());
     await Promise.all(active.map(response => response.body.cancel().catch(() => {})));

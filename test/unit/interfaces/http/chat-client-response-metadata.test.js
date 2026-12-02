@@ -204,6 +204,7 @@ async function makeHarness(options = {}) {
     elements, calls, bubble, windowListeners,
     eventSources: FakeEventSource.instances,
     resolveResponse: () => releaseResponse?.(),
+    timersPending: () => timers.length,
     async advanceTimer() {
       const timer = timers.shift();
       assert.ok(timer, 'expected a scheduled polling timer');
@@ -415,6 +416,45 @@ test('owner chat SSE client behavior', async t => {
     assert.match(liveAnswer(unavailable)?.textContent || '', /الإجابة النهائية غير متاحة/);
     const failed = await makeHarness({ noEventSource: true, responseStatus: 'failed' });
     assert.match(liveAnswer(failed)?.textContent || '', /فشل تنفيذ المهمة/);
+  });
+
+  await t.test('completed task retries a pending response and renders the later real answer once', async () => {
+    const h = await makeHarness({
+      noEventSource: true,
+      taskStatuses: ['completed', 'completed'],
+      responseStatuses: ['pending', 'available'],
+      responseTexts: [undefined, 'answer after completion']
+    });
+    assert.equal(liveAnswer(h)?.textContent, 'الإجابة ما زالت معلقة أو تحتاج إلى موافقة المالك.');
+    assert.equal(h.calls.filter(call => call.url.endsWith('/response')).length, 1);
+    await h.advanceTimer();
+    assert.equal(liveAnswer(h)?.textContent, 'answer after completion');
+    assert.equal(h.calls.filter(call => call.url.endsWith('/response')).length, 2);
+    assert.equal(h.bubble.querySelectorAll('.live-answer').length, 1);
+    assert.equal(h.timersPending(), 0);
+  });
+
+  await t.test('completed task stops after three additional unavailable response attempts', async () => {
+    const h = await makeHarness({
+      noEventSource: true,
+      taskStatus: 'completed',
+      responseStatus: 'unavailable'
+    });
+    assert.equal(h.calls.filter(call => call.url.endsWith('/response')).length, 1);
+    for (let attempt = 0; attempt < 3; attempt += 1) await h.advanceTimer();
+    assert.equal(liveAnswer(h)?.textContent, 'الإجابة النهائية غير متاحة من Runtime؛ لم يتم اختلاق إجابة.');
+    assert.equal(h.calls.filter(call => call.url.endsWith('/response')).length, 4);
+    assert.equal(h.timersPending(), 0);
+  });
+
+  await t.test('failed task does not schedule additional response polling attempts', async () => {
+    const h = await makeHarness({
+      noEventSource: true,
+      taskStatus: 'failed',
+      responseStatus: 'unavailable'
+    });
+    assert.equal(h.calls.filter(call => call.url.endsWith('/response')).length, 1);
+    assert.equal(h.timersPending(), 0);
   });
 
   await t.test('401 from task polling preserves the existing owner-session error handling', async () => {

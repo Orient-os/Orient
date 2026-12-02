@@ -18,6 +18,11 @@ function validateIdentifier(value, field) {
  * authenticated owner or user session; never populate it from client-supplied
  * identity fields.
  */
+/**
+ * The legacy ownerId-only form (without role) is reserved for internal
+ * compatibility callers. HTTP/runtime boundaries must pass explicit userId
+ * and role values derived from an authenticated server-side session.
+ */
 function createPersistencePrincipal({ tenantId, userId, ownerId, role, sessionId } = {}) {
   // Existing internal owner-scoped callers may still provide ownerId. Treat
   // that legacy form as an owner principal while requiring explicit role for

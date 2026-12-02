@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createOwnerServer } = require('../../server');
+const createRuntimeServer = require('../../src/interfaces/http/server');
 
 const BOOTSTRAP_CREDENTIAL = ['temporary', 'owner', 'test', 'password'].join('-');
 const ROTATED_CREDENTIAL = ['permanent', 'owner', 'test', 'password'].join('-');
@@ -28,6 +29,38 @@ async function startServer(t) {
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
   return { baseUrl, instance };
+}
+
+async function startRuntimeServer(t, userSessionResolver, onCreateTask) {
+  const server = createRuntimeServer({
+    memoryRoutes: {},
+    agentRoutes: {
+      async createTask() { onCreateTask(); }
+    },
+    ownerAuth: {
+      enabled: true,
+      authenticate() { return null; },
+      status() { return { passwordChangeRequired: false }; }
+    },
+    userSessionResolver
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const baseUrl = 'http://127.0.0.1:' + server.address().port;
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+  });
+  return baseUrl;
+}
+
+async function postRuntimeTask(baseUrl, cookie) {
+  return fetch(baseUrl + '/api/v1/tasks', {
+    method: 'POST',
+    headers: { Cookie: cookie, 'Content-Type': 'application/json', Origin: baseUrl },
+    body: JSON.stringify({ goal: 'must not execute' })
+  });
 }
 
 function cookieFrom(response) {
@@ -131,4 +164,82 @@ test('owner can suspend a user, revoke active sessions, and restore access', asy
   } finally {
     Date.now = originalNow;
   }
+});
+
+test('disabled accounts and expired user sessions receive 401 from the real Runtime task endpoint', async t => {
+  const { baseUrl, instance } = await startServer(t);
+  const ownerLogin = await postJson(baseUrl + '/api/owner/login', {
+    username: 'Admin',
+    password: BOOTSTRAP_CREDENTIAL
+  }, null, baseUrl);
+  assert.equal(ownerLogin.status, 200);
+  const ownerLoginData = await ownerLogin.json();
+  let ownerCookie = cookieFrom(ownerLogin);
+  let ownerCsrf = ownerLoginData.csrfToken;
+
+  const passwordChange = await postJson(baseUrl + '/api/owner/password', {
+    password: ROTATED_CREDENTIAL,
+    confirmPassword: ROTATED_CREDENTIAL
+  }, ownerCookie, baseUrl, ownerCsrf);
+  assert.equal(passwordChange.status, 200);
+  const passwordChangeData = await passwordChange.json();
+  ownerCookie = cookieFrom(passwordChange);
+  ownerCsrf = passwordChangeData.csrfToken;
+
+  const registration = await postJson(baseUrl + '/api/auth/register', {
+    username: 'runtime-user',
+    password: PUBLIC_CREDENTIAL
+  }, null, baseUrl);
+  assert.equal(registration.status, 201);
+  const originalUserCookie = cookieFrom(registration);
+  const usersResponse = await fetch(baseUrl + '/api/owner/users', { headers: { Cookie: ownerCookie } });
+  assert.equal(usersResponse.status, 200);
+  const user = (await usersResponse.json()).users.find(item => item.username === 'runtime-user');
+  assert.ok(user);
+
+  let runtimeCalls = 0;
+  const runtimeBaseUrl = await startRuntimeServer(
+    t, instance.resolveUserSession, () => { runtimeCalls += 1; }
+  );
+
+  const suspend = await fetch(baseUrl + '/api/owner/users/' + user.id, {
+    method: 'PATCH',
+    headers: {
+      Cookie: ownerCookie, Origin: baseUrl, 'Content-Type': 'application/json',
+      'x-orient-csrf': ownerCsrf
+    },
+    body: JSON.stringify({ disabled: true })
+  });
+  assert.equal(suspend.status, 200);
+  assert.equal((await suspend.json()).user.disabled, true);
+
+  const disabledAccountRequest = await postRuntimeTask(runtimeBaseUrl, originalUserCookie);
+  assert.equal(disabledAccountRequest.status, 401);
+
+  const restore = await fetch(baseUrl + '/api/owner/users/' + user.id, {
+    method: 'PATCH',
+    headers: {
+      Cookie: ownerCookie, Origin: baseUrl, 'Content-Type': 'application/json',
+      'x-orient-csrf': ownerCsrf
+    },
+    body: JSON.stringify({ disabled: false })
+  });
+  assert.equal(restore.status, 200);
+
+  const login = await postJson(baseUrl + '/api/auth/login', {
+    username: 'runtime-user',
+    password: PUBLIC_CREDENTIAL
+  }, null, baseUrl);
+  assert.equal(login.status, 200);
+  const activeUserCookie = cookieFrom(login);
+  const originalNow = Date.now;
+  try {
+    Date.now = () => originalNow() + 9 * 60 * 60 * 1000;
+    const expiredSessionRequest = await postRuntimeTask(runtimeBaseUrl, activeUserCookie);
+    assert.equal(expiredSessionRequest.status, 401);
+  } finally {
+    Date.now = originalNow;
+  }
+
+  assert.equal(runtimeCalls, 0, 'neither rejected request may reach Runtime task creation');
 });

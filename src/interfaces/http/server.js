@@ -199,7 +199,11 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
 
       // A valid public-user session is never sufficient to enter operational
       // Runtime routes, even if this listener was composed without ownerAuth.
-      if (userPersistencePrincipal && isRuntimeOwnedPath) {
+      const isRuntimeApiPath = requestUrl.pathname.startsWith('/owner/') ||
+        requestUrl.pathname.startsWith('/api/v1/') ||
+        requestUrl.pathname.startsWith('/executions/') ||
+        requestUrl.pathname === '/agent';
+      if (userPersistencePrincipal && isRuntimeApiPath) {
         authenticationOutcome = 'unauthenticated';
         sendJson(res, 401, { ok: false, code: 'OWNER_AUTH_REQUIRED', message: 'يلزم تسجيل دخول المالك.' });
         return;

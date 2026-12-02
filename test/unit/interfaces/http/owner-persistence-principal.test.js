@@ -227,12 +227,12 @@ test('agent route callbacks preserve the same validated persistence principal th
 
 
 test('user persistence principal is built only from the authenticated session and never from request identity fields', async () => {
-  let observedPrincipal = null;
+  const observedPrincipals = [];
   const server = createServer({
     memoryRoutes: {
       home() {},
       add(req, res) {
-        observedPrincipal = req.persistencePrincipal;
+        observedPrincipals.push(req.persistencePrincipal);
         res.writeHead(204);
         res.end();
       },
@@ -265,17 +265,20 @@ test('user persistence principal is built only from the authenticated session an
       })
     });
     assert.equal(response.status, 204);
+    const anonymous = await fetch(origin + '/memory/add', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    assert.equal(anonymous.status, 204);
   });
 
-  assert.ok(observedPrincipal);
-  assert.deepEqual(observedPrincipal, {
+  assert.ok(observedPrincipals[0]);
+  assert.deepEqual(observedPrincipals[0], {
     tenantId: 'tenant-from-server-config',
     userId: 'user-record-123',
     role: 'user',
     sessionId: 'user-session-456'
   });
-  assert.equal(Object.isFrozen(observedPrincipal), true);
-  assert.equal(observedPrincipal.ownerId, 'user-record-123');
+  assert.equal(Object.isFrozen(observedPrincipals[0]), true);
+  assert.equal(observedPrincipals[0].ownerId, 'user-record-123');
+  assert.equal(observedPrincipals[1], null, 'an anonymous request must not receive a persistence principal');
 });
 
 test('valid user session and unauthenticated requests remain blocked from Runtime routes', async () => {
@@ -306,12 +309,14 @@ test('valid user session and unauthenticated requests remain blocked from Runtim
     });
     assert.equal(userRequest.status, 401);
 
-    const anonymousRequest = await fetch(origin + '/api/v1/tasks', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', Origin: origin },
-      body: JSON.stringify({ goal: 'must not execute' })
-    });
-    assert.equal(anonymousRequest.status, 401);
+    for (const cookie of [null, 'orient_user_session=disabled-user-token', 'orient_user_session=expired-user-token']) {
+      const headers = { 'content-type': 'application/json', Origin: origin };
+      if (cookie) headers.Cookie = cookie;
+      const anonymousRequest = await fetch(origin + '/api/v1/tasks', {
+        method: 'POST', headers, body: JSON.stringify({ goal: 'must not execute' })
+      });
+      assert.equal(anonymousRequest.status, 401);
+    }
   });
 
   assert.equal(runtimeCalls, 0);

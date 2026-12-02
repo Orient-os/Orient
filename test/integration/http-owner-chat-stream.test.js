@@ -403,7 +403,7 @@ test('owner chat SSE endpoint contract', async t => {
     }
     const controllers = Array.from({ length: 50 }, () => new AbortController());
     const active = [];
-    for (let ownerIndex = 0; ownerIndex < owners.length; ownerIndex += 1) {
+    for (let ownerIndex = 0; ownerIndex < 10; ownerIndex += 1) {
       for (let slot = 0; slot < 5; slot += 1) {
         const response = await request(owners[ownerIndex], 'stream-1', controllers[active.length].signal);
         assert.equal(response.status, 200);

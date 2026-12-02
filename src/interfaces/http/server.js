@@ -203,7 +203,7 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
         requestUrl.pathname.startsWith('/api/v1/') ||
         requestUrl.pathname.startsWith('/executions/') ||
         requestUrl.pathname === '/agent';
-      if (userPersistencePrincipal && isRuntimeApiPath) {
+      if (userPersistencePrincipal && isRuntimeApiPath && !ownerAuth) {
         authenticationOutcome = 'unauthenticated';
         sendJson(res, 401, { ok: false, code: 'OWNER_AUTH_REQUIRED', message: 'يلزم تسجيل دخول المالك.' });
         return;

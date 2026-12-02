@@ -371,7 +371,7 @@ test('owner chat SSE client behavior', async t => {
     const h = await makeHarness({ taskStatusHttpStatus: 401 });
     await h.settle();
     assert.match(h.elements.get('connection').textContent, /انتهت الجلسة/);
-    assert.match(h.bubble.querySelector('.task-state')?.textContent || '', /جلسة المالك/);
+    assert.match(h.bubble.querySelector('.task-state')?.querySelector('.error')?.textContent || '', /جلسة المالك/);
     assert.ok(h.elements.get('dot').classList.contains('bad'));
   });
 });

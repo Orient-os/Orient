@@ -163,7 +163,7 @@
     return stateLine;
   }
 
-  async function monitorTask(task, bubble, stateLine) {
+  async function monitorTask(task, bubble, stateLine, streamState) {
     const startedAt = Date.now();
     let lastEventSignature = '';
     while (Date.now() - startedAt < 180000) {
@@ -183,6 +183,18 @@
         if (hasVersionedResponse) renderResponseMetadata(bubble, response);
         const actual = detail.task || {};
         const status = String(actual.status || task.status || 'unknown').toLowerCase();
+        if (!streamState.finalReceived && streamState.allowResponseFallback) {
+          const assistant = response?.assistant || {};
+          if (typeof assistant.text === 'string' && assistant.text.trim()) {
+            renderFinalAnswer(bubble, assistant.text);
+          } else if (assistant.status === 'unavailable' || status === 'completed') {
+            renderFinalAnswer(bubble, 'الإجابة النهائية غير متاحة من Runtime؛ لم يتم اختلاق إجابة.');
+          } else if (assistant.status === 'pending' || ['pending', 'awaiting_approval'].includes(status)) {
+            renderFinalAnswer(bubble, 'الإجابة ما زالت معلقة أو تحتاج إلى موافقة المالك.');
+          } else if (['failed', 'cancelled', 'rejected'].includes(assistant.status) || ['failed', 'cancelled', 'rejected'].includes(status)) {
+            renderFinalAnswer(bubble, 'فشل تنفيذ المهمة أو تم إلغاؤها؛ راجع حالة Runtime وسجل الأحداث.');
+          }
+        }
         stateLine.replaceChildren();
         const strong = document.createElement('strong');
         strong.textContent = 'حالة Runtime: ' + (labels[status] || status);
@@ -215,9 +227,8 @@
     stateLine.append(timeout);
   }
 
-  function startOwnerChatStream(task, bubble, stateLine, startMonitoring) {
+  function startOwnerChatStream(task, bubble, stateLine, startMonitoring, streamState) {
     closeActiveStream();
-    const liveAnswer = ensureLiveAnswer(bubble);
     if (typeof EventSource !== 'function') {
       startMonitoring();
       return;
@@ -227,11 +238,11 @@
     try {
       source = new EventSource('/owner/chat/' + encodeURIComponent(task.id) + '/stream');
     } catch (_) {
-      liveAnswer.textContent = 'تعذر فتح البث المباشر؛ ستتم متابعة المهمة عبر التحقق الدوري.';
       startMonitoring();
       return;
     }
 
+    const liveAnswer = ensureLiveAnswer(bubble);
     const stream = {
       taskId: task.id,
       source,
@@ -260,6 +271,7 @@
     const showStreamError = () => {
       if (!current()) return;
       stream.terminalFrame = true;
+      streamState.allowResponseFallback = false;
       clearDeltas();
       liveAnswer.textContent = 'تعذر إكمال عرض الإجابة المباشرة. راجع حالة المهمة وسجل الأحداث.';
       closeStream(stream);
@@ -300,6 +312,8 @@
         return;
       }
       stream.finalReceived = true;
+      streamState.finalReceived = true;
+      streamState.allowResponseFallback = false;
       stream.deltaText = '';
       stream.overflowed = false;
       liveAnswer.textContent = '';
@@ -310,6 +324,7 @@
     source.addEventListener('unavailable', () => {
       if (!current()) return;
       stream.terminalFrame = true;
+      streamState.allowResponseFallback = false;
       clearDeltas();
       liveAnswer.textContent = 'مفيش إجابة نهائية متاحة.';
       closeStream(stream);
@@ -318,6 +333,7 @@
     source.addEventListener('pending', () => {
       if (!current()) return;
       stream.terminalFrame = true;
+      streamState.allowResponseFallback = false;
       clearDeltas();
       liveAnswer.textContent = 'الإجابة لسه معلقة أو محتاجة موافقة من المالك.';
       closeStream(stream);
@@ -328,6 +344,7 @@
       const payload = payloadFrom(event);
       if (!payload || !['failed', 'cancelled'].includes(payload.status)) return;
       stream.terminalFrame = true;
+      streamState.allowResponseFallback = false;
       stateLine.textContent = 'حالة Runtime: ' + (labels[payload.status] || payload.status);
       closeStream(stream);
     });
@@ -431,14 +448,15 @@
       $('counter').textContent = '0 / 4000';
       setStatus('تم إنشاء المهمة ' + task.id + '. النتيجة النهائية تُعرض فقط بقدر ما يقدمه Runtime فعليًا.');
       const stateLine = createTaskStateLine(runtimeBubble);
+      const streamState = { finalReceived: false, allowResponseFallback: true };
       let monitoringStarted = false;
       const startMonitoring = () => {
         if (monitoringStarted) return;
         monitoringStarted = true;
-        void monitorTask(task, runtimeBubble, stateLine);
+        void monitorTask(task, runtimeBubble, stateLine, streamState);
       };
+      startOwnerChatStream(task, runtimeBubble, stateLine, startMonitoring, streamState);
       startMonitoring();
-      startOwnerChatStream(task, runtimeBubble, stateLine, startMonitoring);
     } catch (error) {
       runtimeBubble.querySelector('.content').textContent = 'تعذر تأكيد قبول المهمة: ' + error.message;
       setConnection(false, error.status === 401 ? 'يلزم تسجيل دخول المالك' : 'لم يتم تأكيد قبول المهمة');

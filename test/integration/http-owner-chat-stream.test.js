@@ -207,13 +207,13 @@ test('owner chat SSE endpoint contract', async t => {
   await t.test('7 disconnect unsubscribes while detached leader work completes', async t => {
     const f = await fixture(t);
     let leaderFinished = false;
-    let leaderPersisted = false;
+    let persistedRecord = null;
     f.state.stream = async function* () {
       await new Promise(resolve => setTimeout(resolve, 70));
       leaderFinished = true;
-      // The detached leader's durable write completes before it publishes final.
-      leaderPersisted = true;
-      yield { type: 'final', text: 'durable' };
+      // Model the detached leader's durable completion before publishing final.
+      persistedRecord = { status: 'completed', text: 'durable' };
+      yield { type: 'final', text: persistedRecord.text };
     };
     const controller = new AbortController();
     const r = await request(f, 'stream-1', controller.signal);
@@ -222,7 +222,7 @@ test('owner chat SSE endpoint contract', async t => {
     await new Promise(resolve => setTimeout(resolve, 100));
     assert.equal(f.calls.unsubscribe, 1);
     assert.equal(leaderFinished, true);
-    assert.equal(leaderPersisted, true);
+    assert.deepEqual(persistedRecord, { status: 'completed', text: 'durable' });
     assert.equal(f.calls.final, 0, 'disconnect before final must skip the HTTP onFinalAnswer callback');
   });
 
@@ -263,12 +263,21 @@ test('owner chat SSE endpoint contract', async t => {
       res.flushHeaders();
       throw new Error('forced handler failure after headers');
     };
-    const r = await request(f);
-    assert.equal(r.status, 200);
-    await assert.rejects(() => r.text(), /terminated|aborted|socket|closed/i);
-    assert.equal(f.server.listening, true);
-    const next = await fetch(f.origin + '/owner/chat/stream-1/response', { headers: { Cookie: f.cookie } });
-    assert.equal(next.status, 200);
+    const unhandled = [];
+    const onUnhandled = reason => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const r = await request(f);
+      assert.equal(r.status, 200);
+      await assert.rejects(() => r.text(), /terminated|aborted|socket|closed/i);
+      assert.equal(f.server.listening, true);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(unhandled.some(error => error?.code === 'ERR_HTTP_HEADERS_SENT'), false);
+      const next = await fetch(f.origin + '/owner/chat/stream-1/response', { headers: { Cookie: f.cookie } });
+      assert.equal(next.status, 200);
+    } finally {
+      process.removeListener('unhandledRejection', onUnhandled);
+    }
   });
 
   await t.test('11 sixth connection is 429 and a released slot can be reused', async t => {

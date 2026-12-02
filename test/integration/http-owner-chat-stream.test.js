@@ -389,7 +389,7 @@ test('owner chat SSE endpoint contract', async t => {
       await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
     };
     const owners = [base];
-    for (let index = 1; index < 10; index += 1) {
+    for (let index = 1; index < 11; index += 1) {
       owners.push(await sharedOwnerFixture(t, base, 'global-owner-' + index));
     }
     const controllers = Array.from({ length: 50 }, () => new AbortController());
@@ -401,7 +401,7 @@ test('owner chat SSE endpoint contract', async t => {
         active.push(response);
       }
     }
-    const overflow = await request(owners[0]);
+    const overflow = await request(owners[10]);
     assert.equal(overflow.status, 429);
     assert.match(overflow.headers.get('content-type') || '', /^application\\/json/i);
     assert.doesNotMatch(overflow.headers.get('content-type') || '', /text\\/event-stream/i);

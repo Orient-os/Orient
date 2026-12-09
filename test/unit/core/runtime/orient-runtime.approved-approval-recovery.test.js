@@ -159,3 +159,21 @@ test('startup recovers an approved direct execution when no workflow snapshot ex
   assert.equal(shared.workflow.metadata.approvalBlocked, false);
   assert.equal(shared.resumeOptions[0].options.approval.approvalId, 'approval-a');
 });
+
+
+test('READY Runtime retries approval recovery after a previous successful empty pass', async () => {
+  const shared = state();
+  shared.workflow.metadata.approvalBlocked = false;
+  const runtime = fixture(shared);
+  runtime.lifecycleState = 'READY';
+
+  await runtime.start();
+  assert.equal(shared.resumeCalls, 0);
+
+  shared.workflow.metadata.approvalBlocked = true;
+  shared.approval.decision = { status: 'approved', actorId: 'owner-a' };
+  await runtime.start();
+
+  assert.equal(shared.resumeCalls, 1);
+  assert.equal(shared.workflow.metadata.approvalBlocked, false);
+});

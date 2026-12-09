@@ -186,7 +186,7 @@ class MemoryTransactionCoordinator {
     }
     if (!directoryStat.isDirectory() ||
         (typeof process.getuid === 'function' && directoryStat.uid !== process.getuid()) ||
-        (directoryStat.mode & 0o022) !== 0) {
+        (process.platform !== 'win32' && (directoryStat.mode & 0o022) !== 0)) {
       unsafe(directoryErrorCode,
         'artifact directory type, ownership, or write permissions are unsafe', directory);
     }
@@ -214,7 +214,7 @@ class MemoryTransactionCoordinator {
           const pathStat = fs.lstatSync(candidate.filePath);
           if (!stat.isFile() || stat.nlink !== 1 ||
               (typeof process.getuid === 'function' && stat.uid !== process.getuid()) ||
-              (stat.mode & 0o077) !== 0 ||
+              (process.platform !== 'win32' && (stat.mode & 0o077) !== 0) ||
               pathStat.dev !== stat.dev || pathStat.ino !== stat.ino) {
             unsafe(candidate.errorCode,
               'artifact type, ownership, permissions, link count, or identity did not match',

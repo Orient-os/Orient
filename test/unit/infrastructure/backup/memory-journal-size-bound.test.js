@@ -368,3 +368,28 @@ test('read refuses an unrecognized orphan journal temporary and preserves its ex
   });
   assert.equal(fs.readFileSync(unexpected, 'utf8'), 'operator-file');
 });
+
+test('orphan cleanup does not enforce POSIX mode bits on Windows', t => {
+  const state = fixture(t);
+  const orphan = state.journalFile + '.before.0';
+  fs.writeFileSync(orphan, 'orphan-before-image', { mode: 0o666 });
+  fs.chmodSync(orphan, 0o666);
+  fs.chmodSync(state.agentDataDirectory, 0o777);
+
+  const coordinator = new MemoryTransactionCoordinator({
+    memoryFile: state.memoryFile,
+    auditFile: state.auditFile,
+    journalFile: state.journalFile
+  });
+  const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+  assert.ok(platformDescriptor && platformDescriptor.configurable,
+    'process.platform must be temporarily overridable for the Windows compatibility simulation');
+
+  try {
+    Object.defineProperty(process, 'platform', { ...platformDescriptor, value: 'win32' });
+    assert.equal(coordinator.read(() => 'read-ok'), 'read-ok');
+    assert.equal(fs.existsSync(orphan), false);
+  } finally {
+    Object.defineProperty(process, 'platform', platformDescriptor);
+  }
+});

@@ -20,9 +20,9 @@ function fixture(shared, userId = 'local') {
       }
     },
     approvalService: {
-      async listForExecution({ executionId, tenantId }) {
-        return shared.approval.executionId === executionId && shared.approval.tenantId === tenantId
-          ? [{ ...shared.approval }] : [];
+      async getDecisionForExecution({ approvalId, executionId, tenantId }) {
+        return shared.approval.approvalId === approvalId && shared.approval.executionId === executionId && shared.approval.tenantId === tenantId
+          ? { ...shared.approval } : null;
       },
       async decide({ approvalId, executionId, decision, actorId }) {
         shared.approval.decision = { status: decision, actorId };

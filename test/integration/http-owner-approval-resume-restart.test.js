@@ -210,6 +210,14 @@ test('owner HTTP decision resumes the same high-risk mission after runtime resta
     runtime = null;
     persistence = new JsonPersistence({ rootDir: persistenceRoot });
     runtime = createRuntime(root, persistence, ownerAuth);
+    let recoveredExecutionCount = 0;
+    const restartedToolExecute = runtime.toolRegistry.execute.bind(runtime.toolRegistry);
+    runtime.toolRegistry.execute = async (name, input, context) => {
+      if (name === 'project.execute_change') recoveredExecutionCount += 1;
+      return restartedToolExecute(name, input, context);
+    };
+    await runtime.start();
+    assert.equal(recoveredExecutionCount, 1, 'startup must resume the approved operation exactly once');
     ({ server, origin } = await startServer(runtime, ownerAuth));
 
     const resume = await fetch(origin + '/owner/executions/' + encodeURIComponent(challenge.executionId) + '/resume', {
@@ -225,8 +233,10 @@ test('owner HTTP decision resumes the same high-risk mission after runtime resta
     const resumeBody = await resume.text();
     assert.equal(resume.status, 200, resumeBody);
     const resumed = JSON.parse(resumeBody);
-    assert.equal(resumed.resumed, true);
+    assert.equal(resumed.resumed, false);
+    assert.equal(resumed.reason, 'execution_already_terminal');
     assert.equal(resumed.execution.status, 'completed');
+    assert.equal(recoveredExecutionCount, 1, 'the follow-up HTTP resume must not repeat the side effect');
     assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).scripts.test, 'node --test');
 
     const persisted = await persistence.approvals.findById(challenge.approvalId, { tenantId: TENANT });

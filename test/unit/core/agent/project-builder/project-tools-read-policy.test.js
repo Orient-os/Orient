@@ -114,7 +114,7 @@ test('readFile enforces the caller limit even when the file is below the default
 test('hash-only reads process larger files without materializing their contents', t => {
   const crypto = require('node:crypto');
   const root = createProject(t);
-  const source = Buffer.alloc(2 * 1024 * 1024, 0x61);
+  const source = Buffer.alloc(20 * 1024 * 1024, 0x61);
   fs.writeFileSync(path.join(root, 'large-source.js'), source);
   const policy = new WorkspacePolicy({ allowedRoot: root, allowRead: true });
   const originalReadFileSync = fs.readFileSync;
@@ -127,7 +127,7 @@ test('hash-only reads process larger files without materializing their contents'
 
   try {
     const digest = policy.readFile('large-source.js', {
-      maxBytes: 3 * 1024 * 1024,
+      maxBytes: 32 * 1024 * 1024,
       hashOnly: true
     });
     assert.equal(digest, crypto.createHash('sha256').update(source).digest('hex'));

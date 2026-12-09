@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const { normalizeResourceLimits } = require('./resource-limit-policy');
 
 const DEFAULT_MAX_READ_BYTES = 1024 * 1024;
+const MAX_READ_CEILING = 256 * 1024 * 1024;
 
 class WorkspacePolicy {
   constructor({
@@ -99,10 +100,18 @@ class WorkspacePolicy {
     if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
       throw new TypeError('maxBytes must be a positive safe integer');
     }
+    if (maxBytes > MAX_READ_CEILING) {
+      const unsupported = new Error(
+        `Workspace read limit ${maxBytes} bytes exceeds the supported ceiling of ${MAX_READ_CEILING} bytes`
+      );
+      unsupported.code = 'WORKSPACE_READ_LIMIT_UNSUPPORTED';
+      throw unsupported;
+    }
     if (typeof hashOnly !== 'boolean') {
       throw new TypeError('hashOnly must be a boolean');
     }
     const resolved = this.assertRead(relativePath);
+    const displayPath = path.relative(this.allowedRoot, resolved) || '.';
     let fd;
 
     try {
@@ -135,7 +144,7 @@ class WorkspacePolicy {
       }
       if (stats.size > maxBytes) {
         const tooLarge = new Error(
-          `Workspace read target exceeds the ${maxBytes} byte limit (${stats.size} bytes): ${resolved}`
+          `Workspace read target exceeds the ${maxBytes} byte limit (${stats.size} bytes): ${displayPath}`
         );
         tooLarge.code = 'WORKSPACE_FILE_TOO_LARGE';
         throw tooLarge;
@@ -171,7 +180,7 @@ class WorkspacePolicy {
         totalBytes += bytesRead;
         if (totalBytes > maxBytes) {
           const tooLarge = new Error(
-            `Workspace read target exceeds the ${maxBytes} byte limit (at least ${totalBytes} bytes): ${resolved}`
+            `Workspace read target exceeds the ${maxBytes} byte limit (at least ${totalBytes} bytes): ${displayPath}`
           );
           tooLarge.code = 'WORKSPACE_FILE_TOO_LARGE';
           throw tooLarge;
@@ -480,5 +489,6 @@ class WorkspacePolicy {
 
 WorkspacePolicy.DEFAULT_MAX_READ_BYTES = DEFAULT_MAX_READ_BYTES;
 WorkspacePolicy.MAX_READ_BYTES = DEFAULT_MAX_READ_BYTES;
+WorkspacePolicy.MAX_READ_CEILING = MAX_READ_CEILING;
 
 module.exports = WorkspacePolicy;

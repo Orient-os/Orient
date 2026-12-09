@@ -126,73 +126,119 @@ class MemoryTransactionCoordinator {
   cleanupOrphanPreimages() {
     const directory = path.dirname(this.journalFile);
     const journalName = path.basename(this.journalFile);
-    const prefix = journalName + '.before.';
-    const recognizedName = name => {
-      if (!name.startsWith(prefix)) return false;
-      const suffix = name.slice(prefix.length);
+    const preimagePrefix = journalName + '.before.';
+    const journalTemporaryPrefix = journalName + '.txn.';
+    const isGeneratedTemporary = suffix => {
+      const parts = suffix.split('.');
+      return parts.length === 2 && /^[0-9]+$/.test(parts[0]) &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(parts[1]);
+    };
+    const isRecognizedPreimage = name => {
+      if (!name.startsWith(preimagePrefix)) return false;
+      const suffix = name.slice(preimagePrefix.length);
       if (suffix === '0' || suffix === '1') return true;
       const parts = suffix.split('.');
       return parts.length === 4 && (parts[0] === '0' || parts[0] === '1') &&
         parts[1] === 'txn' && /^[0-9]+$/.test(parts[2]) &&
         /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(parts[3]);
     };
-    const unsafe = detail => {
-      const error = new Error('An orphaned memory transaction pre-image is unsafe (' + detail + '); preserve a complete copy of the data directory and inspect it before taking recovery action.');
-      error.code = 'MEMORY_TRANSACTION_ORPHAN_PREIMAGE_UNSAFE';
+    const unsafe = (code, detail, artifactPath) => {
+      const error = new Error(
+        'An orphaned memory transaction artifact is unsafe (' + detail + '): ' +
+        artifactPath + '. Preserve a complete copy of the data directory and inspect it before taking recovery action.'
+      );
+      error.code = code;
       throw error;
     };
+
+    // Directory hardening is intentionally conditional: ordinary memory
+    // access must not fail because the data directory has restrictive or
+    // permissive modes when there are no orphan artifacts to inspect.
+    const names = fs.readdirSync(directory);
+    const candidates = [];
+    for (const name of names) {
+      const filePath = path.join(directory, name);
+      if (name.startsWith(preimagePrefix)) {
+        if (!isRecognizedPreimage(name)) {
+          unsafe('MEMORY_TRANSACTION_ORPHAN_PREIMAGE_UNSAFE',
+            'unrecognized before-image-prefixed filename', filePath);
+        }
+        candidates.push({
+          name, filePath, errorCode: 'MEMORY_TRANSACTION_ORPHAN_PREIMAGE_UNSAFE'
+        });
+      } else if (name.startsWith(journalTemporaryPrefix)) {
+        if (!isGeneratedTemporary(name.slice(journalTemporaryPrefix.length))) {
+          unsafe('MEMORY_TRANSACTION_JOURNAL_TEMP_UNSAFE',
+            'unrecognized journal temporary filename', filePath);
+        }
+        candidates.push({
+          name, filePath, errorCode: 'MEMORY_TRANSACTION_JOURNAL_TEMP_UNSAFE'
+        });
+      }
+    }
+    if (candidates.length === 0) return;
+
+    const directoryErrorCode = candidates[0].errorCode;
     let directoryStat;
     try { directoryStat = fs.lstatSync(directory); }
-    catch (error) { unsafe('sidecar directory cannot be inspected: ' + error.code); }
+    catch (error) {
+      unsafe(directoryErrorCode, 'artifact directory cannot be inspected: ' + error.code, directory);
+    }
     if (!directoryStat.isDirectory() ||
         (typeof process.getuid === 'function' && directoryStat.uid !== process.getuid()) ||
         (directoryStat.mode & 0o022) !== 0) {
-      unsafe('sidecar directory type, ownership, or write permissions are unsafe');
+      unsafe(directoryErrorCode,
+        'artifact directory type, ownership, or write permissions are unsafe', directory);
     }
-    const names = fs.readdirSync(directory);
+
     const currentDirectoryStat = fs.lstatSync(directory);
     if (currentDirectoryStat.dev !== directoryStat.dev || currentDirectoryStat.ino !== directoryStat.ino) {
-      unsafe('sidecar directory identity changed during inspection');
-    }
-    const candidates = names.filter(name => name.startsWith(prefix));
-    if (candidates.some(name => !recognizedName(name))) {
-      unsafe('unexpected sidecar name');
+      unsafe(directoryErrorCode, 'artifact directory identity changed during inspection', directory);
     }
 
     const opened = [];
     try {
-      for (const name of candidates) {
-        const filePath = path.join(directory, name);
+      for (const candidate of candidates) {
         let descriptor;
         try {
-          descriptor = fs.openSync(filePath,
+          descriptor = fs.openSync(candidate.filePath,
             fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
         } catch (error) {
           if (error.code === 'ENOENT') continue;
-          unsafe('sidecar could not be opened without following links: ' + error.code);
+          unsafe(candidate.errorCode,
+            'artifact could not be opened without following links: ' + error.code,
+            candidate.filePath);
         }
         try {
           const stat = fs.fstatSync(descriptor);
-          const pathStat = fs.lstatSync(filePath);
+          const pathStat = fs.lstatSync(candidate.filePath);
           if (!stat.isFile() || stat.nlink !== 1 ||
               (typeof process.getuid === 'function' && stat.uid !== process.getuid()) ||
               (stat.mode & 0o077) !== 0 ||
               pathStat.dev !== stat.dev || pathStat.ino !== stat.ino) {
-            unsafe('sidecar type, ownership, permissions, link count, or identity did not match');
+            unsafe(candidate.errorCode,
+              'artifact type, ownership, permissions, link count, or identity did not match',
+              candidate.filePath);
           }
-          opened.push({ filePath, descriptor, dev: stat.dev, ino: stat.ino });
+          opened.push({
+            filePath: candidate.filePath, descriptor,
+            dev: stat.dev, ino: stat.ino, errorCode: candidate.errorCode
+          });
         } catch (error) {
           fs.closeSync(descriptor);
           throw error;
         }
       }
 
+      // Validate every descriptor and path identity before the first unlink.
       for (const item of opened) {
         let current;
         try { current = fs.lstatSync(item.filePath); }
-        catch (error) { unsafe('sidecar path changed before cleanup: ' + error.code); }
+        catch (error) {
+          unsafe(item.errorCode, 'artifact path changed before cleanup: ' + error.code, item.filePath);
+        }
         if (!current.isFile() || current.dev !== item.dev || current.ino !== item.ino) {
-          unsafe('sidecar path identity changed before cleanup');
+          unsafe(item.errorCode, 'artifact path identity changed before cleanup', item.filePath);
         }
       }
 
@@ -201,13 +247,15 @@ class MemoryTransactionCoordinator {
         if (!latestDirectoryStat.isDirectory() ||
             latestDirectoryStat.dev !== directoryStat.dev ||
             latestDirectoryStat.ino !== directoryStat.ino) {
-          unsafe('sidecar directory identity changed during cleanup');
+          unsafe(item.errorCode, 'artifact directory identity changed during cleanup', directory);
         }
         let current;
         try { current = fs.lstatSync(item.filePath); }
-        catch (error) { unsafe('sidecar path changed during cleanup: ' + error.code); }
+        catch (error) {
+          unsafe(item.errorCode, 'artifact path changed during cleanup: ' + error.code, item.filePath);
+        }
         if (!current.isFile() || current.dev !== item.dev || current.ino !== item.ino) {
-          unsafe('sidecar path identity changed during cleanup');
+          unsafe(item.errorCode, 'artifact path identity changed during cleanup', item.filePath);
         }
         fs.unlinkSync(item.filePath);
         syncDirectory(directory);

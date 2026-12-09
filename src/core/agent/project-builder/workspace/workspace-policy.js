@@ -155,19 +155,37 @@ class WorkspacePolicy {
         }
       }
 
-      if (hashOnly) {
-        const hash = crypto.createHash('sha256');
-        const buffer = Buffer.allocUnsafe(64 * 1024);
-        let bytesRead;
-        let position = 0;
-        while ((bytesRead = fs.readSync(fd, buffer, 0, buffer.length, position)) > 0) {
-          hash.update(buffer.subarray(0, bytesRead));
-          position += bytesRead;
+      const hash = hashOnly ? crypto.createHash('sha256') : null;
+      const chunks = hashOnly ? null : [];
+      const buffer = Buffer.allocUnsafe(Math.min(64 * 1024, maxBytes + 1));
+      let totalBytes = 0;
+      let position = 0;
+      let bytesRead;
+
+      while (true) {
+        const remainingWithOverflowByte = maxBytes - totalBytes + 1;
+        const readLength = Math.min(buffer.length, remainingWithOverflowByte);
+        bytesRead = fs.readSync(fd, buffer, 0, readLength, position);
+        if (bytesRead === 0) break;
+
+        totalBytes += bytesRead;
+        if (totalBytes > maxBytes) {
+          const tooLarge = new Error(
+            `Workspace read target exceeds the ${maxBytes} byte limit (at least ${totalBytes} bytes): ${resolved}`
+          );
+          tooLarge.code = 'WORKSPACE_FILE_TOO_LARGE';
+          throw tooLarge;
         }
-        return hash.digest('hex');
+
+        const chunk = buffer.subarray(0, bytesRead);
+        if (hashOnly) hash.update(chunk);
+        else chunks.push(Buffer.from(chunk));
+        position += bytesRead;
       }
 
-      return fs.readFileSync(fd, 'utf8');
+      return hashOnly
+        ? hash.digest('hex')
+        : Buffer.concat(chunks, totalBytes).toString('utf8');
     } finally {
       fs.closeSync(fd);
     }

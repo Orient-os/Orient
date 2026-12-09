@@ -10,6 +10,8 @@ const {
   MANIFEST_DOMAIN
 } = require('../../../../src/infrastructure/evidence/trusted-evidence-trust-manifest');
 
+const TRUST_ACCEPTANCE_NOW = '2026-11-06T10:02:00.000Z';
+
 function fixture() {
   const root = crypto.generateKeyPairSync('ed25519');
   const signing = crypto.generateKeyPairSync('ed25519');
@@ -142,11 +144,11 @@ test('monotonic trust store accepts newer versions and rejects rollback', async 
   const store = memoryVersionStore();
   const first = f.create(1);
   const second = f.create(2);
-  await verifyAndAcceptTrustManifest(first, { trustedRootKeys: f.trustedRootKeys, versionStore: store });
-  await verifyAndAcceptTrustManifest(second, { trustedRootKeys: f.trustedRootKeys, versionStore: store });
+  await verifyAndAcceptTrustManifest(first, { trustedRootKeys: f.trustedRootKeys, versionStore: store, now: TRUST_ACCEPTANCE_NOW });
+  await verifyAndAcceptTrustManifest(second, { trustedRootKeys: f.trustedRootKeys, versionStore: store, now: TRUST_ACCEPTANCE_NOW });
   assert.equal(store.current().version, 2);
   await assert.rejects(
-    verifyAndAcceptTrustManifest(first, { trustedRootKeys: f.trustedRootKeys, versionStore: store }),
+    verifyAndAcceptTrustManifest(first, { trustedRootKeys: f.trustedRootKeys, versionStore: store, now: TRUST_ACCEPTANCE_NOW }),
     error => error.code === 'EVIDENCE_TRUST_MANIFEST_ROLLBACK'
   );
 });
@@ -157,11 +159,13 @@ test('monotonic trust store permits exact retry but rejects same-version content
   const manifest = f.create(1);
   const accepted = await verifyAndAcceptTrustManifest(manifest, {
     trustedRootKeys: f.trustedRootKeys,
-    versionStore: store
+    versionStore: store,
+    now: TRUST_ACCEPTANCE_NOW
   });
   const retry = await verifyAndAcceptTrustManifest(manifest, {
     trustedRootKeys: f.trustedRootKeys,
-    versionStore: store
+    versionStore: store,
+    now: TRUST_ACCEPTANCE_NOW
   });
   assert.equal(retry.digest, accepted.digest);
 
@@ -169,7 +173,7 @@ test('monotonic trust store permits exact retry but rejects same-version content
     payload: { issuedAt: '2026-11-06T10:02:00.000Z' }
   });
   await assert.rejects(
-    verifyAndAcceptTrustManifest(other, { trustedRootKeys: f.trustedRootKeys, versionStore: store }),
+    verifyAndAcceptTrustManifest(other, { trustedRootKeys: f.trustedRootKeys, versionStore: store, now: TRUST_ACCEPTANCE_NOW }),
     error => error.code === 'EVIDENCE_TRUST_MANIFEST_VERSION_CONFLICT'
   );
 });
@@ -188,7 +192,8 @@ test('monotonic trust store fails closed on missing store and concurrent state c
   await assert.rejects(
     verifyAndAcceptTrustManifest(manifest, {
       trustedRootKeys: f.trustedRootKeys,
-      versionStore: racingStore
+      versionStore: racingStore,
+      now: TRUST_ACCEPTANCE_NOW
     }),
     error => error.code === 'EVIDENCE_TRUST_MANIFEST_STATE_RACE'
   );
@@ -200,7 +205,8 @@ test('monotonic trust store rejects malformed persisted state', async () => {
   await assert.rejects(
     verifyAndAcceptTrustManifest(f.create(1), {
       trustedRootKeys: f.trustedRootKeys,
-      versionStore: store
+      versionStore: store,
+      now: TRUST_ACCEPTANCE_NOW
     }),
     error => error.code === 'EVIDENCE_TRUST_MANIFEST_STORE_INVALID'
   );

@@ -213,28 +213,42 @@ test('monotonic trust store rejects malformed persisted state', async () => {
 });
 
 
-test('trust manifest acceptance rejects expired and future-issued manifests', async () => {
+test('trust manifest acceptance reports expired and not-yet-valid manifests distinctly', async () => {
   const f = fixture();
   const store = memoryVersionStore();
+  const now = '2026-11-06T10:02:00.000Z';
   const expired = f.create(1, { payload: { issuedAt: '2026-11-06T09:00:00.000Z', expiresAt: '2026-11-06T10:00:00.000Z' } });
+  assert.equal(verifyTrustManifest(expired, f.trustedRootKeys, { verificationTime: now }), null);
   await assert.rejects(
     verifyAndAcceptTrustManifest(expired, {
       trustedRootKeys: f.trustedRootKeys,
       versionStore: store,
-      now: '2026-11-06T10:02:00.000Z'
+      now
     }),
-    error => error.code === 'EVIDENCE_TRUST_MANIFEST_SIGNATURE_INVALID'
+    error => error.code === 'EVIDENCE_TRUST_MANIFEST_EXPIRED'
   );
 
   const future = f.create(2, { payload: { issuedAt: '2026-11-06T12:00:00.000Z', expiresAt: '2026-12-06T12:00:00.000Z' } });
+  assert.equal(verifyTrustManifest(future, f.trustedRootKeys, { verificationTime: now }), null);
   await assert.rejects(
     verifyAndAcceptTrustManifest(future, {
       trustedRootKeys: f.trustedRootKeys,
       versionStore: store,
-      now: '2026-11-06T10:02:00.000Z'
+      now
+    }),
+    error => error.code === 'EVIDENCE_TRUST_MANIFEST_NOT_YET_VALID'
+  );
+
+  const tamperedExpired = { ...expired, version: 3 };
+  await assert.rejects(
+    verifyAndAcceptTrustManifest(tamperedExpired, {
+      trustedRootKeys: f.trustedRootKeys,
+      versionStore: store,
+      now
     }),
     error => error.code === 'EVIDENCE_TRUST_MANIFEST_SIGNATURE_INVALID'
   );
+  assert.equal(store.current(), null);
 });
 
 test('trust manifest validity interval is bounded to 90 days', () => {

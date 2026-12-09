@@ -232,7 +232,7 @@ test('discovery trusts lstat regular-file metadata instead of dirent type hints'
   const policy = new WorkspacePolicy({ allowedRoot: root, allowRead: true });
   const workspace = {
     policy,
-    list: async () => ['AGENT.md', 'package.json'].map(name => ({
+    list: async () => ['AGENT.md', 'package.json', '.git'].map(name => ({
       name,
       isFile: () => false,
       isDirectory: () => false,

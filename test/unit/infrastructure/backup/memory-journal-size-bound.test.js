@@ -150,10 +150,10 @@ test('journal written during a transaction stays below the startup-accepted size
   const child = crashDuringTransaction(state, 'new-memory', 'new-audit');
   assert.equal(child.status, 79, child.stderr);
 
-  const journalBytes = fs.statSync(state.journalFile).size;
-  assert.ok(journalBytes < MAX_JOURNAL_BYTES,
-    `journal must be below ${MAX_JOURNAL_BYTES} bytes, got ${journalBytes}`);
-  const journal = JSON.parse(fs.readFileSync(state.journalFile, 'utf8'));
+  const journalBuffer = fs.readFileSync(state.journalFile);
+  assert.ok(journalBuffer.length < MAX_JOURNAL_BYTES,
+    `journal must be below ${MAX_JOURNAL_BYTES} bytes, got ${journalBuffer.length}`);
+  const journal = JSON.parse(journalBuffer.toString('utf8'));
   assert.equal(journal.version, 2);
   assert.ok(journal.snapshots.every(item =>
     typeof item.path === 'string' && typeof item.exists === 'boolean' &&
@@ -162,6 +162,51 @@ test('journal written during a transaction stays below the startup-accepted size
   for (let index = 0; index < 2; index += 1) {
     assert.equal(fs.existsSync(`${state.journalFile}.before.${index}`), true);
   }
+});
+
+test('recovery removes safe orphaned pre-images when no journal was published', t => {
+  const state = fixture(t);
+  const first = state.journalFile + '.before.0';
+  const second = state.journalFile + '.before.1';
+  fs.writeFileSync(first, 'orphan-memory-before', { mode: 0o600 });
+  fs.writeFileSync(second, 'orphan-audit-before', { mode: 0o600 });
+
+  const coordinator = new MemoryTransactionCoordinator({
+    memoryFile: state.memoryFile,
+    auditFile: state.auditFile,
+    journalFile: state.journalFile
+  });
+  assert.deepEqual(coordinator.recover(), { recovered: false, phase: null });
+  assert.equal(fs.existsSync(state.journalFile), false);
+  assert.equal(fs.existsSync(first), false);
+  assert.equal(fs.existsSync(second), false);
+  assert.equal(fs.readFileSync(state.memoryFile, 'utf8'), '[]');
+  assert.equal(fs.readFileSync(state.auditFile, 'utf8'), '[]');
+});
+
+test('recovery refuses unsafe orphaned pre-images without deleting any sidecar', t => {
+  const state = fixture(t);
+  const first = state.journalFile + '.before.0';
+  const second = state.journalFile + '.before.1';
+  const protectedFile = path.join(state.root, 'protected-user-file');
+  fs.writeFileSync(protectedFile, 'must-remain-untouched', { mode: 0o600 });
+  fs.symlinkSync(protectedFile, first);
+  fs.writeFileSync(second, 'orphan-audit-before', { mode: 0o600 });
+
+  const coordinator = new MemoryTransactionCoordinator({
+    memoryFile: state.memoryFile,
+    auditFile: state.auditFile,
+    journalFile: state.journalFile
+  });
+  assert.throws(() => coordinator.recover(), error => {
+    assert.equal(error.code, 'MEMORY_TRANSACTION_ORPHAN_PREIMAGE_UNSAFE');
+    return true;
+  });
+  assert.equal(fs.lstatSync(first).isSymbolicLink(), true);
+  assert.equal(fs.existsSync(second), true);
+  assert.equal(fs.readFileSync(protectedFile, 'utf8'), 'must-remain-untouched');
+  assert.equal(fs.readFileSync(state.memoryFile, 'utf8'), '[]');
+  assert.equal(fs.readFileSync(state.auditFile, 'utf8'), '[]');
 });
 
 test('an oversized legacy v1 journal blocks startup with a specific recovery instruction', t => {

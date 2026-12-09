@@ -168,8 +168,10 @@ test('recovery removes safe orphaned pre-images when no journal was published', 
   const state = fixture(t);
   const first = state.journalFile + '.before.0';
   const second = state.journalFile + '.before.1';
+  const temporary = first + '.txn.' + process.pid + '.123e4567-e89b-12d3-a456-426614174000';
   fs.writeFileSync(first, 'orphan-memory-before', { mode: 0o600 });
   fs.writeFileSync(second, 'orphan-audit-before', { mode: 0o600 });
+  fs.writeFileSync(temporary, 'partial-before-image-write', { mode: 0o600 });
 
   const coordinator = new MemoryTransactionCoordinator({
     memoryFile: state.memoryFile,
@@ -180,6 +182,7 @@ test('recovery removes safe orphaned pre-images when no journal was published', 
   assert.equal(fs.existsSync(state.journalFile), false);
   assert.equal(fs.existsSync(first), false);
   assert.equal(fs.existsSync(second), false);
+  assert.equal(fs.existsSync(temporary), false);
   assert.equal(fs.readFileSync(state.memoryFile, 'utf8'), '[]');
   assert.equal(fs.readFileSync(state.auditFile, 'utf8'), '[]');
 });
@@ -188,10 +191,12 @@ test('recovery refuses unsafe orphaned pre-images without deleting any sidecar',
   const state = fixture(t);
   const first = state.journalFile + '.before.0';
   const second = state.journalFile + '.before.1';
+  const temporary = first + '.txn.' + process.pid + '.123e4567-e89b-12d3-a456-426614174000';
   const protectedFile = path.join(state.root, 'protected-user-file');
   fs.writeFileSync(protectedFile, 'must-remain-untouched', { mode: 0o600 });
   fs.symlinkSync(protectedFile, first);
   fs.writeFileSync(second, 'orphan-audit-before', { mode: 0o600 });
+  fs.writeFileSync(temporary, 'partial-before-image-write', { mode: 0o600 });
 
   const coordinator = new MemoryTransactionCoordinator({
     memoryFile: state.memoryFile,
@@ -204,6 +209,7 @@ test('recovery refuses unsafe orphaned pre-images without deleting any sidecar',
   });
   assert.equal(fs.lstatSync(first).isSymbolicLink(), true);
   assert.equal(fs.existsSync(second), true);
+  assert.equal(fs.existsSync(temporary), true);
   assert.equal(fs.readFileSync(protectedFile, 'utf8'), 'must-remain-untouched');
   assert.equal(fs.readFileSync(state.memoryFile, 'utf8'), '[]');
   assert.equal(fs.readFileSync(state.auditFile, 'utf8'), '[]');

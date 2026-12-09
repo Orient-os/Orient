@@ -58,7 +58,8 @@ class ProjectDiscovery {
       }
 
       if (entry.name === '.git') {
-        if (stats.isDirectory()) gitType = 'directory';
+        if (stats.isSymbolicLink()) gitType = 'symlink';
+        else if (stats.isDirectory()) gitType = 'directory';
         else if (stats.isFile()) gitType = 'file';
       }
     }

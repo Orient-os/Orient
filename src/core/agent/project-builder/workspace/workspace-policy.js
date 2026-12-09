@@ -128,9 +128,19 @@ class WorkspacePolicy {
         denied.code = 'WORKSPACE_SYMLINK_DENIED';
         throw denied;
       }
-      const denied = new Error('Workspace read could not be completed safely');
-      denied.code = 'WORKSPACE_READ_FAILED';
-      throw denied;
+      if (error.code === 'ENOENT') {
+        const missing = new Error('Workspace read target was not found');
+        missing.code = 'WORKSPACE_READ_NOT_FOUND';
+        throw missing;
+      }
+      if (error.code === 'EACCES') {
+        const denied = new Error('Workspace read access was denied');
+        denied.code = 'WORKSPACE_READ_DENIED';
+        throw denied;
+      }
+      const failed = new Error('Workspace read could not be completed safely');
+      failed.code = 'WORKSPACE_READ_FAILED';
+      throw failed;
     }
 
     try {

@@ -20,7 +20,14 @@ A read request above the supported ceiling fails with:
 - Meaning: the requested `maxBytes` is outside the supported workspace read contract.
 - Timing: rejected before opening the target.
 
-Oversized file content uses `WORKSPACE_FILE_TOO_LARGE`. Read-open failures use `WORKSPACE_READ_FAILED`, except symbolic-link denial which retains `WORKSPACE_SYMLINK_DENIED`.
+Oversized file content uses `WORKSPACE_FILE_TOO_LARGE`. Read-open failures are classified by the original operating-system error code:
+
+- `ENOENT` → `WORKSPACE_READ_NOT_FOUND` (the target does not exist).
+- `EACCES` → `WORKSPACE_READ_DENIED` (the operating system denied access).
+- Other open failures → `WORKSPACE_READ_FAILED`.
+- A symbolic-link open rejection retains `WORKSPACE_SYMLINK_DENIED`.
+
+Each failure message is generic and must not contain an absolute filesystem path or raw operating-system error text.
 
 Filesystem error messages exposed by discovery, audit, and workspace reads must not include raw operating-system messages or absolute filesystem paths. Use stable, path-free explanations; callers may separately report a validated workspace-relative path where the contract allows it.
 
@@ -31,3 +38,5 @@ Workspace hashes use the SHA-256 digest of the UTF-8 text representation returne
 ## Discovery metadata
 
 Project discovery uses `lstat` for every listed entry before classifying regular files or the `.git` entry. Directory-entry type hints are not authoritative. Symlinks are not classified as regular files.
+
+A `.git` entry that is a symbolic link is accepted for discovery metadata only: `git.detected` is `true` and `git.type` is `symlink`. Discovery must not open the link, follow it, resolve its target, or inspect target contents. This rule is identical for valid and broken symbolic links; the target is never consulted.

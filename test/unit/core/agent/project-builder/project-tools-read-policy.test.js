@@ -319,10 +319,118 @@ test('discovery and audit never expose absolute paths from EACCES errors', async
   try {
     const audited = await agent.audit();
     const skip = audited.instructionSkips.find(item => item.path === 'AGENT.md');
-    assert.equal(skip.code, 'WORKSPACE_READ_FAILED');
+    assert.equal(skip.code, 'WORKSPACE_READ_DENIED');
     assert.equal(skip.reason.includes(root), false);
     assert.equal(skip.reason.includes(agentPath), false);
   } finally {
     fs.openSync = originalOpenSync;
   }
+});
+
+
+test('workspace read reports a stable not-found code without an absolute path', t => {
+  const root = createProject(t);
+  const policy = new WorkspacePolicy({ allowedRoot: root, allowRead: true });
+
+  assert.throws(() => policy.readFile('missing.txt'), error => {
+    assert.equal(error.code, 'WORKSPACE_READ_NOT_FOUND');
+    assert.equal(error.message.includes(root), false);
+    assert.equal(path.isAbsolute(error.message), false);
+    return true;
+  });
+});
+
+test('workspace read reports stable denied and generic failures without absolute paths', t => {
+  const root = createProject(t);
+  const filePath = path.join(root, 'private.txt');
+  fs.writeFileSync(filePath, 'private');
+  const policy = new WorkspacePolicy({ allowedRoot: root, allowRead: true });
+  const originalOpenSync = fs.openSync;
+
+  fs.openSync = function (target, ...args) {
+    if (target === filePath) {
+      const error = new Error(`EACCES: permission denied, open '${target}'`);
+      error.code = 'EACCES';
+      throw error;
+    }
+    return originalOpenSync.call(this, target, ...args);
+  };
+
+  try {
+    assert.throws(() => policy.readFile('private.txt'), error => {
+      assert.equal(error.code, 'WORKSPACE_READ_DENIED');
+      assert.equal(error.message.includes(root), false);
+      assert.equal(error.message.includes(filePath), false);
+      assert.equal(path.isAbsolute(error.message), false);
+      return true;
+    });
+  } finally {
+    fs.openSync = originalOpenSync;
+  }
+
+  const notDirectoryPath = path.join(root, 'not-a-directory');
+  fs.writeFileSync(notDirectoryPath, 'regular file');
+  assert.throws(() => policy.readFile(path.join('not-a-directory', 'child.txt')), error => {
+    assert.equal(error.code, 'WORKSPACE_READ_FAILED');
+    assert.equal(error.message.includes(root), false);
+    assert.equal(path.isAbsolute(error.message), false);
+    return true;
+  });
+});
+
+async function assertGitSymlinkIsDetectedWithoutFollowing(t, targetPath, symlinkType) {
+  const root = createProject(t);
+  const gitEntry = path.join(root, '.git');
+  fs.symlinkSync(targetPath, gitEntry, symlinkType);
+  const agent = new ProjectBuilderAgent({ projectRoot: root });
+  const originalStatSync = fs.statSync;
+  const originalOpenSync = fs.openSync;
+  const originalReadFileSync = fs.readFileSync;
+  const originalRealpathNative = fs.realpathSync.native;
+  const forbiddenTargets = new Set([gitEntry, targetPath]);
+  const assertNotFollowed = target => {
+    if (typeof target === 'string' && forbiddenTargets.has(target)) {
+      throw new Error('Project discovery must not follow or open the .git symlink');
+    }
+  };
+
+  fs.statSync = function (target, ...args) {
+    assertNotFollowed(target);
+    return originalStatSync.call(this, target, ...args);
+  };
+  fs.openSync = function (target, ...args) {
+    assertNotFollowed(target);
+    return originalOpenSync.call(this, target, ...args);
+  };
+  fs.readFileSync = function (target, ...args) {
+    assertNotFollowed(target);
+    return originalReadFileSync.call(this, target, ...args);
+  };
+  fs.realpathSync.native = function (target, ...args) {
+    assertNotFollowed(target);
+    return originalRealpathNative.call(this, target, ...args);
+  };
+
+  try {
+    const discovered = await agent.discover();
+    assert.equal(discovered.git.detected, true);
+    assert.equal(discovered.git.type, 'symlink');
+  } finally {
+    fs.statSync = originalStatSync;
+    fs.openSync = originalOpenSync;
+    fs.readFileSync = originalReadFileSync;
+    fs.realpathSync.native = originalRealpathNative;
+  }
+}
+
+test('discovery detects a valid .git symlink without following or opening it', async t => {
+  const target = path.join(os.tmpdir(), `orient-git-target-${process.pid}-${Date.now()}`);
+  fs.mkdirSync(target);
+  t.after(() => fs.rmSync(target, { recursive: true, force: true }));
+  await assertGitSymlinkIsDetectedWithoutFollowing(t, target, 'dir');
+});
+
+test('discovery detects a broken .git symlink without following or opening it', async t => {
+  const target = path.join(os.tmpdir(), `orient-missing-git-target-${process.pid}-${Date.now()}`);
+  await assertGitSymlinkIsDetectedWithoutFollowing(t, target, 'dir');
 });

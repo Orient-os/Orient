@@ -163,7 +163,8 @@ test('owner HTTP routes issue persistence principal from authenticated session a
     assert.ok(principal, 'every owner persistence operation must receive a principal');
     assert.deepEqual(principal, {
       tenantId: 'tenant-from-server-config',
-      ownerId: 'canonical-owner',
+      userId: 'canonical-owner',
+      role: 'owner',
       sessionId: 'authenticated-session-123'
     });
   }
@@ -175,7 +176,8 @@ test('owner HTTP routes issue persistence principal from authenticated session a
 test('agent route callbacks preserve the same validated persistence principal through task creation and final answer', async () => {
   const principal = Object.freeze({
     tenantId: 'tenant-callback',
-    ownerId: 'owner-callback',
+    userId: 'owner-callback',
+    role: 'owner',
     sessionId: 'session-callback'
   });
   const callbacks = [];
@@ -221,4 +223,137 @@ test('agent route callbacks preserve the same validated persistence principal th
   assert.equal(createTaskArgs.ownerSessionContext.sessionId, 'authenticated-session-callback');
   assert.equal(callbacks[0].principal, principal);
   assert.equal(callbacks[1].principal, principal);
+});
+
+
+test('user persistence principal is built only from the authenticated session and never from request identity fields', async () => {
+  const observedPrincipals = [];
+  const server = createServer({
+    memoryRoutes: {},
+    agentRoutes: {},
+    tenantId: 'tenant-from-server-config',
+    userSessionResolver(req) {
+      return req.headers.cookie === 'orient_user_session=valid-user-token'
+        ? { userId: 'user-record-123', sessionId: 'user-session-456' }
+        : null;
+    },
+    websiteHandler(req, res) {
+      observedPrincipals.push(req.persistencePrincipal);
+      res.writeHead(204);
+      res.end();
+    }
+  });
+
+  await withServer(server, async origin => {
+    const response = await fetch(origin + '/api/auth/me?userId=query-forgery&role=owner&tenantId=query-forgery', {
+      method: 'POST',
+      headers: {
+        Cookie: 'orient_user_session=valid-user-token',
+        'content-type': 'application/json',
+        'x-orient-user-id': 'header-forgery',
+        'x-orient-role': 'owner',
+        'x-orient-tenant-id': 'header-tenant-forgery'
+      },
+      body: JSON.stringify({
+        userId: 'body-forgery',
+        role: 'owner',
+        tenantId: 'body-tenant-forgery',
+        sessionId: 'body-session-forgery'
+      })
+    });
+    assert.equal(response.status, 204);
+    const anonymous = await fetch(origin + '/api/auth/me');
+    assert.equal(anonymous.status, 204);
+  });
+
+  assert.ok(observedPrincipals[0]);
+  assert.deepEqual(observedPrincipals[0], {
+    tenantId: 'tenant-from-server-config',
+    userId: 'user-record-123',
+    role: 'user',
+    sessionId: 'user-session-456'
+  });
+  assert.equal(Object.isFrozen(observedPrincipals[0]), true);
+  assert.equal(observedPrincipals[0].ownerId, 'user-record-123');
+  assert.equal(observedPrincipals[1], null, 'an anonymous request must not receive a persistence principal');
+});
+
+test('valid user session and unauthenticated requests remain blocked from Runtime routes', async () => {
+  let runtimeCalls = 0;
+  const server = createServer({
+    memoryRoutes: {},
+    agentRoutes: {
+      async createTask() { runtimeCalls += 1; }
+    },
+    ownerAuth: createOwnerAuth(),
+    tenantId: 'tenant-from-server-config',
+    userSessionResolver(req) {
+      return req.headers.cookie === 'orient_user_session=valid-user-token'
+        ? { userId: 'user-record-123', sessionId: 'user-session-456' }
+        : null;
+    }
+  });
+
+  await withServer(server, async origin => {
+    const userRequest = await fetch(origin + '/api/v1/tasks', {
+      method: 'POST',
+      headers: {
+        Cookie: 'orient_user_session=valid-user-token',
+        'content-type': 'application/json',
+        Origin: origin
+      },
+      body: JSON.stringify({ goal: 'must not execute' })
+    });
+    assert.equal(userRequest.status, 401);
+
+    for (const cookie of [null, 'orient_user_session=disabled-user-token', 'orient_user_session=expired-user-token']) {
+      const headers = { 'content-type': 'application/json', Origin: origin };
+      if (cookie) headers.Cookie = cookie;
+      const anonymousRequest = await fetch(origin + '/api/v1/tasks', {
+        method: 'POST', headers, body: JSON.stringify({ goal: 'must not execute' })
+      });
+      assert.equal(anonymousRequest.status, 401);
+    }
+  });
+
+  assert.equal(runtimeCalls, 0);
+});
+
+
+test('a user principal remains blocked from Runtime even when owner authentication is not composed', async () => {
+  let runtimeCalls = 0;
+  let memoryCalls = 0;
+  const server = createServer({
+    memoryRoutes: { add() { memoryCalls += 1; }, home() {}, delete() {} },
+    agentRoutes: {
+      async createTask() { runtimeCalls += 1; }
+    },
+    tenantId: 'tenant-from-server-config',
+    userSessionResolver(req) {
+      return (req.headers.cookie || '').includes('orient_user_session=valid-user-token')
+        ? { userId: 'user-record-123', sessionId: 'user-session-456' }
+        : null;
+    }
+  });
+
+  await withServer(server, async origin => {
+    const response = await fetch(origin + '/api/v1/tasks', {
+      method: 'POST',
+      headers: {
+        Cookie: 'orient_owner_session=invalid-owner; orient_user_session=valid-user-token',
+        'content-type': 'application/json'
+      },
+      body: JSON.stringify({ goal: 'must not execute' })
+    });
+    assert.equal(response.status, 401);
+    const memoryResponse = await fetch(origin + '/memory/add', {
+      method: 'POST',
+      headers: { Cookie: 'orient_user_session=valid-user-token', 'content-type': 'application/json' },
+      body: '{}'
+    });
+    assert.equal(memoryResponse.status, 401);
+  });
+
+  assert.equal(runtimeCalls, 0);
+  assert.equal(memoryCalls, 0);
 });

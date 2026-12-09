@@ -14,10 +14,10 @@ const OwnerIdentityRuntimeAdapter = require('../../../../src/core/security/owner
 
 const PASSWORD = 'correct-horse-battery-staple-2026';
 
-async function withServer(ownerAuth, run, agentRoutes = {}) {
+async function withServer(ownerAuth, run, agentRoutes = {}, memoryRoutes = {}) {
   const auditEvents = [];
   const server = createServer({
-    memoryRoutes: {},
+    memoryRoutes,
     agentRoutes,
     ownerAuth,
     accessAudit: {
@@ -63,6 +63,35 @@ test('owner console requires an owner session and is served with restrictive sec
     assert.match(response.headers.get('content-security-policy'), /frame-ancestors 'none'/);
     assert.match(await response.text(), /لوحة تحكم المالك/);
   });
+});
+
+test('legacy /memory page remains Runtime-owned and available to authenticated owners only', async () => {
+  let memoryPageCalls = 0;
+  await withServer(new OwnerAuthService({ password: PASSWORD }), async ({ origin }) => {
+    const anonymous = await request(origin, '/memory');
+    assert.equal(anonymous.status, 401);
+
+    const login = await request(origin, '/owner/login', {
+      method: 'POST',
+      headers: { Origin: origin },
+      body: JSON.stringify({ password: PASSWORD })
+    });
+    assert.equal(login.status, 200);
+    const cookie = login.headers.get('set-cookie').split(';')[0];
+
+    const page = await request(origin, '/memory', { headers: { Cookie: cookie } });
+    assert.equal(page.status, 200);
+    assert.equal(await page.text(), 'owner memory page');
+  }, {}, {
+    home(_req, res) {
+      memoryPageCalls += 1;
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end('owner memory page');
+    },
+    add() {},
+    delete() {}
+  });
+  assert.equal(memoryPageCalls, 1);
 });
 
 test('owner audit endpoint refuses unauthenticated access', async () => {

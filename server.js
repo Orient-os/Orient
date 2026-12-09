@@ -154,6 +154,11 @@ function createOwnerServer(options = {}) {
     return { token: match[1], ...session };
   }
 
+  function resolveUserSession(req) {
+    const session = userSessionFor(req);
+    return session ? { userId: session.userId, sessionId: session.sessionId } : null;
+  }
+
   function userCookie(token, req) {
     const secure = req.socket.encrypted ? '; Secure' : '';
     return 'orient_user_session=' + token + '; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800' + secure;
@@ -257,7 +262,7 @@ function createOwnerServer(options = {}) {
         try { persistUsers([...users, user]); }
         catch { return sendJson(res, 500, { error: 'تعذر حفظ الحساب بأمان.' }); }
         const token = crypto.randomBytes(32).toString('base64url');
-        userSessions.set(token, { userId: user.id, username: user.username, role: 'user', expiresAt: Date.now() + 8 * 60 * 60 * 1000 });
+        userSessions.set(token, { userId: user.id, username: user.username, role: 'user', sessionId: crypto.randomUUID(), expiresAt: Date.now() + 8 * 60 * 60 * 1000 });
         return sendJson(res, 201, { ok: true, username, role: 'user' }, { 'Set-Cookie': userCookie(token, req) });
       }
 
@@ -284,7 +289,7 @@ function createOwnerServer(options = {}) {
         }
         attempts.delete(ip);
         const token = crypto.randomBytes(32).toString('base64url');
-        userSessions.set(token, { userId: user.id, username: user.username, role: 'user', expiresAt: Date.now() + 8 * 60 * 60 * 1000 });
+        userSessions.set(token, { userId: user.id, username: user.username, role: 'user', sessionId: crypto.randomUUID(), expiresAt: Date.now() + 8 * 60 * 60 * 1000 });
         return sendJson(res, 200, { ok: true, username: user.username, role: 'user' }, { 'Set-Cookie': userCookie(token, req) });
       }
 
@@ -321,7 +326,7 @@ function createOwnerServer(options = {}) {
           if (activeSession.userId === currentUser.id) userSessions.delete(token);
         }
         const token = crypto.randomBytes(32).toString('base64url');
-        userSessions.set(token, { userId: currentUser.id, username: currentUser.username, role: 'user', expiresAt: Date.now() + 8 * 60 * 60 * 1000 });
+        userSessions.set(token, { userId: currentUser.id, username: currentUser.username, role: 'user', sessionId: crypto.randomUUID(), expiresAt: Date.now() + 8 * 60 * 60 * 1000 });
         return sendJson(res, 200, { ok: true }, { 'Set-Cookie': userCookie(token, req) });
       }
 
@@ -547,7 +552,7 @@ function createOwnerServer(options = {}) {
   };
   const server = http.createServer(handler);
 
-  return { server, handler, stateFile, dataDir, createdBootstrap };
+  return { server, handler, stateFile, dataDir, createdBootstrap, resolveUserSession };
 }
 
 if (require.main === module) {

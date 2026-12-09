@@ -233,3 +233,82 @@ test('AgentLoop persists the running step and idempotency reservation before con
   assert.equal(result.status, 'done');
   assert.deepEqual(order, ['checkpoint', 'consume', 'tool']);
 });
+
+
+test('AgentLoop persists the running step and idempotency reservation before consuming approval', async () => {
+  const order = [];
+  const registry = {
+    requireAuthorization() {},
+    has(tool) { return tool === 'danger.write'; },
+    get() { return { name: 'danger.write' }; },
+    authorizeExecutionContext() {},
+    async execute() {
+      order.push('tool');
+      return { status: 'ok' };
+    }
+  };
+  const context = {
+    executionId: 'exec-approval-consumption-order',
+    requestId: 'request-approval-consumption-order',
+    tenantId: 'tenant-a',
+    input: { target: 'project' },
+    status: 'RUNNING',
+    currentStep: 0,
+    steps: [],
+    observations: [],
+    record() {},
+    setTool() {},
+    startStep({ step, tool, planRevision, operationId }) {
+      this.steps.push({ step, tool, planRevision, operationId, status: 'running' });
+    },
+    completeStep({ step, tool, result, planRevision }) {
+      const current = this.steps.find(item => item.step === step);
+      Object.assign(current, { tool, result, planRevision, status: 'completed' });
+    },
+    failStep() {},
+    addObservation(value) { this.observations.push(value); }
+  };
+  const authorizationService = {
+    approvalService: {
+      async consume(approvalId, tenantId) {
+        assert.equal(approvalId, 'approval-consumption-order');
+        assert.equal(tenantId, 'tenant-a');
+        order.push('consume');
+        return true;
+      }
+    },
+    async assertAuthorized(tool, request) {
+      assert.equal(tool, 'danger.write');
+      assert.equal(request.approval.approvalId, 'approval-consumption-order');
+      return {
+        allowed: true,
+        tool,
+        capability: 'external.write',
+        risk: 'high',
+        requiresApproval: true,
+        approval: request.approval
+      };
+    }
+  };
+  const loop = new AgentLoop({ toolRegistry: registry, authorizationService, maxSteps: 1 });
+
+  const result = await loop.run({
+    plan: {
+      agentId: 'PROJECT_BUILDER_AGENT',
+      steps: [{ step: 1, tool: 'danger.write', input: { target: 'project' }, agentId: 'PROJECT_BUILDER_AGENT' }]
+    },
+    context,
+    runtimeContext: {
+      tenantId: 'tenant-a',
+      approval: { approvalId: 'approval-consumption-order' },
+      async onCheckpoint(checkpoint) {
+        assert.equal(checkpoint.reason, 'step_started');
+        assert.equal(context.steps[0].status, 'running');
+        order.push('checkpoint');
+      }
+    }
+  });
+
+  assert.equal(result.status, 'done');
+  assert.deepEqual(order, ['checkpoint', 'consume', 'tool']);
+});

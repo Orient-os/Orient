@@ -41,7 +41,7 @@ class ProjectDiscovery {
         continue;
       }
 
-      if (!entry.isFile() || !stats.isFile() || stats.isSymbolicLink()) {
+      if (!stats.isFile() || stats.isSymbolicLink()) {
         if (entry.name === 'AGENT.md') {
           const code = stats.isSymbolicLink()
             ? 'WORKSPACE_SYMLINK_DENIED'

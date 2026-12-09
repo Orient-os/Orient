@@ -53,12 +53,12 @@ test('workspace read rejects a 2 MiB file before reading its contents', t => {
   const filePath = path.join(root, 'large.txt');
   fs.writeFileSync(filePath, Buffer.alloc(2 * 1024 * 1024, 0x61));
   const policy = new WorkspacePolicy({ allowedRoot: root, allowRead: true });
-  const originalReadFileSync = fs.readFileSync;
+  const originalReadSync = fs.readSync;
   let contentRead = false;
 
-  fs.readFileSync = function (...args) {
-    if (typeof args[0] === 'number') contentRead = true;
-    return originalReadFileSync.apply(this, args);
+  fs.readSync = function (...args) {
+    contentRead = true;
+    return originalReadSync.apply(this, args);
   };
 
   try {
@@ -71,7 +71,7 @@ test('workspace read rejects a 2 MiB file before reading its contents', t => {
     });
     assert.equal(contentRead, false);
   } finally {
-    fs.readFileSync = originalReadFileSync;
+    fs.readSync = originalReadSync;
   }
 });
 
@@ -117,12 +117,12 @@ test('hash-only reads process larger files without materializing their contents'
   const source = Buffer.alloc(20 * 1024 * 1024, 0x61);
   fs.writeFileSync(path.join(root, 'large-source.js'), source);
   const policy = new WorkspacePolicy({ allowedRoot: root, allowRead: true });
-  const originalReadFileSync = fs.readFileSync;
+  const originalReadSync = fs.readSync;
   let contentRead = false;
 
-  fs.readFileSync = function (...args) {
-    if (typeof args[0] === 'number') contentRead = true;
-    return originalReadFileSync.apply(this, args);
+  fs.readSync = function (...args) {
+    contentRead = true;
+    return originalReadSync.apply(this, args);
   };
 
   try {
@@ -133,7 +133,7 @@ test('hash-only reads process larger files without materializing their contents'
     assert.equal(digest, crypto.createHash('sha256').update(source).digest('hex'));
     assert.equal(contentRead, false);
   } finally {
-    fs.readFileSync = originalReadFileSync;
+    fs.readSync = originalReadSync;
   }
 });
 
@@ -144,14 +144,22 @@ test('hashFile defaults explicitly to the 256 MiB hash budget', async t => {
   const root = createProject(t);
   const source = Buffer.alloc(2 * 1024 * 1024, 0x62);
   fs.writeFileSync(path.join(root, 'hash-default.bin'), source);
+  let capturedOptions;
   const workspace = new FileWorkspace({
-    policy: new WorkspacePolicy({ allowedRoot: root, allowRead: true })
+    policy: {
+      readFile(relativePath, options) {
+        capturedOptions = options;
+        return crypto.createHash('sha256').update(source).digest('hex');
+      }
+    }
   });
 
   assert.equal(
     await workspace.hashFile('hash-default.bin'),
     crypto.createHash('sha256').update(source).digest('hex')
   );
+  assert.equal(capturedOptions.maxBytes, 256 * 1024 * 1024);
+  assert.equal(capturedOptions.hashOnly, true);
 });
 
 test('read policy rejects limits above the supported ceiling with a stable error', t => {
@@ -220,6 +228,7 @@ test('discovery trusts lstat regular-file metadata instead of dirent type hints'
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-dirent-lstat-'));
   fs.writeFileSync(path.join(root, 'AGENT.md'), '# Instructions');
   fs.writeFileSync(path.join(root, 'package.json'), '{"name":"lstat-project"}');
+  fs.mkdirSync(path.join(root, '.git'));
   const policy = new WorkspacePolicy({ allowedRoot: root, allowRead: true });
   const workspace = {
     policy,
@@ -235,5 +244,82 @@ test('discovery trusts lstat regular-file metadata instead of dirent type hints'
   const discovered = await new ProjectDiscovery({ workspace }).discover();
   assert.deepEqual(discovered.instructions, ['AGENT.md']);
   assert.deepEqual(discovered.manifest.files, ['package.json']);
+  assert.deepEqual(discovered.files, ['AGENT.md', 'package.json']);
   assert.deepEqual(discovered.instructionSkips, []);
+  assert.equal(discovered.git.detected, true);
+  assert.equal(discovered.git.type, 'directory');
+});
+
+
+test('modifier accepts a non-UTF-8 before-image using the canonical text hash', async t => {
+  const crypto = require('node:crypto');
+  const FileWorkspace = require('../../../../../src/core/agent/project-builder/workspace/file-workspace');
+  const ProjectModifier = require('../../../../../src/core/agent/project-builder/modification/project-modifier');
+  const root = createProject(t);
+  const source = Buffer.from([0x66, 0x80, 0x6f, 0xff, 0x00, 0x74]);
+  fs.writeFileSync(path.join(root, 'binary.dat'), source);
+  const workspace = new FileWorkspace({
+    policy: new WorkspacePolicy({ allowedRoot: root, allowRead: true, allowWrite: true })
+  });
+  const modifier = new ProjectModifier({ workspace });
+  const expectedContentSha256 = crypto.createHash('sha256')
+    .update(source.toString('utf8'))
+    .digest('hex');
+
+  const result = await modifier.apply({
+    changes: [{
+      action: 'update',
+      path: 'binary.dat',
+      content: 'updated text',
+      expectedContentSha256
+    }]
+  });
+
+  assert.equal(result.applied, true);
+  assert.equal(await workspace.readText('binary.dat'), 'updated text');
+});
+
+test('discovery and audit never expose absolute paths from EACCES errors', async t => {
+  const root = createProject(t);
+  const agentPath = path.join(root, 'AGENT.md');
+  fs.writeFileSync(agentPath, '# private instructions');
+  const agent = new ProjectBuilderAgent({ projectRoot: root });
+  const originalLstatSync = fs.lstatSync;
+
+  fs.lstatSync = function (target, ...args) {
+    if (target === agentPath) {
+      const error = new Error(`EACCES: permission denied, lstat '${target}'`);
+      error.code = 'EACCES';
+      throw error;
+    }
+    return originalLstatSync.call(this, target, ...args);
+  };
+  try {
+    const discovered = await agent.discover();
+    const skip = discovered.instructionSkips.find(item => item.path === 'AGENT.md');
+    assert.equal(skip.code, 'WORKSPACE_INSTRUCTION_UNAVAILABLE');
+    assert.equal(skip.reason.includes(root), false);
+    assert.equal(path.isAbsolute(skip.reason), false);
+  } finally {
+    fs.lstatSync = originalLstatSync;
+  }
+
+  const originalOpenSync = fs.openSync;
+  fs.openSync = function (target, ...args) {
+    if (target === agentPath) {
+      const error = new Error(`EACCES: permission denied, open '${target}'`);
+      error.code = 'EACCES';
+      throw error;
+    }
+    return originalOpenSync.call(this, target, ...args);
+  };
+  try {
+    const audited = await agent.audit();
+    const skip = audited.instructionSkips.find(item => item.path === 'AGENT.md');
+    assert.equal(skip.code, 'WORKSPACE_READ_FAILED');
+    assert.equal(skip.reason.includes(root), false);
+    assert.equal(skip.reason.includes(agentPath), false);
+  } finally {
+    fs.openSync = originalOpenSync;
+  }
 });

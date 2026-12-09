@@ -123,3 +123,38 @@ test('recovery sends an already-consumed approved decision through checkpoint id
   assert.equal(shared.resumeCalls, 1);
   assert.equal(shared.workflow.metadata.approvalBlocked, false);
 });
+
+test('startup recovers an approved direct execution when no workflow snapshot exists', async () => {
+  const shared = state();
+  shared.workflow.metadata.approvalBlocked = false;
+  const runtime = fixture(shared);
+  runtime.persistence = {
+    executions: {
+      async findAll({ tenantId }) {
+        return tenantId === 'tenant-a'
+          ? [{ executionId: 'execution-a', tenantId: 'tenant-a', userId: 'local', status: 'running' }]
+          : [];
+      }
+    },
+    checkpoints: {
+      async findLatest(executionId, { tenantId }) {
+        assert.equal(executionId, 'execution-a');
+        assert.equal(tenantId, 'tenant-a');
+        return {
+          snapshot: {
+            executionId,
+            tenantId,
+            userId: 'local',
+            metadata: { pendingStepInputs: { 1: { tool: 'danger.write', operationId: 'operation-a' } } },
+            events: [{ type: 'approval.challenge.persisted', data: { approvalId: 'approval-a' } }]
+          }
+        };
+      }
+    }
+  };
+
+  await runtime.start();
+  assert.equal(shared.resumeCalls, 1);
+  assert.equal(shared.workflow.metadata.approvalBlocked, false);
+  assert.equal(shared.resumeOptions[0].options.approval.approvalId, 'approval-a');
+});

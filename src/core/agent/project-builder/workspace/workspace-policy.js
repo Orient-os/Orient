@@ -89,7 +89,19 @@ class WorkspacePolicy {
       );
     }
 
-    return this.resolve(relativePath);
+    const resolved = this.resolve(relativePath);
+    let stats;
+    try {
+      stats = fs.lstatSync(resolved);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+
+    if (stats && stats.isFile()) {
+      this._existingFileMetadata(resolved);
+    }
+
+    return resolved;
   }
 
   _assertNoSymlinkComponents(resolved) {

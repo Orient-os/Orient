@@ -124,7 +124,7 @@ function signTrustManifest(input, { rootKeyId, rootPrivateKey } = {}) {
   return Object.freeze({ ...unsigned, signature });
 }
 
-function verifyTrustManifest(manifest, trustedRootKeys, { verificationTime, allowOutOfWindow = false } = {}) {
+function verifyTrustManifestInternal(manifest, trustedRootKeys, { verificationTime, allowOutOfWindow = false } = {}) {
   try {
     if (!isPlainRecord(manifest)) return null;
     assertAllowedDataProperties(manifest, ['schemaVersion', 'version', 'issuedAt', 'expiresAt', 'keys', 'rootKeyId', 'signature'],
@@ -183,6 +183,10 @@ function verifyTrustManifest(manifest, trustedRootKeys, { verificationTime, allo
   }
 }
 
+function verifyTrustManifest(manifest, trustedRootKeys, { verificationTime } = {}) {
+  return verifyTrustManifestInternal(manifest, trustedRootKeys, { verificationTime });
+}
+
 /*
  * versionStore is an independent durable monotonic store:
  *   read() -> null | { version: number, digest: sha256 }
@@ -196,7 +200,7 @@ async function verifyAndAcceptTrustManifest(manifest, { trustedRootKeys, version
   }
   // Verify authenticity and current root authority before classifying the time window.
   // The public verifier keeps its existing null-on-time-window-failure contract.
-  const verified = verifyTrustManifest(manifest, trustedRootKeys, {
+  const verified = verifyTrustManifestInternal(manifest, trustedRootKeys, {
     verificationTime: now,
     allowOutOfWindow: true
   });

@@ -1,0 +1,90 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const ProjectBuilderAgent = require('../../../../../src/core/agent/project-builder/project-builder-agent');
+const WorkspacePolicy = require('../../../../../src/core/agent/project-builder/workspace/workspace-policy');
+
+function createProject(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-project-tools-read-policy-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+
+test('AGENT.md symlink is excluded from discovery and audit records why it was skipped', async t => {
+  const root = createProject(t);
+  const outside = path.join(path.dirname(root), path.basename(root) + '-outside-agent.md');
+  fs.writeFileSync(outside, 'outside instructions');
+  t.after(() => fs.rmSync(outside, { force: true }));
+  fs.symlinkSync(outside, path.join(root, 'AGENT.md'));
+
+  const agent = new ProjectBuilderAgent({ projectRoot: root });
+  const discovered = await agent.discover();
+
+  assert.deepEqual(discovered.instructions, []);
+  assert.ok(discovered.instructionSkips.some(skip =>
+    skip.path === 'AGENT.md' && skip.code === 'WORKSPACE_SYMLINK_DENIED'));
+
+  const audit = await agent.audit();
+  assert.equal(audit.agentInstructions, null);
+  assert.ok(audit.instructionSkips.some(skip =>
+    skip.path === 'AGENT.md' && skip.code === 'WORKSPACE_SYMLINK_DENIED'));
+  assert.equal(audit.audit.instructionFileDetected, false);
+});
+
+test('package.json symlink is not detected as a project manifest', async t => {
+  const root = createProject(t);
+  const outside = path.join(path.dirname(root), path.basename(root) + '-outside-package.json');
+  fs.writeFileSync(outside, '{"name":"outside"}');
+  t.after(() => fs.rmSync(outside, { force: true }));
+  fs.symlinkSync(outside, path.join(root, 'package.json'));
+
+  const agent = new ProjectBuilderAgent({ projectRoot: root });
+  const discovered = await agent.discover();
+
+  assert.deepEqual(discovered.manifest.files, []);
+  assert.deepEqual(discovered.detectedStack, []);
+});
+
+test('workspace read rejects a 2 MiB file before reading its contents', t => {
+  const root = createProject(t);
+  const filePath = path.join(root, 'large.txt');
+  fs.writeFileSync(filePath, Buffer.alloc(2 * 1024 * 1024, 0x61));
+  const policy = new WorkspacePolicy({ allowedRoot: root, allowRead: true });
+  const originalReadFileSync = fs.readFileSync;
+  let contentRead = false;
+
+  fs.readFileSync = function (...args) {
+    if (typeof args[0] === 'number') contentRead = true;
+    return originalReadFileSync.apply(this, args);
+  };
+
+  try {
+    assert.throws(() => policy.readFile('large.txt'), error => {
+      assert.equal(error.code, 'WORKSPACE_FILE_TOO_LARGE');
+      assert.match(error.message, /large\.txt/);
+      assert.match(error.message, /2097152/);
+      assert.match(error.message, /1048576/);
+      return true;
+    });
+    assert.equal(contentRead, false);
+  } finally {
+    fs.readFileSync = originalReadFileSync;
+  }
+});
+
+test('ordinary AGENT.md remains available to discovery and audit', async t => {
+  const root = createProject(t);
+  fs.writeFileSync(path.join(root, 'AGENT.md'), '# Project instructions');
+
+  const agent = new ProjectBuilderAgent({ projectRoot: root });
+  const discovered = await agent.discover();
+  const audit = await agent.audit();
+
+  assert.deepEqual(discovered.instructions, ['AGENT.md']);
+  assert.deepEqual(discovered.instructionSkips, []);
+  assert.equal(audit.agentInstructions, '# Project instructions');
+  assert.equal(audit.audit.instructionFileDetected, true);
+});

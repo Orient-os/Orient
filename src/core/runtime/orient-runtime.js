@@ -374,9 +374,8 @@ class OrientRuntime {
     this.approvalRecoveryPromise = operation;
     try {
       return await operation;
-    } catch (error) {
+    } finally {
       if (this.approvalRecoveryPromise === operation) this.approvalRecoveryPromise = null;
-      throw error;
     }
   }
 

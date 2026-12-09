@@ -3,6 +3,8 @@ const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
 
+const MAX_JOURNAL_BYTES = 1024 * 1024;
+
 function syncDirectory(directory) {
   let fd;
   try {
@@ -56,53 +58,322 @@ class MemoryTransactionCoordinator {
     fs.mkdirSync(path.dirname(this.journalFile), { recursive: true });
   }
 
-  readJournal() {
+  readJournal({ maxBytes = MAX_JOURNAL_BYTES } = {}) {
+    let descriptor;
     try {
-      const journal = JSON.parse(fs.readFileSync(this.journalFile, 'utf8'));
-      if (journal.version !== 1 || !['prepared', 'committed'].includes(journal.phase) ||
-          !Array.isArray(journal.snapshots) || journal.snapshots.length !== this.files.length ||
-          journal.snapshots.some((item, index) => item.path !== this.files[index] ||
-            typeof item.exists !== 'boolean' ||
-            (item.exists && typeof item.content !== 'string'))) {
-        throw new Error('journal schema or target paths are invalid');
-      }
-      return journal;
+      descriptor = fs.openSync(this.journalFile,
+        fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
     } catch (error) {
       if (error.code === 'ENOENT') return null;
-      const corrupt = new Error(`Memory transaction journal is unreadable; refusing startup: ${error.message}`);
+      const corrupt = new Error('Memory transaction journal cannot be opened safely; refusing recovery');
       corrupt.code = 'MEMORY_TRANSACTION_JOURNAL_CORRUPT';
       corrupt.cause = error;
       throw corrupt;
     }
+    try {
+      const stat = fs.fstatSync(descriptor);
+      if (!stat.isFile() || stat.nlink !== 1 ||
+          (typeof process.getuid === 'function' && stat.uid !== process.getuid())) {
+        const unsafe = new Error('Memory transaction journal failed file type or ownership verification');
+        unsafe.code = 'MEMORY_TRANSACTION_JOURNAL_CORRUPT';
+        throw unsafe;
+      }
+      if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || stat.size > maxBytes) {
+        const oversized = new Error('Memory transaction journal exceeds the permitted read limit. Preserve a full copy of the data directory and use orient-data memory-journal recover --confirm-recovery RECOVER-ORIENT-MEMORY-JOURNAL --reason "..." for explicit recovery.');
+        oversized.code = 'MEMORY_TRANSACTION_JOURNAL_TOO_LARGE';
+        throw oversized;
+      }
+      const bytes = fs.readFileSync(descriptor);
+      const after = fs.fstatSync(descriptor);
+      const pathStat = fs.lstatSync(this.journalFile);
+      if (after.dev !== stat.dev || after.ino !== stat.ino || after.size !== stat.size ||
+          after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs ||
+          bytes.length !== stat.size || pathStat.dev !== stat.dev || pathStat.ino !== stat.ino ||
+          pathStat.size !== stat.size || pathStat.mtimeMs !== stat.mtimeMs ||
+          pathStat.ctimeMs !== stat.ctimeMs) {
+        const changed = new Error('Memory transaction journal changed while it was being read');
+        changed.code = 'MEMORY_TRANSACTION_JOURNAL_CHANGED';
+        throw changed;
+      }
+      const journal = JSON.parse(bytes.toString('utf8'));
+      const commonValid = journal && typeof journal === 'object' && !Array.isArray(journal) &&
+        ['prepared', 'committed', 'recovered'].includes(journal.phase) &&
+        Array.isArray(journal.snapshots) && journal.snapshots.length === this.files.length;
+      const v1Valid = journal.version === 1 && ['prepared', 'committed'].includes(journal.phase) &&
+        journal.snapshots.every((item, index) => item && item.path === this.files[index] &&
+          typeof item.exists === 'boolean' && (!item.exists || typeof item.content === 'string'));
+      const v2Valid = journal.version === 2 &&
+        journal.snapshots.every((item, index) => item && item.path === this.files[index] &&
+          typeof item.exists === 'boolean' && Number.isSafeInteger(item.bytes) && item.bytes >= 0 &&
+          typeof item.sha256 === 'string' && /^[a-f0-9]{64}$/.test(item.sha256) &&
+          typeof item.preimageFile === 'string' && (item.exists || item.bytes === 0));
+      if (!commonValid || (!v1Valid && !v2Valid)) throw new Error('journal schema or target paths are invalid');
+      return journal;
+    } catch (error) {
+      if (error.code === 'ENOENT') {
+        const changed = new Error('Memory transaction journal disappeared while it was being read');
+        changed.code = 'MEMORY_TRANSACTION_JOURNAL_CHANGED';
+        throw changed;
+      }
+      if (['MEMORY_TRANSACTION_JOURNAL_TOO_LARGE', 'MEMORY_TRANSACTION_JOURNAL_CHANGED'].includes(error.code)) throw error;
+      const corrupt = new Error(`Memory transaction journal is unreadable; refusing startup: ${error.message}`);
+      corrupt.code = 'MEMORY_TRANSACTION_JOURNAL_CORRUPT';
+      corrupt.cause = error;
+      throw corrupt;
+    } finally { fs.closeSync(descriptor); }
   }
 
-  _recoverUnlocked() {
-    const journal = this.readJournal();
-    if (!journal) return { recovered: false, phase: null };
-    if (journal.phase === 'prepared') {
+  cleanupOrphanPreimages() {
+    const directory = path.dirname(this.journalFile);
+    const journalName = path.basename(this.journalFile);
+    const preimagePrefix = journalName + '.before.';
+    const journalTemporaryPrefix = journalName + '.txn.';
+    const isGeneratedTemporary = suffix => {
+      const parts = suffix.split('.');
+      return parts.length === 2 && /^[0-9]+$/.test(parts[0]) &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(parts[1]);
+    };
+    const isRecognizedPreimage = name => {
+      if (!name.startsWith(preimagePrefix)) return false;
+      const suffix = name.slice(preimagePrefix.length);
+      if (suffix === '0' || suffix === '1') return true;
+      const parts = suffix.split('.');
+      return parts.length === 4 && (parts[0] === '0' || parts[0] === '1') &&
+        parts[1] === 'txn' && /^[0-9]+$/.test(parts[2]) &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(parts[3]);
+    };
+    const unsafe = (code, detail, artifactPath) => {
+      const error = new Error(
+        'An orphaned memory transaction artifact is unsafe (' + detail + '): ' +
+        artifactPath + '. Preserve a complete copy of the data directory and inspect it before taking recovery action.'
+      );
+      error.code = code;
+      throw error;
+    };
+
+    // Directory hardening is intentionally conditional: ordinary memory
+    // access must not fail because the data directory has restrictive or
+    // permissive modes when there are no orphan artifacts to inspect.
+    const names = fs.readdirSync(directory);
+    const candidates = [];
+    for (const name of names) {
+      const filePath = path.join(directory, name);
+      if (name.startsWith(preimagePrefix)) {
+        if (!isRecognizedPreimage(name)) {
+          unsafe('MEMORY_TRANSACTION_ORPHAN_PREIMAGE_UNSAFE',
+            'unrecognized before-image-prefixed filename', filePath);
+        }
+        candidates.push({
+          name, filePath, errorCode: 'MEMORY_TRANSACTION_ORPHAN_PREIMAGE_UNSAFE'
+        });
+      } else if (name.startsWith(journalTemporaryPrefix)) {
+        if (!isGeneratedTemporary(name.slice(journalTemporaryPrefix.length))) {
+          unsafe('MEMORY_TRANSACTION_JOURNAL_TEMP_UNSAFE',
+            'unrecognized journal temporary filename', filePath);
+        }
+        candidates.push({
+          name, filePath, errorCode: 'MEMORY_TRANSACTION_JOURNAL_TEMP_UNSAFE'
+        });
+      }
+    }
+    if (candidates.length === 0) return;
+
+    const directoryErrorCode = candidates[0].errorCode;
+    let directoryStat;
+    try { directoryStat = fs.lstatSync(directory); }
+    catch (error) {
+      unsafe(directoryErrorCode, 'artifact directory cannot be inspected: ' + error.code, directory);
+    }
+    if (!directoryStat.isDirectory() ||
+        (typeof process.getuid === 'function' && directoryStat.uid !== process.getuid()) ||
+        (process.platform !== 'win32' && (directoryStat.mode & 0o022) !== 0)) {
+      unsafe(directoryErrorCode,
+        'artifact directory type, ownership, or write permissions are unsafe', directory);
+    }
+
+    const currentDirectoryStat = fs.lstatSync(directory);
+    if (currentDirectoryStat.dev !== directoryStat.dev || currentDirectoryStat.ino !== directoryStat.ino) {
+      unsafe(directoryErrorCode, 'artifact directory identity changed during inspection', directory);
+    }
+
+    const opened = [];
+    try {
+      for (const candidate of candidates) {
+        let descriptor;
+        try {
+          descriptor = fs.openSync(candidate.filePath,
+            fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+        } catch (error) {
+          if (error.code === 'ENOENT') continue;
+          unsafe(candidate.errorCode,
+            'artifact could not be opened without following links: ' + error.code,
+            candidate.filePath);
+        }
+        try {
+          const stat = fs.fstatSync(descriptor);
+          const pathStat = fs.lstatSync(candidate.filePath);
+          if (!stat.isFile() || stat.nlink !== 1 ||
+              (typeof process.getuid === 'function' && stat.uid !== process.getuid()) ||
+              (process.platform !== 'win32' && (stat.mode & 0o077) !== 0) ||
+              pathStat.dev !== stat.dev || pathStat.ino !== stat.ino) {
+            unsafe(candidate.errorCode,
+              'artifact type, ownership, permissions, link count, or identity did not match',
+              candidate.filePath);
+          }
+          opened.push({
+            filePath: candidate.filePath, descriptor,
+            dev: stat.dev, ino: stat.ino, errorCode: candidate.errorCode
+          });
+        } catch (error) {
+          fs.closeSync(descriptor);
+          throw error;
+        }
+      }
+
+      // Validate every descriptor and path identity before the first unlink.
+      for (const item of opened) {
+        let current;
+        try { current = fs.lstatSync(item.filePath); }
+        catch (error) {
+          unsafe(item.errorCode, 'artifact path changed before cleanup: ' + error.code, item.filePath);
+        }
+        if (!current.isFile() || current.dev !== item.dev || current.ino !== item.ino) {
+          unsafe(item.errorCode, 'artifact path identity changed before cleanup', item.filePath);
+        }
+      }
+
+      for (const item of opened) {
+        const latestDirectoryStat = fs.lstatSync(directory);
+        if (!latestDirectoryStat.isDirectory() ||
+            latestDirectoryStat.dev !== directoryStat.dev ||
+            latestDirectoryStat.ino !== directoryStat.ino) {
+          unsafe(item.errorCode, 'artifact directory identity changed during cleanup', directory);
+        }
+        let current;
+        try { current = fs.lstatSync(item.filePath); }
+        catch (error) {
+          unsafe(item.errorCode, 'artifact path changed during cleanup: ' + error.code, item.filePath);
+        }
+        if (!current.isFile() || current.dev !== item.dev || current.ino !== item.ino) {
+          unsafe(item.errorCode, 'artifact path identity changed during cleanup', item.filePath);
+        }
+        fs.unlinkSync(item.filePath);
+        syncDirectory(directory);
+      }
+    } finally {
+      for (const item of opened) fs.closeSync(item.descriptor);
+    }
+  }
+
+  readPreimage(snapshot, index) {
+    const expectedPath = `${this.journalFile}.before.${index}`;
+    const invalid = detail => {
+      const error = new Error('A memory transaction pre-image is invalid (' + detail + '). Preserve a complete copy of the data directory and run orient-data restore inspect --json before attempting recovery; no memory or audit files were changed.');
+      error.code = 'MEMORY_TRANSACTION_JOURNAL_PREIMAGE_INVALID';
+      throw error;
+    };
+    if (snapshot.preimageFile !== expectedPath) invalid('unexpected pre-image path');
+    let descriptor;
+    try {
+      descriptor = fs.openSync(expectedPath,
+        fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+    } catch (error) { invalid('pre-image could not be opened safely: ' + error.code); }
+    try {
+      const stat = fs.fstatSync(descriptor);
+      if (!stat.isFile() || stat.nlink !== 1 ||
+          (typeof process.getuid === 'function' && stat.uid !== process.getuid()) ||
+          stat.size !== snapshot.bytes) invalid('pre-image type, link count, owner, or size did not match the journal');
+      const bytes = fs.readFileSync(descriptor);
+      const after = fs.fstatSync(descriptor);
+      const pathStat = fs.lstatSync(expectedPath);
+      if (after.dev !== stat.dev || after.ino !== stat.ino || after.size !== stat.size ||
+          after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs ||
+          bytes.length !== snapshot.bytes || pathStat.dev !== stat.dev || pathStat.ino !== stat.ino ||
+          pathStat.size !== stat.size || pathStat.mtimeMs !== stat.mtimeMs ||
+          pathStat.ctimeMs !== stat.ctimeMs ||
+          crypto.createHash('sha256').update(bytes).digest('hex') !== snapshot.sha256) {
+        invalid('pre-image changed or its SHA-256 did not match');
+      }
+      return bytes;
+    } catch (error) {
+      if (error.code === 'MEMORY_TRANSACTION_JOURNAL_PREIMAGE_INVALID') throw error;
+      invalid('pre-image verification failed: ' + error.code);
+    } finally { fs.closeSync(descriptor); }
+  }
+
+  cleanupPreimages(journal) {
+    for (let index = 0; index < journal.snapshots.length; index += 1) {
+      const expectedPath = `${this.journalFile}.before.${index}`;
+      if (journal.snapshots[index].preimageFile !== expectedPath) {
+        const error = new Error('A memory transaction pre-image is invalid. Preserve a complete copy of the data directory and run orient-data restore inspect --json; no memory or audit files were changed.');
+        error.code = 'MEMORY_TRANSACTION_JOURNAL_PREIMAGE_INVALID';
+        throw error;
+      }
+      let descriptor;
+      try {
+        descriptor = fs.openSync(expectedPath,
+          fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+      } catch (error) {
+        if (error.code === 'ENOENT') continue;
+        const invalid = new Error('A memory transaction pre-image is invalid. Preserve a complete copy of the data directory and run orient-data restore inspect --json; no memory or audit files were changed.');
+        invalid.code = 'MEMORY_TRANSACTION_JOURNAL_PREIMAGE_INVALID';
+        throw invalid;
+      }
+      try {
+        const stat = fs.fstatSync(descriptor), pathStat = fs.lstatSync(expectedPath);
+        if (!stat.isFile() || stat.nlink !== 1 ||
+            (typeof process.getuid === 'function' && stat.uid !== process.getuid()) ||
+            pathStat.dev !== stat.dev || pathStat.ino !== stat.ino) {
+          const invalid = new Error('A memory transaction pre-image is invalid. Preserve a complete copy of the data directory and run orient-data restore inspect --json; no memory or audit files were changed.');
+          invalid.code = 'MEMORY_TRANSACTION_JOURNAL_PREIMAGE_INVALID';
+          throw invalid;
+        }
+      } finally { fs.closeSync(descriptor); }
+      fs.unlinkSync(expectedPath);
+      syncDirectory(path.dirname(expectedPath));
+    }
+  }
+
+  _recoverUnlocked({ maxJournalBytes = MAX_JOURNAL_BYTES } = {}) {
+    const journal = this.readJournal({ maxBytes: maxJournalBytes });
+    if (!journal) {
+      this.cleanupOrphanPreimages();
+      return { recovered: false, phase: null };
+    }
+    const originalPhase = journal.phase;
+    if (journal.version === 1 && journal.phase === 'prepared') {
       for (const snapshot of journal.snapshots) {
         if (snapshot.exists) atomicWrite(snapshot.path, snapshot.content);
         else {
-          try {
-            fs.unlinkSync(snapshot.path);
-            syncDirectory(path.dirname(snapshot.path));
-          } catch (error) {
-            if (error.code !== 'ENOENT') throw error;
-          }
+          try { fs.unlinkSync(snapshot.path); syncDirectory(path.dirname(snapshot.path)); }
+          catch (error) { if (error.code !== 'ENOENT') throw error; }
         }
       }
+    } else if (journal.version === 2 && journal.phase === 'prepared') {
+      const beforeImages = journal.snapshots.map((snapshot, index) => this.readPreimage(snapshot, index));
+      for (let index = 0; index < journal.snapshots.length; index += 1) {
+        const snapshot = journal.snapshots[index];
+        if (snapshot.exists) atomicWrite(snapshot.path, beforeImages[index]);
+        else {
+          try { fs.unlinkSync(snapshot.path); syncDirectory(path.dirname(snapshot.path)); }
+          catch (error) { if (error.code !== 'ENOENT') throw error; }
+        }
+      }
+      journal.phase = 'recovered';
+      this.writeJournal(journal);
     }
+    if (journal.version === 2) this.cleanupPreimages(journal);
     fs.unlinkSync(this.journalFile);
     syncDirectory(path.dirname(this.journalFile));
-    return { recovered: true, phase: journal.phase };
+    return { recovered: true, phase: originalPhase };
   }
 
   // Startup recovery must participate in the same inter-process lock as writes;
   // otherwise a second process could roll back a transaction that is still live.
-  recover() {
+  recover({ maxJournalBytes = MAX_JOURNAL_BYTES } = {}) {
     const owner = this.acquireLock();
     try {
-      return this._recoverUnlocked();
+      return this._recoverUnlocked({ maxJournalBytes });
     } finally {
       this.releaseLock(owner);
     }
@@ -317,7 +588,13 @@ class MemoryTransactionCoordinator {
   }
 
   writeJournal(journal) {
-    atomicWrite(this.journalFile, JSON.stringify(journal, null, 2) + '\n');
+    const bytes = Buffer.from(JSON.stringify(journal, null, 2) + '\n', 'utf8');
+    if (bytes.length > MAX_JOURNAL_BYTES) {
+      const oversized = new Error('Memory transaction journal exceeds the startup recovery limit');
+      oversized.code = 'MEMORY_TRANSACTION_JOURNAL_TOO_LARGE';
+      throw oversized;
+    }
+    atomicWrite(this.journalFile, bytes);
   }
 
   read(operation) {
@@ -367,15 +644,24 @@ class MemoryTransactionCoordinator {
     const owner = this.acquireLock();
     try {
       this._recoverUnlocked();
-      const snapshots = this.files.map(filePath => {
-        try { return { path: filePath, exists: true, content: fs.readFileSync(filePath, 'utf8') }; }
+      const snapshots = this.files.map((filePath, index) => {
+        let content, exists = true;
+        try { content = fs.readFileSync(filePath); }
         catch (error) {
-          if (error.code === 'ENOENT') return { path: filePath, exists: false };
-          throw error;
+          if (error.code !== 'ENOENT') throw error;
+          exists = false;
+          content = Buffer.alloc(0);
         }
+        const preimageFile = `${this.journalFile}.before.${index}`;
+        atomicWrite(preimageFile, content);
+        return {
+          path: filePath, exists, bytes: content.length,
+          sha256: crypto.createHash('sha256').update(content).digest('hex'),
+          preimageFile
+        };
       });
       const journal = {
-        version: 1, id: crypto.randomUUID(), phase: 'prepared',
+        version: 2, id: crypto.randomUUID(), phase: 'prepared',
         createdAt: new Date().toISOString(), snapshots
       };
       this.writeJournal(journal);
@@ -405,5 +691,7 @@ class MemoryTransactionCoordinator {
     }
   }
 }
+
+MemoryTransactionCoordinator.MAX_JOURNAL_BYTES = MAX_JOURNAL_BYTES;
 
 module.exports = MemoryTransactionCoordinator;

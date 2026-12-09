@@ -1,6 +1,6 @@
 # ORIENT User Data Restore v1
 
-**Status:** User Data Restore v1 and the restore temporary-ownership/platform hardening in PR #437 are merged. The pre-first-active-journal orphan temporary described below remains a known limitation; no self-service recovery is implemented or supported for that condition.
+**Status:** User Data Restore v1 and the restore temporary-ownership/platform hardening in PR #437 are merged. The restore pre-first-active-journal orphan temporary described below remains a known limitation; no self-service recovery is implemented or supported for that condition.
 
 ## Supported environment
 
@@ -34,6 +34,22 @@ From the target checkout:
 The inspection command is read-only. It reports the active restore and memory-transaction journal paths, their presence, and whether both journals conflict. If a restore journal is present, it also validates and reports its state and target metadata when possible. It does not recover, delete, rename, or repair journals.
 
 The restore command requires a real interactive TTY. Passwords are never accepted through command-line arguments, environment variables, or piped standard input, and the prompt does not echo the password. A non-TTY invocation is rejected before data-file access.
+
+### Memory transaction journal recovery
+
+This is a separate operation from User Data Restore. It recovers the JSON memory/audit transaction journal; it does not inspect or repair restore journals. A corrupt memory journal or invalid before-image cannot be repaired by this command and causes recovery to fail closed.
+
+Before running it, stop the Runtime, standalone website, workers, and every other ORIENT writer. Preserve a protected offline copy of the complete data directory. The command also acquires the shared maintenance lock, which coordinates cooperating ORIENT processes but cannot stop an external writer that ignores the lock.
+
+From the target checkout on native Linux with JSON persistence, run:
+
+    npm run orient-data -- memory-journal recover --confirm-recovery RECOVER-ORIENT-MEMORY-JOURNAL --reason "Explain why recovery is required"
+
+The exact confirmation token is required; a wrong token is rejected before data files are read or changed. The reason must be non-empty and no longer than 1024 characters. This command is JSON-persistence-only and accepts a memory transaction journal up to 256 MiB for explicit recovery. Normal startup continues to enforce the 1 MiB journal limit.
+
+A valid prepared journal is rolled back from its verified before-images; a committed journal is finalized. Version-1 journals remain supported. Version-2 before-images are opened without following symlinks and verified for file type, ownership, link count, size, stable identity, and SHA-256 before any live memory or audit file is changed. If the journal or any before-image is invalid, recovery fails closed; do not delete, rename, or edit the journal or sidecars manually. Preserve the data directory and escalate for a separately reviewed recovery procedure.
+
+If no journal exists, the command reports that no journal was recovered. The same orphan cleanup also runs automatically under the memory transaction lock during normal application memory reads, reconciliation reads, and writes whenever those paths check for an abandoned transaction; it is not limited to this command. The cleanup removes only recognized orphan .before.0 / .before.1 sidecars, their exact atomic-write temporary names (.before.N.txn.PID.UUID), and the exact journal atomic-write temporary name (.txn.PID.UUID). Every candidate is validated as a private, single-link regular file owned by the current user, and all candidates are checked before the first deletion. Unexpected names, symlinks, hard links, unsafe permissions, or changed identities are preserved and cause a fail-closed error that identifies the offending path. In particular, any unrecognized filename beginning with memory-transaction-journal.json.before. must be moved outside the data directory after ORIENT is stopped and a protected copy is preserved; do not delete or rename it while ORIENT is running. Unrecognized journal .txn. temporaries are likewise preserved and reported. Directory ownership and write-permission checks are performed only when matching orphan candidates exist, so an otherwise empty directory does not block ordinary memory access. This cleanup does not touch the live memory or audit files.
 
 ## Archive and ownership contract
 

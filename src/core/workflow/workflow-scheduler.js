@@ -181,7 +181,8 @@ class WorkflowScheduler {
     const persisted = this.workflowRepository.findAll({ tenantId: this.tenantId });
 
     for (const payload of persisted) {
-      if (!payload || ['COMPLETED', 'FAILED', 'CANCELLED'].includes(payload.state)) {
+      if (!payload || ['COMPLETED', 'FAILED', 'CANCELLED'].includes(payload.state) ||
+          payload.metadata?.approvalBlocked === true) {
         continue;
       }
 

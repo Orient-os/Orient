@@ -118,11 +118,13 @@ test('hash-only reads process larger files without materializing their contents'
   fs.writeFileSync(path.join(root, 'large-source.js'), source);
   const policy = new WorkspacePolicy({ allowedRoot: root, allowRead: true });
   const originalReadSync = fs.readSync;
-  let contentRead = false;
+  let readCalls = 0;
+  let maxReadLength = 0;
 
-  fs.readSync = function (...args) {
-    contentRead = true;
-    return originalReadSync.apply(this, args);
+  fs.readSync = function (fd, buffer, offset, length, ...args) {
+    readCalls += 1;
+    maxReadLength = Math.max(maxReadLength, length);
+    return originalReadSync.call(this, fd, buffer, offset, length, ...args);
   };
 
   try {
@@ -131,7 +133,8 @@ test('hash-only reads process larger files without materializing their contents'
       hashOnly: true
     });
     assert.equal(digest, crypto.createHash('sha256').update(source).digest('hex'));
-    assert.equal(contentRead, false);
+    assert.ok(readCalls > 1, 'hash-only reads must consume the file through repeated descriptor reads');
+    assert.ok(maxReadLength <= 64 * 1024, 'hash-only reads must remain within the fixed chunk size');
   } finally {
     fs.readSync = originalReadSync;
   }

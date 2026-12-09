@@ -1,0 +1,125 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const OrientRuntime = require('../../../../src/core/runtime/orient-runtime');
+
+function fixture(shared, userId = 'local') {
+  const runtime = new OrientRuntime({
+    toolRegistry: { requireAuthorization() {} },
+    agentOrchestrator: { async plan() { return { plan: { steps: [] }, validation: { valid: true, steps: [] } }; } },
+    tenantId: 'tenant-a', userId
+  });
+  Object.assign(runtime, {
+    lifecycleState: 'CREATED', ready: false, startPromise: null, startFailure: null,
+    tenantId: 'tenant-a', persistence: null, persistenceCapabilities: null,
+    infrastructureCoordinator: { async start() { return { started: true, recovered: 0 }; } },
+    workflowRepository: {
+      async findAll({ tenantId } = {}) {
+        return tenantId === 'tenant-a' && shared.workflow.metadata.approvalBlocked
+          ? [{ ...shared.workflow, metadata: { ...shared.workflow.metadata } }] : [];
+      }
+    },
+    approvalService: {
+      async listForExecution({ executionId, tenantId }) {
+        return shared.approval.executionId === executionId && shared.approval.tenantId === tenantId
+          ? [{ ...shared.approval }] : [];
+      },
+      async decide({ approvalId, executionId, decision, actorId }) {
+        shared.approval.decision = { status: decision, actorId };
+        return { approvalId, executionId, decision: shared.approval.decision };
+      },
+      async getApprovedForExecution({ approvalId, executionId, tenantId }) {
+        const a = shared.approval;
+        return a.approvalId === approvalId && a.executionId === executionId &&
+          a.tenantId === tenantId && a.decision?.status === 'approved' && !a.used ? { ...a } : null;
+      }
+    },
+    requestExecutionCoordinator: {
+      async resume(executionId, options) {
+        shared.resumeCalls++;
+        shared.resumeOptions.push({ executionId, options });
+        return { execution: { executionId, status: 'completed' }, result: { ok: true } };
+      }
+    },
+    workflowExecutionCoordinator: {
+      async reconcileApprovalResume(_id, result) {
+        if (result.execution.status === 'completed') {
+          shared.workflow.state = 'COMPLETED';
+          shared.workflow.metadata.approvalBlocked = false;
+          shared.workflow.metadata.approvalDecisionStatus = 'approved';
+        }
+        return true;
+      }
+    },
+    assertReady() {}, requirePersistenceCapability() {}
+  });
+  return runtime;
+}
+function state() {
+  return {
+    approval: { approvalId: 'approval-a', executionId: 'execution-a', tenantId: 'tenant-a', decision: null, used: false },
+    workflow: { workflowId: 'workflow-a', tenantId: 'tenant-a', userId: 'local', state: 'WAITING',
+      metadata: { approvalBlocked: true, approvalExecutionId: 'execution-a', approvalId: 'approval-a' } },
+    resumeCalls: 0, resumeOptions: []
+  };
+}
+
+test('startup resumes an approved workflow stranded by interruption once and reaches terminal state', async () => {
+  const shared = state();
+  const beforeCrash = fixture(shared);
+  beforeCrash.lifecycleState = 'READY';
+  await beforeCrash.decideApproval({ approvalId: 'approval-a', executionId: 'execution-a', decision: 'approved', actorId: 'owner-a' });
+  assert.equal(shared.approval.decision.status, 'approved');
+  assert.equal(shared.workflow.metadata.approvalBlocked, true);
+  assert.equal(shared.resumeCalls, 0);
+
+  await fixture(shared).start();
+  assert.equal(shared.resumeCalls, 1);
+  assert.equal(shared.resumeOptions[0].options.approval.approvalId, 'approval-a');
+  assert.equal(shared.workflow.state, 'COMPLETED');
+  assert.equal(shared.workflow.metadata.approvalBlocked, false);
+
+  await fixture(shared).start();
+  assert.equal(shared.resumeCalls, 1);
+});
+
+test('normal approval followed by explicit resume still executes exactly once', async () => {
+  const shared = state();
+  const runtime = fixture(shared);
+  runtime.lifecycleState = 'READY';
+  await runtime.decideApproval({ approvalId: 'approval-a', executionId: 'execution-a', decision: 'approved', actorId: 'owner-a' });
+  const result = await runtime.resume('execution-a', { approval: { approvalId: 'approval-a' } });
+  assert.equal(result.execution.status, 'completed');
+  assert.equal(shared.resumeCalls, 1);
+  assert.equal(shared.workflow.metadata.approvalBlocked, false);
+});
+
+test('startup does not recover an approval belonging to another runtime user', async () => {
+  const shared = state();
+  shared.workflow.userId = 'user-b';
+  await fixture(shared, 'user-a').start();
+  assert.equal(shared.resumeCalls, 0);
+  assert.equal(shared.workflow.metadata.approvalBlocked, true);
+});
+
+test('already-ready Runtime startup still performs the approval recovery pass', async () => {
+  const shared = state();
+  const ownerRuntime = fixture(shared);
+  ownerRuntime.lifecycleState = 'READY';
+  await ownerRuntime.decideApproval({ approvalId: 'approval-a', executionId: 'execution-a', decision: 'approved', actorId: 'owner-a' });
+
+  const restarted = fixture(shared);
+  restarted.lifecycleState = 'READY';
+  await restarted.start();
+  assert.equal(shared.resumeCalls, 1);
+  assert.equal(shared.workflow.metadata.approvalBlocked, false);
+});
+
+test('recovery sends an already-consumed approved decision through checkpoint idempotency reconciliation', async () => {
+  const shared = state();
+  shared.approval.decision = { status: 'approved', actorId: 'owner-a' };
+  shared.approval.used = true;
+  await fixture(shared).start();
+  assert.equal(shared.resumeCalls, 1);
+  assert.equal(shared.workflow.metadata.approvalBlocked, false);
+});

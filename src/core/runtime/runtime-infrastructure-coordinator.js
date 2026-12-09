@@ -23,31 +23,40 @@ class RuntimeInfrastructureCoordinator {
     maxInputChars = 100000,
     maxToolInputChars = 50000,
     quotaPolicy = null,
-    quotaService = null
+    quotaService = null,
+    deferStartup = false,
+    workflowPersistenceEnabled = true
   } = {}) {
     this.persistence = persistence;
+    this.deferStartup = deferStartup === true;
+    this.started = false;
+    this.startPromise = null;
+    this.startFailure = null;
+    this.ownsWorkflowScheduler = !workflowScheduler;
     this.tenantId = tenantId || 'local';
+    this.workflowPersistenceEnabled = workflowPersistenceEnabled === true;
 
-    this.workflowRepository = persistence?.workflows || null;
-    this.missionEventSink = persistence?.events?.appendMissionEvent
+    this.workflowRepository = this.workflowPersistenceEnabled ? persistence?.workflows || null : null;
+    this.missionEventSink = this.workflowPersistenceEnabled && persistence?.events?.appendMissionEvent
       ? new DurableMissionEventSink({
           eventRepository: persistence.events,
           workflowRepository: this.workflowRepository,
           tenantId: this.tenantId
         })
       : null;
-    this.missionEventRecovery = persistence?.events?.findByAggregateId &&
+    this.missionEventRecovery = this.workflowPersistenceEnabled && persistence?.events?.findByAggregateId &&
       this.workflowRepository?.findById && this.workflowRepository?.repair
       ? new MissionEventRecovery({
           eventRepository: persistence.events,
           workflowRepository: this.workflowRepository
         })
       : null;
-    this.tenantQuotaRepository =
-      persistence?.tenantQuotas ||
+    this.tenantQuotaRepository = this.workflowPersistenceEnabled
+      ? persistence?.tenantQuotas ||
       (persistence?.isAsync && persistence?.db
         ? new PostgresTenantQuotaRepository(persistence.db)
-        : null);
+        : null)
+      : null;
 
     this.tenantQuotaPolicy =
       quotaPolicy instanceof TenantQuotaPolicy || (quotaPolicy && typeof quotaPolicy.toJSON === 'function')
@@ -62,7 +71,7 @@ class RuntimeInfrastructureCoordinator {
 
     this.workflowScheduler =
       workflowScheduler ||
-      (persistence?.isAsync
+      (this.workflowPersistenceEnabled && persistence?.isAsync
         ? new AsyncWorkflowScheduler({
             maxConcurrent,
             maxQueueDepth,
@@ -85,7 +94,7 @@ class RuntimeInfrastructureCoordinator {
             leaseDurationMs,
             tenantId: this.tenantId,
             workflowRepository: this.workflowRepository,
-            leaseStore: persistence?.workflowLeases
+            leaseStore: this.workflowPersistenceEnabled && persistence?.workflowLeases
               ? new WorkflowLeaseStore({
                   repository: persistence.workflowLeases,
                   tenantId: this.tenantId
@@ -112,14 +121,78 @@ class RuntimeInfrastructureCoordinator {
       this.tenantQuotaService.scheduler = this.workflowScheduler;
     }
 
-    this.quotaReady = this.tenantQuotaRepository?.ensureTenant
-      ? this.tenantQuotaRepository.ensureTenant(this.tenantId, this.tenantQuotaPolicy)
-      : Promise.resolve();
+    this.quotaReady = this.deferStartup
+      ? Promise.resolve()
+      : this.tenantQuotaRepository?.ensureTenant
+        ? this.tenantQuotaRepository.ensureTenant(this.tenantId, this.tenantQuotaPolicy)
+        : Promise.resolve();
 
-    this.recoveryReady =
-      !workflowScheduler && !persistence?.isAsync && this.workflowRepository?.findAll
+    this.recoveryReady = this.deferStartup
+      ? Promise.resolve(0)
+      : !workflowScheduler && !persistence?.isAsync && this.workflowRepository?.findAll
         ? Promise.resolve(this.workflowScheduler.recoverPersisted())
         : Promise.resolve(0);
+
+    if (!this.deferStartup) this.started = true;
+  }
+
+  start() {
+    if (this.startFailure) return Promise.reject(this.startFailure);
+    if (this.started) return Promise.resolve(this.recoveryReady).then(recovered => ({ started: true, recovered }));
+    if (this.startPromise) return this.startPromise;
+
+    const operation = (async () => {
+      // Tenant quota initialization is an idempotent upsert. A failure before
+      // workflow recovery begins is therefore safe to retry on this coordinator.
+      this.quotaReady = this.tenantQuotaRepository?.ensureTenant
+        ? Promise.resolve().then(() => this.tenantQuotaRepository.ensureTenant(this.tenantId, this.tenantQuotaPolicy))
+        : Promise.resolve();
+      await this.quotaReady;
+
+      const shouldRecoverPersistedWorkflows =
+        this.ownsWorkflowScheduler && !this.workflowScheduler?.async && this.workflowRepository?.findAll;
+
+      if (!shouldRecoverPersistedWorkflows) {
+        this.recoveryReady = Promise.resolve(0);
+        this.started = true;
+        return { started: true, recovered: 0 };
+      }
+
+      // Recovery may mutate durable workflow state and in-memory scheduler
+      // queues incrementally. Once entered, an unknown partial failure cannot
+      // be retried safely on this coordinator.
+      try {
+        this.recoveryReady = Promise.resolve().then(() => this.workflowScheduler.recoverPersisted());
+        const recovered = await this.recoveryReady;
+        this.started = true;
+        return { started: true, recovered };
+      } catch (cause) {
+        const error = new Error(
+          'Workflow persistence recovery failed after partial side effects. ' +
+          'This coordinator is permanently failed and cannot be restarted. ' +
+          'Discard the current Runtime and create a new Runtime. The application process must be ' +
+          'restarted before resuming work; do not retry on this coordinator.'
+        );
+        error.name = 'PersistenceRecoveryPartialFailure';
+        error.code = 'PERSISTENCE_RECOVERY_PARTIAL_FAILURE';
+        error.phase = 'runtime-startup';
+        error.retryable = false;
+        error.tenantId = this.tenantId;
+        error.cause = cause;
+        this.startFailure = error;
+        throw error;
+      }
+    })();
+
+    this.startPromise = operation;
+    operation.catch(() => {
+      // Only failures before workflow recovery starts are retryable. Keep the
+      // rejected operation and terminal diagnostic after a recovery failure.
+      if (this.startPromise === operation && !this.startFailure) {
+        this.startPromise = null;
+      }
+    });
+    return operation;
   }
 
   shutdown(options = {}) {

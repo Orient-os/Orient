@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { applyEventDataPolicy } = require('../security/event-data-policy');
 
 const TYPE_MAP = Object.freeze({
   'workflow.step.started': 'workflow.step.running',
@@ -32,7 +33,7 @@ class DurableMissionEventSink {
       executionId: instance.workflowId,
       type,
       timestamp: timestamp || new Date(this.clock()).toISOString(),
-      data: { ...data, tenantId: instance.tenantId || this.tenantId }
+      data: applyEventDataPolicy(type, { ...data, tenantId: instance.tenantId || this.tenantId })
     };
   }
 

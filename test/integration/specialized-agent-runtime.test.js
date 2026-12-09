@@ -22,6 +22,7 @@ test('specialized agent completes a real end-to-end model-planned task through c
     policy: new ModelRoutingPolicy({
       agentRegistry: registry
     }).asFunction(),
+    consentGate: () => false,
     providers: [
       {
         id: 'test.local',

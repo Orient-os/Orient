@@ -1543,6 +1543,58 @@ test('PostgreSQL durable mission events serialize aggregate sequences and isolat
 });
 
 
+test('PostgreSQL mission event identity is idempotent and cannot be rebound across tenants', async t => {
+  await persistence.initialize();
+  const tenantA = 'mission-idempotency-a-' + randomUUID();
+  const tenantB = 'mission-idempotency-b-' + randomUUID();
+  const aggregateId = 'mission-idempotency-' + randomUUID();
+  const eventId = randomUUID();
+  const event = {
+    id: eventId,
+    aggregateId,
+    executionId: aggregateId,
+    type: 'workflow.state.changed',
+    timestamp: new Date().toISOString(),
+    data: { tenantId: tenantA, state: 'QUEUED' }
+  };
+  t.after(async () => {
+    await pool.query('DELETE FROM events WHERE event_id=$1', [eventId]);
+  });
+
+  const first = await persistence.events.appendMissionEvent(event, { tenantId: tenantA });
+  const replay = await persistence.events.appendMissionEvent(event, { tenantId: tenantA });
+  assert.equal(first.id, eventId);
+  assert.equal(replay.id, first.id);
+  assert.equal(replay.sequence, first.sequence);
+  assert.deepEqual(replay.data, first.data);
+
+  await assert.rejects(
+    persistence.events.appendMissionEvent({
+      ...event,
+      data: { tenantId: tenantA, state: 'COMPLETED' }
+    }, { tenantId: tenantA }),
+    error => error.code === 'MISSION_EVENT_ID_CONFLICT'
+  );
+
+  await assert.rejects(
+    persistence.events.appendMissionEvent({
+      ...event,
+      data: { tenantId: tenantB, state: 'QUEUED' }
+    }, { tenantId: tenantB }),
+    error => error.code === 'MISSION_EVENT_ID_CONFLICT'
+  );
+
+  const stored = await pool.query(
+    'SELECT tenant_id, aggregate_id, sequence FROM events WHERE event_id=$1',
+    [eventId]
+  );
+  assert.equal(stored.rowCount, 1);
+  assert.equal(stored.rows[0].tenant_id, tenantA);
+  assert.equal(stored.rows[0].aggregate_id, aggregateId);
+  assert.equal(Number(stored.rows[0].sequence), first.sequence);
+});
+
+
 test('PostgreSQL workflow outbox is tenant-scoped and acknowledges under row lock', async t => {
   await persistence.initialize();
   const tenantId = 'outbox-tenant-' + randomUUID();
@@ -1861,3 +1913,199 @@ test('PostgreSQL owner workflow writes reject active worker dispatch claims', as
   }
 });
 
+
+
+test('PostgreSQL terminal execution snapshots are immutable and exact retries are idempotent', async () => {
+  const executionId = 'terminal-integrity-' + randomUUID();
+  const tenantId = 'tenant-terminal-integrity';
+  const terminalSnapshot = {
+    status: 'failed',
+    completedAt: '2026-11-27T10:00:00.000Z',
+    agentState: { errors: [{ code: 'ORIGINAL_FAILURE', message: 'original' }] },
+    result: null
+  };
+
+  await persistence.executions.insert({
+    executionId,
+    requestId: 'request-' + executionId,
+    status: 'running',
+    metadata: { tenantId },
+    agentState: { errors: [] },
+    result: null
+  }, { tenantId });
+
+  try {
+    const committed = await persistence.executions.update(executionId, terminalSnapshot, { tenantId });
+    assert.equal(committed.status, 'failed');
+
+    const exactRetry = await persistence.executions.update(executionId, terminalSnapshot, { tenantId });
+    assert.deepEqual(exactRetry.agentState, terminalSnapshot.agentState);
+
+    await assert.rejects(
+      () => persistence.executions.update(executionId, {
+        ...terminalSnapshot,
+        agentState: { errors: [{ code: 'REPLACED_FAILURE', message: 'tampered' }] }
+      }, { tenantId }),
+      error => error.code === 'EXECUTION_TERMINAL_CONFLICT'
+    );
+
+    await assert.rejects(
+      () => persistence.executions.update(executionId, {
+        status: 'completed',
+        result: { shouldNotReplaceFailure: true }
+      }, { tenantId }),
+      error => error.code === 'EXECUTION_TERMINAL_CONFLICT'
+    );
+
+    const persisted = await persistence.executions.findById(executionId, { tenantId });
+    assert.equal(persisted.status, 'failed');
+    assert.deepEqual(persisted.agentState, terminalSnapshot.agentState);
+  } finally {
+    await persistence.executions.deleteById(executionId, { tenantId });
+  }
+});
+
+
+test('PostgreSQL execution identity cannot be rebound across durable updates', async () => {
+  const executionId = 'identity-integrity-' + randomUUID();
+  const tenantId = 'tenant-identity-integrity';
+  await persistence.executions.insert({
+    executionId,
+    requestId: 'request-original',
+    goalId: 'goal-original',
+    parentExecutionId: 'parent-original',
+    executionVersion: 3,
+    userId: 'owner-original',
+    workspaceId: 'workspace-original',
+    status: 'running',
+    metadata: {
+      tenantId,
+      userId: 'owner-original',
+      workspaceId: 'workspace-original'
+    }
+  }, { tenantId });
+
+  try {
+    await assert.rejects(
+      () => persistence.executions.update(executionId, {
+        requestId: 'request-rebound'
+      }, { tenantId }),
+      error => error.code === 'EXECUTION_IDENTITY_CONFLICT' && error.field === 'requestId'
+    );
+    await assert.rejects(
+      () => persistence.executions.update(executionId, {
+        metadata: { tenantId: 'tenant-attacker' }
+      }, { tenantId }),
+      error => error.code === 'EXECUTION_IDENTITY_CONFLICT' && error.field === 'metadata.tenantId'
+    );
+    const persisted = await persistence.executions.findById(executionId, { tenantId });
+    assert.equal(persisted.requestId, 'request-original');
+    assert.equal(persisted.goalId, 'goal-original');
+    assert.equal(persisted.executionVersion, 3);
+    assert.equal(persisted.metadata.tenantId, tenantId);
+  } finally {
+    await persistence.executions.deleteById(executionId, { tenantId });
+  }
+});
+
+
+test('PostgreSQL receives policy-approved execution events with approval identity intact', async () => {
+  await persistence.initialize();
+  const ExecutionContext = require('../../src/core/execution/execution-context');
+  const ExecutionPersistenceCoordinator = require('../../src/core/runtime/execution-persistence-coordinator');
+  const tenantId = 'tenant-event-policy-' + randomUUID();
+  const context = new ExecutionContext({
+    requestId: 'request-' + randomUUID(),
+    input: 'resume approved work',
+    tenantId
+  });
+  context.record('approval.challenge.requested', {
+    executionId: context.executionId,
+    step: 2,
+    planRevision: 4,
+    operationId: 'operation-event-policy',
+    tenantId,
+    tool: 'project.execute_change',
+    capability: 'workspace.write',
+    summaryKind: 'file_changes',
+    changeCount: 1,
+    secret: 'must-not-persist'
+  });
+
+  try {
+    const coordinator = new ExecutionPersistenceCoordinator({ persistence, tenantId });
+    await coordinator.persistEvents(context);
+    const result = await pool.query(
+      'SELECT payload FROM events WHERE tenant_id=$1 AND execution_id=$2',
+      [tenantId, context.executionId]
+    );
+    assert.equal(result.rowCount, 1);
+    const data = result.rows[0].payload.data;
+    assert.equal(data.step, 2);
+    assert.equal(data.planRevision, 4);
+    assert.equal(data.operationId, 'operation-event-policy');
+    assert.equal(data.tenantId, tenantId);
+    assert.equal(Object.hasOwn(data, 'secret'), false);
+    assert.equal(Object.hasOwn(data, 'ownerId'), false);
+  } finally {
+    await pool.query('DELETE FROM events WHERE tenant_id=$1 AND execution_id=$2', [tenantId, context.executionId]);
+  }
+});
+
+test('PostgreSQL mission events preserve workflow creation and approval reconstruction through the shared policy', async t => {
+  await persistence.initialize();
+  const WorkflowDefinition = require('../../src/core/workflow/workflow-definition');
+  const MissionEventProjection = require('../../src/core/workflow/mission-event-projection');
+  const tenantId = 'tenant-pg-mission-policy-' + randomUUID();
+  const workflowId = 'workflow-pg-policy-' + randomUUID();
+  const executionId = 'execution-pg-policy-' + randomUUID();
+  const mission = new WorkflowInstance({
+    workflowId,
+    tenantId,
+    input: { text: 'resume postgres approval' },
+    definition: new WorkflowDefinition({
+      id: 'orient.request.execution',
+      version: 1,
+      name: 'ORIENT Request Execution',
+      steps: [{ id: 'agent-runtime', agent: 'ORIENT_RUNTIME' }]
+    })
+  });
+  const sink = new DurableMissionEventSink({ eventRepository: persistence.events, tenantId });
+  try {
+    await sink.recordCreated(mission);
+    await sink.append(mission, 'workflow.state.changed', {
+      workflowId,
+      leaseId: 'lease-pg-policy',
+      from: 'CREATED',
+      to: 'QUEUED',
+      metadata: {}
+    }, { persist: false });
+    await sink.append(mission, 'workflow.state.changed', {
+      workflowId,
+      leaseId: 'lease-pg-policy',
+      from: 'QUEUED',
+      to: 'RUNNING',
+      metadata: {}
+    }, { persist: false });
+    await sink.append(mission, 'workflow.approval.required', {
+      workflowId,
+      leaseId: 'lease-pg-policy',
+      stepId: 'agent-runtime',
+      executionId,
+      approvalId: 'approval-pg-policy',
+      approvalRequiredAt: '2026-11-30T12:00:00.000Z',
+      unapproved: 'drop'
+    }, { persist: false });
+
+    const events = await persistence.events.findByAggregateId(workflowId, { tenantId });
+    const restored = new MissionEventProjection().rebuild(events);
+    assert.equal(restored.state, 'WAITING');
+    assert.equal(restored.tenantId, tenantId);
+    assert.equal(restored.input.text, 'resume postgres approval');
+    assert.equal(restored.metadata.approvalExecutionId, executionId);
+    assert.equal(restored.metadata.approvalId, 'approval-pg-policy');
+    assert.equal(Object.hasOwn(events[1].data, 'unapproved'), false);
+  } finally {
+    await pool.query('DELETE FROM events WHERE tenant_id=$1 AND aggregate_id=$2', [tenantId, workflowId]);
+  }
+});

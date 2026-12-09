@@ -9,6 +9,8 @@ const Goal =
 const AgentStateMachine =
   require('../agent/state/agent-state-machine');
 
+const { applyEventDataPolicy } = require('../security/event-data-policy');
+
 const EXECUTION_STATUS = Object.freeze({
   CREATED: 'created',
   RUNNING: 'running',
@@ -681,7 +683,7 @@ class ExecutionContext {
       timestamp:
         new Date().toISOString(),
 
-      data
+      data: applyEventDataPolicy(type, data)
     });
 
     return this;
@@ -776,10 +778,23 @@ class ExecutionContext {
         ? snapshot.observations.map(observation => ({ ...observation }))
         : [];
 
-    context.events =
-      Array.isArray(snapshot.events)
-        ? snapshot.events.map(event => ({ ...event }))
-        : [];
+    context.events = [];
+    if (Array.isArray(snapshot.events)) {
+      for (const event of snapshot.events) {
+        try {
+          context.events.push({
+            ...event,
+            data: applyEventDataPolicy(event.type, event.data || {})
+          });
+        } catch (error) {
+          if (error?.code !== 'EVENT_TYPE_UNSUPPORTED') throw error;
+          process.emitWarning(
+            'An unsupported persisted execution event was skipped during restore',
+            { code: 'EVENT_RESTORE_UNSUPPORTED' }
+          );
+        }
+      }
+    }
 
     const persistedAgentState =
       snapshot.agentState &&

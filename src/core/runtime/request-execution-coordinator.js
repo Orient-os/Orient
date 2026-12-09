@@ -24,8 +24,9 @@ function createApprovalSummary(tool, input) {
     return {
       action,
       path: filePath,
-      expectedContentSha256: typeof change?.expectedContentSha256 === 'string'
-        ? change.expectedContentSha256.slice(0, 64)
+      expectedContentSha256: typeof change?.expectedContentSha256 === 'string' &&
+        /^[a-f0-9]{64}$/i.test(change.expectedContentSha256)
+        ? change.expectedContentSha256.toLowerCase()
         : null,
       proposedContentSha256: crypto.createHash('sha256').update(content, 'utf8').digest('hex'),
       contentBytes: Buffer.byteLength(content, 'utf8'),
@@ -39,7 +40,7 @@ function createApprovalSummary(tool, input) {
     kind: 'file_change',
     changeCount: rawChanges.length,
     changes,
-    reviewNotice: 'Review every path and the full proposed content before approving. Updates are guarded by the expected current-file SHA-256.'
+    reviewNotice: 'تنبيه مهم: بصمة SHA-256 للملف الحالي تتحقق من أن المقترح لم يصبح قديمًا قبل بدء التعديل، لكنها لا تقفل الملف ولا تمنع الكتابة المتزامنة من عملية أخرى. لا توجد حتى الآن آلية قفل عابرة للعمليات؛ لذلك لا تعتبر هذه البصمة ضمانًا ضد سباق الكتابة.'
   };
 }
 
@@ -184,7 +185,7 @@ class RequestExecutionCoordinator {
     return true;
   }
 
-  async execute(input, { approval = null, approvals = {}, ownerSessionContext = null, persistencePrincipal = null } = {}) {
+  async execute(input, { approval = null, approvals = {}, executionId = null, ownerSessionContext = null, persistencePrincipal = null } = {}) {
     await this.assertOwnerSessionContext(ownerSessionContext);
     const requestId = crypto.randomUUID();
     const text = String(input || '').trim();
@@ -202,9 +203,14 @@ class RequestExecutionCoordinator {
     this.quotaService.assertTenant(this.tenantId);
     this.quotaService.assertInputSize(text);
 
+    if (executionId !== null && (typeof executionId !== 'string' || !executionId.trim() || executionId.length > 200)) {
+      throw new AppError('Execution identity is invalid', 400, 'EXECUTION_ID_INVALID');
+    }
+
     let context = new ExecutionContext({
       requestId,
       input: text,
+      ...(executionId ? { executionId } : {}),
       tenantId: this.tenantId,
       userId: this.userId,
       workspaceId: this.workspaceId,
@@ -316,6 +322,12 @@ class RequestExecutionCoordinator {
         const planRevision = Number(approvalContext.planRevision || 1);
         const tool = typeof approvalContext.tool === 'string' ? approvalContext.tool : null;
         const capability = typeof approvalContext.capability === 'string' ? approvalContext.capability : null;
+        const planSha256 = typeof approvalContext.planSha256 === 'string' && /^[a-f0-9]{64}$/.test(approvalContext.planSha256)
+          ? approvalContext.planSha256
+          : null;
+        if (!planSha256) {
+          throw new AppError('Approval cannot be issued without the independently verified plan digest', 409, 'APPROVAL_PLAN_DIGEST_REQUIRED');
+        }
         const tenantId = approvalContext.tenantId || context.tenantId || this.tenantId;
         const agentId = approvalContext.agentId || context.metadata?.agentId || context.plan?.agentId || 'ORIENT_RUNTIME';
         const operationId = approvalContext.operationId || null;
@@ -348,7 +360,7 @@ class RequestExecutionCoordinator {
               tool,
               capability,
               planRevision,
-              scope: { planRevision },
+              scope: { planRevision, planSha256 },
               tenantId,
               agentId,
               operationId,
@@ -658,6 +670,20 @@ class RequestExecutionCoordinator {
         ? { approvalId: durableApproval.approvalId }
         : null;
 
+      if (pendingStep && (durableApproval || pendingOperationAlreadyStarted)) {
+        context.record('approval.resume.authorized', {
+          step: pendingStep,
+          planRevision,
+          operationId: pending?.[pendingStep]?.operationId || null,
+          approvalId: durableApproval?.approvalId || null,
+          source: durableApproval ? 'durable_approved_decision_store' : 'started_operation_reconciliation'
+        });
+        // Persist the authorization transition before entering AgentLoop. This
+        // prevents task reconciliation from mistaking a resumed execution for
+        // one that is still waiting on the original approval challenge.
+        await this.persistenceCoordinator.checkpoint(context, 'update', 'approval_resume_authorized', persistencePrincipal);
+      }
+
       if (resumeLease?.leaseId && typeof this.persistence.checkpoints.renewResumeLease !== 'function') {
         throw Object.assign(new Error('Durable resume lease renewal is required for safe execution'), {
           code: 'CHECKPOINT_RESUME_LEASE_RENEWAL_UNSUPPORTED'
@@ -844,3 +870,4 @@ class RequestExecutionCoordinator {
 }
 
 module.exports = RequestExecutionCoordinator;
+module.exports.createApprovalSummary = createApprovalSummary;

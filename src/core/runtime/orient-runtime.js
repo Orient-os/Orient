@@ -1,7 +1,14 @@
 const version = require('../version');
+const PersistenceCapabilityError = require('../persistence/contracts/persistence-capability-errors');
+const { PERSISTENCE_CONTRACT_VERSION, CORE_GUARANTEES } = require('../persistence/contracts/persistence-capability.constants');
+const { isTrustedPersistenceContract } = require('../persistence/contracts/persistence-capability-validator');
+const { assertCredentialVault } = require('../security/credential-vault.interface');
 
 const AgentLoop =
   require('../execution/agent-loop');
+
+const PlanValidator = require('../planning/validation/plan-validator');
+const IndependentPlanExecutionGate = require('../execution/independent-plan-execution-gate');
 
 const AgentRegistry =
   require('../agent/boundary/agent-registry');
@@ -12,13 +19,41 @@ const ApprovalService =
   require('../agent/approval/approval-service');
 
 const ExecutionPersistenceCoordinator = require('./execution-persistence-coordinator');
+const { ExecutionProgressHub } = require('../execution/execution-progress');
 const WorkflowExecutionCoordinator = require('./workflow-execution-coordinator');
 const AgentExecutionCoordinator = require('./agent-execution-coordinator');
 const ExecutionRecoveryCoordinator = require('./execution-recovery-coordinator');
 const RequestExecutionCoordinator = require('./request-execution-coordinator');
 const RuntimeInfrastructureCoordinator = require('./runtime-infrastructure-coordinator');
 
+function assertConcretePersistenceContract(persistence, capabilities, phase) {
+  if (!persistence || typeof persistence.health !== 'function') return;
+  const adapter = persistence.health()?.adapter || null;
+  const valid = capabilities &&
+    isTrustedPersistenceContract(capabilities) &&
+    capabilities.adapter === adapter &&
+    capabilities.contractVersion === PERSISTENCE_CONTRACT_VERSION &&
+    Object.isFrozen(capabilities) &&
+    Object.isFrozen(capabilities.capabilities) &&
+    Array.isArray(capabilities.guarantees) &&
+    CORE_GUARANTEES.every(guarantee => capabilities.guarantees.includes(guarantee));
+  if (!valid) {
+    throw new PersistenceCapabilityError({
+      code: 'PERSISTENCE_CAPABILITY_CONTRACT_REQUIRED',
+      message: 'A trusted, preflight-resolved persistence capability contract is required for concrete adapters',
+      adapter,
+      profile: capabilities?.profile || null,
+      phase,
+      expected: 'frozen-preflight-contract-with-core-guarantees',
+      actual: 'missing-or-invalid'
+    });
+  }
+}
+
 class OrientRuntime {
+  #credentialVault = null;
+  #credentialVaultCleared = false;
+
   constructor({
     toolRegistry,
     agentOrchestrator,
@@ -43,7 +78,10 @@ class OrientRuntime {
     agentInvocationService = null,
     capabilityGovernance = null,
     approvalDecisionAuthorizer = null,
-    ownerSessionAuthorizer = null
+    ownerSessionAuthorizer = null,
+    deferPersistenceStartup = false,
+    persistenceCapabilities = null,
+    credentialVault = null
   }) {
     if (!toolRegistry) {
       throw new TypeError(
@@ -56,6 +94,9 @@ class OrientRuntime {
         'agentOrchestrator is required'
       );
     }
+
+    assertConcretePersistenceContract(persistence, persistenceCapabilities, 'runtime-construction');
+    if (credentialVault !== null) this.#credentialVault = assertCredentialVault(credentialVault);
 
     this.toolRegistry =
       toolRegistry;
@@ -82,9 +123,11 @@ class OrientRuntime {
           approval?.metadata?.tenantId === (tenantId || 'local'));
     };
 
+    const durableApprovalEnabled =
+      persistenceCapabilities?.capabilities?.['approval.durable']?.enabled === true;
     this.approvalService =
       approvalService ||
-      (persistence?.approvals
+      (durableApprovalEnabled && persistence?.approvals
         ? new ApprovalService({
             repository: persistence.approvals,
             tenantId: tenantId || 'local',
@@ -108,16 +151,27 @@ class OrientRuntime {
 
     this.persistence =
       persistence;
+    const deferRuntimeInfrastructureStartup = deferPersistenceStartup === true ||
+      (persistence && typeof persistence.health === 'function' &&
+        persistenceCapabilities?.interfacesVerified !== true);
+    this.ready = deferRuntimeInfrastructureStartup !== true;
+    this.lifecycleState = this.ready ? 'READY' : 'CREATED';
+    this.startPromise = null;
+    this.startFailure = null;
+    this.shutdownPromise = null;
+    this.persistenceCapabilities = persistenceCapabilities;
 
     this.tenantId = tenantId || 'local';
     this.userId = userId || 'local';
     this.workspaceId = workspaceId || 'local';
     this.maxInputChars = maxInputChars;
 
+    this.progressHub = new ExecutionProgressHub();
     this.persistenceCoordinator = new ExecutionPersistenceCoordinator({
       persistence,
       tenantId: this.tenantId,
-      persistedEventOffsets: new WeakMap()
+      persistedEventOffsets: new WeakMap(),
+      progressHub: this.progressHub
     });
 
     this.agentRegistry =
@@ -134,6 +188,10 @@ class OrientRuntime {
       }));
     }
 
+    const workflowPersistenceEnabled = persistenceCapabilities
+      ? persistenceCapabilities.capabilities?.['workflow.durable']?.enabled === true
+      : true;
+
     this.infrastructureCoordinator = new RuntimeInfrastructureCoordinator({
       persistence,
       workflowScheduler,
@@ -147,7 +205,9 @@ class OrientRuntime {
       maxInputChars,
       maxToolInputChars,
       quotaPolicy,
-      quotaService
+      quotaService,
+      deferStartup: deferRuntimeInfrastructureStartup,
+      workflowPersistenceEnabled
     });
 
     this.workflowRepository = this.infrastructureCoordinator.workflowRepository;
@@ -161,7 +221,10 @@ class OrientRuntime {
     this.workflowExecutionCoordinator = new WorkflowExecutionCoordinator({
       scheduler: this.workflowScheduler,
       workflowRepository: this.workflowRepository,
-      persistence: this.persistence,
+      // Workflow persistence is capability-gated independently from core
+      // execution persistence. Do not expose the adapter's event repository to
+      // an ephemeral-only workflow coordinator.
+      persistence: workflowPersistenceEnabled ? this.persistence : null,
       missionEventSink: this.infrastructureCoordinator.missionEventSink,
       tenantId: this.tenantId,
       userId: this.userId,
@@ -181,10 +244,20 @@ class OrientRuntime {
         capabilityGovernance
       });
 
+    // Use a separately instantiated deterministic verifier: planner-supplied
+    // validation is evidence to compare, never the authority to start execution.
+    this.planExecutionGate = new IndependentPlanExecutionGate({
+      verifier: new PlanValidator({
+        maxSteps: this.agentLoop.maxSteps,
+        toolRegistry: this.toolRegistry
+      })
+    });
+
     this.agentExecutionCoordinator = new AgentExecutionCoordinator({
       agentOrchestrator: this.agentOrchestrator,
       agentLoop: this.agentLoop,
       checkpoint: (context, mode, reason, persistencePrincipal) => this.checkpoint(context, mode, reason, persistencePrincipal),
+      planExecutionGate: this.planExecutionGate,
       validateReplannedPlan: (nextPlan, previousFingerprint) => this.validateReplannedPlan(nextPlan, previousFingerprint)
     });
 
@@ -218,6 +291,78 @@ class OrientRuntime {
       version;
   }
 
+  start() {
+    if (this.lifecycleState === 'READY') {
+      return this.infrastructureCoordinator.start();
+    }
+    if (this.lifecycleState === 'STOPPING' || this.lifecycleState === 'STOPPED') {
+      return Promise.reject(Object.assign(new Error('Runtime has stopped and cannot be restarted'), {
+        code: 'RUNTIME_STOPPED',
+        state: this.lifecycleState
+      }));
+    }
+    if (this.lifecycleState === 'FAILED_TERMINAL') {
+      return Promise.reject(this.startFailure || Object.assign(new Error('Runtime startup failed terminally'), {
+        code: 'RUNTIME_STARTUP_FAILED_TERMINAL'
+      }));
+    }
+    if (this.lifecycleState === 'STARTING') return this.startPromise;
+
+    this.lifecycleState = 'STARTING';
+    this.ready = false;
+
+    let phase = 'validation';
+    const operation = (async () => {
+      try {
+        assertConcretePersistenceContract(this.persistence, this.persistenceCapabilities, 'runtime-start');
+        if (this.persistence && typeof this.persistence.health === 'function' &&
+            this.persistenceCapabilities?.interfacesVerified !== true) {
+          throw new PersistenceCapabilityError({
+            code: 'PERSISTENCE_CAPABILITY_CONTRACT_UNVERIFIED',
+            message: 'Persistence adapter interfaces must be verified before runtime startup',
+            adapter: this.persistence.health()?.adapter || null,
+            profile: this.persistenceCapabilities?.profile || null,
+            phase: 'runtime-start',
+            expected: 'interfacesVerified=true',
+            actual: this.persistenceCapabilities?.interfacesVerified ?? false
+          });
+        }
+
+        phase = 'infrastructure';
+        const result = await this.infrastructureCoordinator.start();
+        if (this.lifecycleState === 'STOPPING') {
+          throw Object.assign(new Error('Runtime startup completed after shutdown began'), {
+            code: 'RUNTIME_STOPPING',
+            state: this.lifecycleState
+          });
+        }
+        this.ready = true;
+        this.lifecycleState = 'READY';
+        return result;
+      } catch (error) {
+        this.ready = false;
+        if (this.lifecycleState !== 'STOPPING') {
+          const terminal = phase === 'infrastructure' && (
+            this.infrastructureCoordinator.startFailure != null ||
+            error?.code === 'PERSISTENCE_RECOVERY_PARTIAL_FAILURE' ||
+            error?.retryable === false
+          );
+          this.lifecycleState = terminal ? 'FAILED_TERMINAL' : 'FAILED_RETRYABLE';
+          if (terminal) this.startFailure = error;
+        }
+        throw error;
+      }
+    })();
+
+    this.startPromise = operation;
+    operation.catch(() => {
+      if (this.startPromise === operation && this.lifecycleState === 'FAILED_RETRYABLE') {
+        this.startPromise = null;
+      }
+    });
+    return operation;
+  }
+
   persistEvents(context, persistencePrincipal = null) {
     return this.persistenceCoordinator.persistEvents(context, persistencePrincipal);
   }
@@ -239,10 +384,108 @@ class OrientRuntime {
   }
 
   shutdown(options = {}) {
-    return this.infrastructureCoordinator.shutdown(options);
+    if (this.shutdownPromise) return this.shutdownPromise;
+    if (this.lifecycleState === 'STOPPED') return Promise.resolve();
+
+    this.ready = false;
+    this.lifecycleState = 'STOPPING';
+    const startup = this.startPromise;
+
+    const operation = (async () => {
+      if (startup) {
+        try {
+          await startup;
+        } catch {
+          // Startup diagnostics remain available through startFailure. Shutdown
+          // must still attempt to close infrastructure after a failed start.
+        }
+      }
+
+      let result;
+      let infrastructureError = null;
+      let cleanupError = null;
+
+      try {
+        result = await this.infrastructureCoordinator.shutdown(options);
+      } catch (error) {
+        infrastructureError = error;
+      } finally {
+        if (this.#credentialVault && !this.#credentialVaultCleared) {
+          this.#credentialVaultCleared = true;
+          try {
+            await this.#credentialVault.clear();
+          } catch (error) {
+            cleanupError = error;
+          }
+        }
+      }
+
+      if (infrastructureError) {
+        this.lifecycleState = 'FAILED_TERMINAL';
+        this.startFailure = this.startFailure || infrastructureError;
+        if (cleanupError && (typeof infrastructureError === 'object' || typeof infrastructureError === 'function')) {
+          try {
+            Object.defineProperty(infrastructureError, 'cleanupError', {
+              value: cleanupError,
+              enumerable: false,
+              configurable: false,
+              writable: false
+            });
+          } catch {}
+        }
+        throw infrastructureError;
+      }
+
+      if (cleanupError) {
+        this.lifecycleState = 'FAILED_TERMINAL';
+        const error = new Error('Credential vault cleanup failed');
+        error.code = 'CREDENTIAL_VAULT_CLEAR_FAILED';
+        this.startFailure = this.startFailure || error;
+        throw error;
+      }
+
+      this.lifecycleState = 'STOPPED';
+      return result;
+    })();
+
+    this.shutdownPromise = operation;
+    return operation;
+  }
+
+  assertReady(operation) {
+    if (this.lifecycleState === 'READY' && this.ready === true) return true;
+    const stopped = this.lifecycleState === 'STOPPED';
+    throw Object.assign(new Error(`Runtime is not ready for ${operation || 'this operation'}`), {
+      code: stopped ? 'RUNTIME_STOPPED' : 'RUNTIME_NOT_READY',
+      state: this.lifecycleState,
+      operation: operation || null
+    });
+  }
+
+  requirePersistenceCapability(name) {
+    if (!this.persistenceCapabilities) return true;
+    const capability = this.persistenceCapabilities.capabilities?.[name];
+    if (!capability?.enabled) {
+      throw Object.assign(new Error(`Persistence capability "${name}" is not enabled`), {
+        code: 'PERSISTENCE_CAPABILITY_MISSING',
+        adapter: this.persistenceCapabilities.adapter,
+        profile: this.persistenceCapabilities.profile,
+        capability: name,
+        phase: 'runtime'
+      });
+    }
+    return capability;
   }
 
   async executeWorkflow(input, options = {}) {
+    this.assertReady('executeWorkflow');
+    if (this.persistenceCapabilities) {
+      const durableEnabled = this.persistenceCapabilities.capabilities?.['workflow.durable']?.enabled === true;
+      const ephemeralEnabled = this.persistenceCapabilities.capabilities?.['workflow.ephemeral']?.enabled === true;
+      if (!durableEnabled && !ephemeralEnabled) {
+        this.requirePersistenceCapability('workflow.durable');
+      }
+    }
     return this.workflowExecutionCoordinator.execute(input, options);
   }
 
@@ -251,6 +494,7 @@ class OrientRuntime {
   }
 
   async execute(input, options = {}) {
+    this.assertReady('execute');
     return this.requestExecutionCoordinator.execute(input, options);
   }
 
@@ -263,6 +507,8 @@ class OrientRuntime {
   }
 
   async resume(executionId, options = {}, ownerSessionContext = null, persistencePrincipal = null) {
+    this.assertReady('resume');
+    this.requirePersistenceCapability('execution.resumeLease');
     try {
       const result = await this.requestExecutionCoordinator.resume(executionId, {
         ...options,
@@ -318,6 +564,8 @@ class OrientRuntime {
 
 
   async cancelExecution(executionId, { reason = 'Execution cancellation requested', persistencePrincipal = null } = {}) {
+    this.assertReady('cancelExecution');
+    this.requirePersistenceCapability('execution.cancellation');
     if (!this.persistence?.executions?.requestCancellation) {
       throw Object.assign(new Error('Durable execution cancellation storage is required'), {
         code: 'EXECUTION_CANCELLATION_STORAGE_REQUIRED'
@@ -352,6 +600,7 @@ class OrientRuntime {
   }
 
   async getExecutionApprovals(executionId, { persistencePrincipal = null } = {}) {
+    this.requirePersistenceCapability('approval.durable');
     if (!this.approvalService?.listForExecution) {
       throw Object.assign(new Error('Approval service is required for approval status'), {
         code: 'APPROVAL_SERVICE_REQUIRED'
@@ -430,6 +679,8 @@ class OrientRuntime {
   }
 
   async decideApproval(options = {}) {
+    this.assertReady('decideApproval');
+    this.requirePersistenceCapability('approval.durable');
     if (!this.approvalService?.decide) {
       throw Object.assign(new Error('Durable approval service is required'), { code: 'APPROVAL_SERVICE_REQUIRED' });
     }
@@ -466,6 +717,7 @@ class OrientRuntime {
   }
 
   async listPendingApprovals({ limit = 100, persistencePrincipal = null } = {}) {
+    this.requirePersistenceCapability('approval.durable');
     if (!this.approvalService?.listPending) {
       throw Object.assign(new Error('Approval service is required for the pending inbox'), {
         code: 'APPROVAL_SERVICE_REQUIRED'

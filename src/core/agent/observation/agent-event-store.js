@@ -1,3 +1,5 @@
+const { applyEventDataPolicy } = require('../../security/event-data-policy');
+
 class AgentEventStore {
   constructor() {
     this.events = [];
@@ -8,9 +10,13 @@ class AgentEventStore {
       throw new TypeError('Invalid agent event');
     }
 
-    this.events.push(event);
+    const stored = {
+      ...event,
+      data: applyEventDataPolicy(event.type, event.data || {})
+    };
+    this.events.push(stored);
 
-    return event;
+    return stored;
   }
 
   list({ executionId = null, goalId = null, tenantId = null, type = null } = {}) {

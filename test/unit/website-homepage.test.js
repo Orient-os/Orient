@@ -120,3 +120,17 @@ test('public landing pages do not expose local-only account routes or call the l
   assert.equal(app.elements.authAction.hidden, true);
   assert.equal(app.fetchCalls.length, 0);
 });
+
+
+test('homepage brand logo asset exists and is referenced by the favicon, header, and footer', () => {
+  const logoPath = path.join(__dirname, '../../website/assets/orient-logo.svg');
+  assert.equal(fs.existsSync(logoPath), true, 'the ORIENT SVG logo asset must exist');
+  const logo = fs.readFileSync(logoPath, 'utf8');
+  assert.match(logo, /viewBox="170 170 684 684"/);
+  assert.match(logo, /fill="#18181B"/);
+  const pageHtml = fs.readFileSync(homepagePath, 'utf8');
+  assert.match(pageHtml, /<link rel="icon" type="image\/svg\+xml" href="\/assets\/orient-logo\.svg">/);
+  assert.equal([...pageHtml.matchAll(/<img[^>]+src="\/assets\/orient-logo\.svg"/g)].length, 2,
+    'the header and footer must both use the shared logo asset');
+  assert.match(pageHtml, /aria-label="ORIENT home"/);
+});

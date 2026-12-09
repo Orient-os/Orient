@@ -124,7 +124,7 @@ function signTrustManifest(input, { rootKeyId, rootPrivateKey } = {}) {
   return Object.freeze({ ...unsigned, signature });
 }
 
-function verifyTrustManifest(manifest, trustedRootKeys, { verificationTime } = {}) {
+function verifyTrustManifestInternal(manifest, trustedRootKeys, { verificationTime, allowOutOfWindow = false } = {}) {
   try {
     if (!isPlainRecord(manifest)) return null;
     assertAllowedDataProperties(manifest, ['schemaVersion', 'version', 'issuedAt', 'expiresAt', 'keys', 'rootKeyId', 'signature'],
@@ -167,7 +167,9 @@ function verifyTrustManifest(manifest, trustedRootKeys, { verificationTime } = {
       : isoTimestamp(verificationTime, 'EVIDENCE_TRUST_MANIFEST_VERIFICATION_TIME_INVALID');
     if (rootValidFrom && verificationTimestamp < rootValidFrom) return null;
     if (rootRevokedAt && verificationTimestamp >= rootRevokedAt) return null;
-    if (verificationTime !== undefined && (Date.parse(payload.issuedAt) > Date.parse(verificationTimestamp) + DEFAULT_CLOCK_SKEW_MS || Date.parse(payload.expiresAt) <= Date.parse(verificationTimestamp))) return null;
+    if (verificationTime !== undefined && !allowOutOfWindow &&
+        (Date.parse(payload.issuedAt) > Date.parse(verificationTimestamp) + DEFAULT_CLOCK_SKEW_MS ||
+         Date.parse(payload.expiresAt) <= Date.parse(verificationTimestamp))) return null;
     const rootPublicKey = crypto.createPublicKey(rootPublicKeyText);
     if (rootPublicKey.asymmetricKeyType !== 'ed25519') return null;
     const signatureBytes = Buffer.from(signature, 'base64');
@@ -181,6 +183,10 @@ function verifyTrustManifest(manifest, trustedRootKeys, { verificationTime } = {
   }
 }
 
+function verifyTrustManifest(manifest, trustedRootKeys, { verificationTime } = {}) {
+  return verifyTrustManifestInternal(manifest, trustedRootKeys, { verificationTime });
+}
+
 /*
  * versionStore is an independent durable monotonic store:
  *   read() -> null | { version: number, digest: sha256 }
@@ -192,8 +198,20 @@ async function verifyAndAcceptTrustManifest(manifest, { trustedRootKeys, version
       typeof versionStore.compareAndSet !== 'function') {
     fail('EVIDENCE_TRUST_MANIFEST_STORE_REQUIRED', 'An independent durable monotonic version store is required');
   }
-  const verified = verifyTrustManifest(manifest, trustedRootKeys, { verificationTime: now });
+  // Verify authenticity and current root authority before classifying the time window.
+  // The public verifier keeps its existing null-on-time-window-failure contract.
+  const verified = verifyTrustManifestInternal(manifest, trustedRootKeys, {
+    verificationTime: now,
+    allowOutOfWindow: true
+  });
   if (!verified) fail('EVIDENCE_TRUST_MANIFEST_SIGNATURE_INVALID', 'Trust manifest signature or payload is invalid');
+  const verificationTime = Date.parse(now);
+  if (Date.parse(verified.issuedAt) > verificationTime + DEFAULT_CLOCK_SKEW_MS) {
+    fail('EVIDENCE_TRUST_MANIFEST_NOT_YET_VALID', 'Trust manifest has not reached its issuance time');
+  }
+  if (Date.parse(verified.expiresAt) <= verificationTime) {
+    fail('EVIDENCE_TRUST_MANIFEST_EXPIRED', 'Trust manifest has expired');
+  }
   const current = await versionStore.read();
   if (current !== null && (!current || !Number.isSafeInteger(current.version) ||
       current.version < 1 || !HASH_PATTERN.test(current.digest || ''))) {

@@ -1,0 +1,310 @@
+#!/usr/bin/env node
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { assertRestorePlatformSupported } = require('../src/infrastructure/backup/restore-platform-guard');
+
+const repoRoot = path.resolve(__dirname, '..');
+
+function fail(code, message) {
+  const error = new Error(message);
+  error.code = code;
+  throw error;
+}
+
+function assertLinuxPlatform() {
+  if (process.platform !== 'linux') {
+    fail('BACKUP_PLATFORM_UNSUPPORTED', 'Maintenance operations are supported on Linux only; no files were read or changed.');
+  }
+}
+
+function assertExportSupportedBeforeIo() {
+  assertLinuxPlatform();
+  const engine = process.env.ORIENT_PERSISTENCE || 'json';
+  if (engine !== 'json') {
+    fail('BACKUP_STORAGE_ENGINE_UNSUPPORTED',
+      'User Data Export v1 supports JSON only. Current engine is ' + engine + '; no data files were read or changed.');
+  }
+}
+
+function assertRestoreSupportedBeforeIo() {
+  // Conservative checks across environment markers, kernel, procfs, and filesystem paths.
+  // These checks improve detection; they are not proof against spoofing.
+  assertRestorePlatformSupported();
+  const engine = process.env.ORIENT_PERSISTENCE || 'json';
+  if (engine !== 'json') {
+    fail('BACKUP_STORAGE_ENGINE_UNSUPPORTED',
+      'User Data Restore v1 supports JSON only. Current engine is ' + engine + '; no data files were read or changed.');
+  }
+  if (!process.stdin.isTTY || typeof process.stdin.setRawMode !== 'function') {
+    fail('BACKUP_OWNER_PASSWORD_TTY_REQUIRED',
+      'Restore requires an interactive TTY for hidden owner-password entry; no files were read or changed.');
+  }
+}
+
+function readHiddenPassword() {
+  const input = process.stdin;
+  return new Promise((resolve, reject) => {
+    const previousRaw = Boolean(input.isRaw);
+    let answer = '';
+    let settled = false;
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      input.removeListener('data', onData);
+      try { input.setRawMode(previousRaw); } catch {}
+      input.pause();
+      process.stderr.write('\n');
+      if (error) reject(error); else resolve(value);
+    };
+    const onData = chunk => {
+      for (const character of chunk.toString('utf8')) {
+        if (character === '\u0003' || character === '\u0004') {
+          return finish(Object.assign(new Error('Restore cancelled'), { code: 'BACKUP_RESTORE_CANCELLED' }));
+        }
+        if (character === '\r' || character === '\n') return finish(null, answer);
+        if (character === '\u007f' || character === '\b') {
+          answer = answer.slice(0, -1);
+          continue;
+        }
+        if (character >= ' ' && character !== '\u007f') {
+          if (answer.length >= 1024) {
+            return finish(Object.assign(new Error('Owner password exceeds the 1024-character limit'), {
+              code: 'BACKUP_OWNER_PASSWORD_INVALID'
+            }));
+          }
+          answer += character;
+        }
+      }
+    };
+    process.stderr.write('Current owner password (input hidden): ');
+    try {
+      input.setRawMode(true);
+      input.resume();
+      input.on('data', onData);
+    } catch (error) {
+      finish(error);
+    }
+  });
+}
+
+function parseArgs(argv) {
+  const [command, ...rest] = argv;
+  if (command === 'memory-journal' && rest[0] === 'recover') {
+    const confirmationIndex = rest.indexOf('--confirm-recovery');
+    const reasonIndex = rest.indexOf('--reason');
+    if (confirmationIndex !== 1 || reasonIndex !== 3 || rest.length !== 5 ||
+        !rest[2] || !rest[4] || !rest[4].trim() || rest[4].length > 1024) {
+      fail('BACKUP_USAGE',
+        'Usage: orient-data memory-journal recover --confirm-recovery RECOVER-ORIENT-MEMORY-JOURNAL --reason "reason"');
+    }
+    if (rest[2] !== 'RECOVER-ORIENT-MEMORY-JOURNAL') {
+      fail('BACKUP_MEMORY_JOURNAL_CONFIRMATION_INVALID',
+        'The recovery confirmation token is incorrect; no files were read or changed.');
+    }
+    return { command: 'memory-journal-recover', confirmation: rest[2], reason: rest[4] };
+  }
+  if (command === 'inspect' && rest.length === 0) return { command };
+  if (command === 'restore' && rest[0] === 'inspect') {
+    if (rest.length === 2 && rest[1] === '--json') return { command: 'restore-inspect' };
+    fail('BACKUP_USAGE', 'Usage: orient-data restore inspect --json');
+  }
+  if (command === 'restore' && rest.length === 1 && rest[0] && !rest[0].startsWith('--')) {
+    return { command, archive: rest[0] };
+  }
+  if (command === 'export' && rest.length === 1 && rest[0] && !rest[0].startsWith('--')) {
+    return { command, destination: rest[0] };
+  }
+  if (command === 'maintenance-lock' && rest[0] === 'inspect' && rest.length === 1) {
+    return { command: 'maintenance-lock-inspect' };
+  }
+  if (command === 'maintenance-lock' && rest[0] === 'recover') {
+    const confirmationIndex = rest.indexOf('--confirm-recovery');
+    const reasonIndex = rest.indexOf('--reason');
+    if (confirmationIndex !== 1 || reasonIndex !== 3 ||
+        !rest[2] || !rest[4] || rest.length !== 5) {
+      fail('BACKUP_USAGE', 'Usage: orient-data maintenance-lock recover --confirm-recovery RECOVER-ORIENT-MAINTENANCE-LOCK --reason "reason"');
+    }
+    return { command: 'maintenance-lock-recover', confirmation: rest[2], reason: rest[4] };
+  }
+  fail('BACKUP_USAGE', [
+    'Usage:',
+    '  orient-data inspect',
+    '  orient-data export <archive-file>',
+    '  orient-data restore <archive-file>  (Linux only; requires an interactive owner-password prompt)',
+    '  orient-data restore inspect --json  (read-only recovery journal inspection)',
+    '  orient-data maintenance-lock inspect',
+    '  orient-data maintenance-lock recover --confirm-recovery RECOVER-ORIENT-MAINTENANCE-LOCK --reason "reason"',
+    '  orient-data memory-journal recover --confirm-recovery RECOVER-ORIENT-MEMORY-JOURNAL --reason "reason"'
+  ].join('\n'));
+}
+
+function main(argv = process.argv.slice(2)) {
+  const args = parseArgs(argv);
+  if (args.command === 'memory-journal-recover') {
+    assertLinuxPlatform();
+    const engine = process.env.ORIENT_PERSISTENCE || 'json';
+    if (engine !== 'json') {
+      fail('BACKUP_STORAGE_ENGINE_UNSUPPORTED',
+        'Memory journal recovery supports JSON persistence only; no data files were changed.');
+    }
+    const config = require('../src/core/config');
+    const MemoryTransactionCoordinator = require('../src/infrastructure/memory/memory-transaction-coordinator');
+    const { acquireMaintenanceLock } = require('../src/infrastructure/backup/maintenance-lock');
+    const lock = acquireMaintenanceLock({ repoRoot, kind: 'maintenance' });
+    try {
+      const coordinator = new MemoryTransactionCoordinator({
+        memoryFile: config.dataFile,
+        auditFile: path.join(config.agentDataDirectory, 'memory-audit.json'),
+        journalFile: path.join(config.agentDataDirectory, 'memory-transaction-journal.json')
+      });
+      const result = coordinator.recover({
+        maxJournalBytes: 256 * MemoryTransactionCoordinator.MAX_JOURNAL_BYTES
+      });
+      process.stdout.write(JSON.stringify({ ok: true, ...result, reason: args.reason }, null, 2) + '\n');
+    } finally { lock.release(); }
+    return;
+  }
+  if (args.command === 'restore-inspect') {
+    const { resolveOwnerDataRoot } = require('../src/core/config/owner-data-root');
+    const ownerDataRoot = resolveOwnerDataRoot({ repoRoot });
+    const config = require('../src/core/config');
+    const { inspectRecoveryJournals } = require('../src/infrastructure/backup/startup-recovery-gate');
+    const inspection = inspectRecoveryJournals({ repoRoot, config, ownerDataRoot });
+    if (inspection.journals.restore.present) {
+      try {
+        const { inspectRestoreJournal } = require('../src/infrastructure/backup/data-restore-service');
+        inspection.journals.restore.details = inspectRestoreJournal({
+          repoRoot, ownerDataRoot, dataFile: config.dataFile,
+          agentDataDirectory: config.agentDataDirectory,
+          tenantId: config.defaultTenantId
+        });
+        inspection.journals.restore.valid = true;
+      } catch (error) {
+        inspection.journals.restore.valid = false;
+        inspection.journals.restore.errorCode = error.code || 'BACKUP_RESTORE_JOURNAL_INVALID';
+      }
+    }
+    process.stdout.write(JSON.stringify({
+      repositoryRoot: repoRoot,
+      ownerDataRoot,
+      persistenceMode: config.persistenceMode,
+      ...inspection
+    }, null, 2) + '\n');
+    return;
+  }
+  if (args.command === 'restore') {
+    // Platform, storage-engine, and TTY checks precede all filesystem access.
+    assertRestoreSupportedBeforeIo();
+    return readHiddenPassword().then(password => {
+      if (!password) fail('BACKUP_OWNER_PASSWORD_INVALID', 'Owner password cannot be empty');
+      const { resolveOwnerDataRoot } = require('../src/core/config/owner-data-root');
+      const ownerDataRoot = resolveOwnerDataRoot({ repoRoot });
+      const config = require('../src/core/config');
+      const { assertDataRootLayout } = require('../src/infrastructure/backup/data-export-service');
+      assertDataRootLayout(repoRoot, ownerDataRoot);
+      const { acquireMaintenanceLock } = require('../src/infrastructure/backup/maintenance-lock');
+      const lock = acquireMaintenanceLock({ repoRoot, kind: 'maintenance' });
+      try {
+        const { runStartupRecoveryGate } = require('../src/infrastructure/backup/startup-recovery-gate');
+        runStartupRecoveryGate({
+          repoRoot, config, ownerDataRoot, persistenceMode: config.persistenceMode
+        });
+        const { restoreArchive } = require('../src/infrastructure/backup/data-restore-service');
+        const result = restoreArchive({
+          repoRoot, ownerDataRoot,
+          dataFile: config.dataFile,
+          agentDataDirectory: config.agentDataDirectory,
+          tenantId: config.defaultTenantId,
+          archivePath: args.archive,
+          password
+        });
+        process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+      } finally {
+        lock.release();
+      }
+    });
+  }
+  if (args.command === 'inspect') {
+    const { resolveOwnerDataRoot } = require('../src/core/config/owner-data-root');
+    const ownerDataRoot = resolveOwnerDataRoot({ repoRoot });
+    process.stdout.write(JSON.stringify({
+      repositoryRoot: repoRoot,
+      memoryRoot: path.join(repoRoot, 'data'),
+      ownerDataRoot,
+      persistence: process.env.ORIENT_PERSISTENCE || 'json',
+      platform: process.platform
+    }, null, 2) + '\n');
+    return;
+  }
+  if (args.command === 'maintenance-lock-inspect') {
+    assertLinuxPlatform();
+    const { inspectMaintenanceLock, validateLockDirectoryPath, LOCK_NAME, CLAIM_NAME } = require('../src/infrastructure/backup/maintenance-lock');
+    const directory = validateLockDirectoryPath(repoRoot);
+    const lockPath = path.join(directory, LOCK_NAME);
+    process.stdout.write(JSON.stringify({
+      path: lockPath,
+      ...inspectMaintenanceLock(lockPath),
+      recoveryClaimPresent: (() => {
+        try { fs.lstatSync(path.join(directory, CLAIM_NAME)); return true; }
+        catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+      })()
+    }, null, 2) + '\n');
+    return;
+  }
+  if (args.command === 'maintenance-lock-recover') {
+    assertLinuxPlatform();
+    const { recoverMaintenanceLock } = require('../src/infrastructure/backup/maintenance-lock');
+    const result = recoverMaintenanceLock({
+      repoRoot,
+      confirmation: args.confirmation,
+      reason: args.reason
+    });
+    process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+    return;
+  }
+
+  // These guards deliberately precede all filesystem access and source loading.
+  assertExportSupportedBeforeIo();
+  const { resolveOwnerDataRoot } = require('../src/core/config/owner-data-root');
+  const ownerDataRoot = resolveOwnerDataRoot({ repoRoot });
+  const { assertDataRootLayout, assertArchiveDestination } = require('../src/infrastructure/backup/data-export-service');
+  assertDataRootLayout(repoRoot, ownerDataRoot);
+  const destination = path.resolve(args.destination);
+  assertArchiveDestination({ repoRoot, ownerDataRoot, destination });
+  const { acquireMaintenanceLock } = require('../src/infrastructure/backup/maintenance-lock');
+  const lock = acquireMaintenanceLock({ repoRoot, kind: 'maintenance' });
+  try {
+    const config = require('../src/core/config');
+    const { makeArchive } = require('../src/infrastructure/backup/data-export-service');
+    const result = makeArchive({
+      repoRoot,
+      ownerDataRoot,
+      tenantId: config.defaultTenantId,
+      appVersion: config.version,
+      destination
+    });
+    process.stdout.write(JSON.stringify({ ok: true, ...result }, null, 2) + '\n');
+  } finally {
+    lock.release();
+  }
+}
+
+if (require.main === module) {
+  const reportError = error => {
+    process.stderr.write('orient-data: [' + (error.code || 'BACKUP_FAILED') + '] ' + error.message + '\n');
+    process.exitCode = 1;
+  };
+  try {
+    const result = main();
+    if (result && typeof result.then === 'function') result.catch(reportError);
+  } catch (error) {
+    reportError(error);
+  }
+}
+
+module.exports = {
+  main, parseArgs, assertLinuxPlatform, assertExportSupportedBeforeIo,
+  assertRestoreSupportedBeforeIo, readHiddenPassword
+};

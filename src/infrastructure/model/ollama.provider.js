@@ -1,6 +1,7 @@
 'use strict';
 
 const net = require('node:net');
+const RequestPolicy = require('../../core/model/provider-request-policy');
 
 function validateLocalBaseUrl(value) {
   const rawUrl = String(value);
@@ -155,6 +156,134 @@ class OllamaProvider {
       throw error;
     } finally {
       clearTimeout(timer);
+      callerSignal?.removeEventListener?.('abort', abortFromCaller);
+    }
+  }
+
+  async *completeStream(request = {}) {
+    const controller = new AbortController();
+    const callerSignal = request.signal;
+    let timedOut = false;
+    let reader = null;
+    const abortFromCaller = () => controller.abort();
+    if (callerSignal?.aborted) controller.abort();
+    else callerSignal?.addEventListener?.('abort', abortFromCaller, { once: true });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, this.timeoutMs);
+
+    try {
+      const requestBody = {
+        model: request.model || this.model,
+        messages: Array.isArray(request.messages)
+          ? request.messages
+          : [{ role: 'user', content: String(request.input || '') }],
+        stream: true,
+        options: request.options || undefined
+      };
+      if (request.format !== undefined) requestBody.format = request.format;
+      if (Array.isArray(request.tools) && request.tools.length) requestBody.tools = request.tools;
+
+      const response = await this.fetch(this.baseUrl + '/api/chat', {
+        method: 'POST',
+        redirect: 'error',
+        headers: { 'content-type': 'application/json', accept: 'application/x-ndjson' },
+        body: JSON.stringify(requestBody),
+        signal: controller.signal
+      });
+
+      if (!response?.ok) {
+        throw Object.assign(new Error('Ollama request failed'), {
+          code: 'MODEL_PROVIDER_REQUEST_FAILED'
+        });
+      }
+      if (!response.body || typeof response.body.getReader !== 'function') {
+        throw Object.assign(new Error('Ollama stream is invalid'), {
+          code: 'MODEL_PROVIDER_INVALID_RESPONSE'
+        });
+      }
+
+      reader = response.body.getReader();
+      const cancelReader = () => { reader?.cancel().catch(() => {}); };
+      controller.signal.addEventListener('abort', cancelReader, { once: true });
+      const decoder = new TextDecoder();
+      let pending = '';
+      let totalChars = 0;
+      let receivedText = false;
+      let receivedDone = false;
+
+      const processLine = function* (line) {
+        if (!line.trim()) return;
+        let payload;
+        try { payload = JSON.parse(line); }
+        catch { throw Object.assign(new Error('Ollama stream record is invalid'), {
+          code: 'MODEL_PROVIDER_INVALID_RESPONSE'
+        }); }
+        const value = payload?.message?.content;
+        if (value !== undefined && typeof value !== 'string') {
+          throw Object.assign(new Error('Ollama stream content is invalid'), {
+            code: 'MODEL_PROVIDER_INVALID_RESPONSE'
+          });
+        }
+        if (typeof value === 'string' && value.length) {
+          totalChars += value.length;
+          if (totalChars > RequestPolicy.MAX_STREAM_CHARS) {
+            throw Object.assign(new Error('Model stream exceeded its text limit'), {
+              code: 'MODEL_PROVIDER_RESPONSE_TOO_LARGE'
+            });
+          }
+          receivedText = true;
+          yield { type: 'delta', text: value };
+        }
+        if (payload?.done === true) receivedDone = true;
+      };
+
+      while (true) {
+        const item = await reader.read();
+        if (item.done) break;
+        pending += decoder.decode(item.value, { stream: true });
+        const lines = pending.split('\n');
+        pending = lines.pop();
+        for (const line of lines) {
+          for (const event of processLine(line.replace(/\r$/, ''))) yield event;
+        }
+        if (receivedDone) break;
+      }
+      pending += decoder.decode();
+      if (pending) {
+        for (const event of processLine(pending.replace(/\r$/, ''))) yield event;
+      }
+      if (callerSignal?.aborted) {
+        throw Object.assign(new Error('Ollama stream was cancelled'), { code: 'MODEL_PROVIDER_CANCELLED' });
+      }
+      if (timedOut) {
+        throw Object.assign(new Error('Ollama stream timed out'), { code: 'MODEL_PROVIDER_TIMEOUT' });
+      }
+      if (!receivedDone || !receivedText) {
+        throw Object.assign(new Error('Ollama stream ended without a complete response'), {
+          code: 'MODEL_PROVIDER_INVALID_RESPONSE'
+        });
+      }
+      yield { type: 'done' };
+    } catch (error) {
+      if (callerSignal?.aborted) {
+        throw Object.assign(new Error('Ollama stream was cancelled'), {
+          code: 'MODEL_PROVIDER_CANCELLED', cause: error
+        });
+      }
+      if (timedOut) {
+        throw Object.assign(new Error('Ollama stream timed out'), {
+          code: 'MODEL_PROVIDER_TIMEOUT', cause: error
+        });
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      if (reader) {
+        try { await reader.cancel(); } catch {}
+        try { reader.releaseLock(); } catch {}
+      }
       callerSignal?.removeEventListener?.('abort', abortFromCaller);
     }
   }

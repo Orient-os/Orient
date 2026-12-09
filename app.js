@@ -54,6 +54,9 @@ const ProjectOperationReceiptStore =
 const OrientRuntime =
   require('./src/core/runtime/orient-runtime');
 
+const cleanupStartupFailure =
+  require('./src/core/runtime/startup-failure-cleanup');
+
 const AgentService =
   require('./src/application/agent/agent.service');
 
@@ -105,6 +108,18 @@ const ModelRouter =
   require('./src/core/model/model-router');
 const ModelRoutingPolicy =
   require('./src/core/model/model-routing-policy');
+const ProviderConsentPolicy =
+  require('./src/core/model/provider-consent-policy');
+const ProviderConsentRepository =
+  require('./src/infrastructure/persistence/json/provider-consent.repository');
+const ProviderCatalog =
+  require('./src/core/model/provider-catalog');
+const ExternalProviderAdapter =
+  require('./src/infrastructure/model/external-provider.adapter');
+const { createCredentialVault } =
+  require('./src/infrastructure/security/credential-vault-factory');
+const createProviderRoutes =
+  require('./src/interfaces/http/routes/provider.routes');
 const OllamaProvider =
   require('./src/infrastructure/model/ollama.provider');
 
@@ -129,6 +144,20 @@ const createAgentRoutes =
 const createServer =
   require('./src/interfaces/http/server');
 
+// Resolve owner storage and acquire the shared process barrier before any
+// persistence adapter, journal recovery, repository migration, or owner store.
+const { resolveOwnerDataRoot } = require('./src/core/config/owner-data-root');
+const { acquireMaintenanceLock } = require('./src/infrastructure/backup/maintenance-lock');
+const websiteDataDir = resolveOwnerDataRoot({ repoRoot: __dirname });
+const maintenanceLock = acquireMaintenanceLock({ repoRoot: __dirname, kind: 'runtime' });
+const { runStartupRecoveryGate } = require('./src/infrastructure/backup/startup-recovery-gate');
+runStartupRecoveryGate({
+  repoRoot: __dirname,
+  config,
+  ownerDataRoot: websiteDataDir,
+  persistenceMode: config.persistenceMode
+});
+
 // Select the persistence adapter before constructing memory services so the
 // configured SQLite mode is the actual source of memory and audit data.
 // Persistence adapter was initialized before memory service composition.
@@ -149,9 +178,10 @@ const memoryTransactionCoordinator = sqliteMemoryEnabled
       journalFile: path.join(config.agentDataDirectory, 'memory-transaction-journal.json')
     });
 
-// SQLite uses database transactions and performs crash recovery through SQLite/WAL.
-// JSON keeps the explicit before-image journal and recovers before repository reads.
-memoryTransactionCoordinator.recover();
+// The startup gate already recovered JSON journals before adapter creation.
+// SQLite has no JSON journal to recover here; its adapter-owned transaction/WAL
+// coordinator must still run after adapter creation and before repositories compose.
+if (sqliteMemoryEnabled) memoryTransactionCoordinator.recover();
 
 const repository = sqliteMemoryEnabled
   ? persistence.memory
@@ -181,7 +211,6 @@ const accessAuditRepository =
     require('path').join(config.agentDataDirectory, 'access-audit.jsonl')
   );
 
-const websiteDataDir = process.env.ORIENT_DATA_DIR || path.join(__dirname, '.orient-data');
 const ownerBootstrapPassword = process.env.ORIENT_OWNER_BOOTSTRAP_PASSWORD || process.env.ORIENT_OWNER_PASSWORD;
 const ownerEmail = (process.env.ORIENT_OWNER_EMAIL || 'elsaadani40@gmail.com').trim().toLowerCase();
 const ownerStateFile = path.join(websiteDataDir, 'owner.json');
@@ -343,12 +372,30 @@ const replanner =
 const modelRoutingPolicy =
   new ModelRoutingPolicy({
     agentRegistry,
-    allowRemote: false
+    allowRemote: true
   });
+
+const providerConsentRepository = new ProviderConsentRepository(
+  path.join(config.agentDataDirectory, 'provider-consent.json')
+);
+const providerConsentPolicy = new ProviderConsentPolicy({
+  repository: providerConsentRepository
+});
+
+const providerCatalog = ProviderCatalog.list();
+const ProviderModelStore = createProviderRoutes.ProviderModelStore;
+const providerModelStore = new ProviderModelStore({
+  filePath: path.join(config.agentDataDirectory, 'provider-models.json'),
+  catalog: providerCatalog
+});
+const credentialVault = createCredentialVault({
+  allowedProviderIds: providerCatalog.map(provider => provider.id)
+});
 
 const modelRouter =
   new ModelRouter({
-    policy: modelRoutingPolicy.asFunction()
+    policy: modelRoutingPolicy.asFunction(),
+    consentGate: providerConsentPolicy
   });
 
 if (config.modelProvider === 'ollama') {
@@ -358,6 +405,18 @@ if (config.modelProvider === 'ollama') {
     timeoutMs: config.ollamaTimeoutMs
   }));
 }
+
+for (const provider of providerCatalog) {
+  modelRouter.register(new ExternalProviderAdapter({ provider, credentialVault, modelStore: providerModelStore }));
+}
+
+const providerRoutes = createProviderRoutes({
+  catalog: ProviderCatalog,
+  consentPolicy: providerConsentPolicy,
+  credentialVault,
+  modelRouter,
+  modelStore: providerModelStore
+});
 
 const agentOrchestrator =
   new AgentOrchestrator({
@@ -403,7 +462,10 @@ const runtime =
     agentInvocationService,
     capabilityGovernance,
     approvalDecisionAuthorizer: ({ actorId }) => ownerAuthService.isActiveSession(actorId),
-    ownerSessionAuthorizer: sessionId => ownerAuthService.isActiveSession(sessionId)
+    ownerSessionAuthorizer: sessionId => ownerAuthService.isActiveSession(sessionId),
+    deferPersistenceStartup: true,
+    persistenceCapabilities: persistenceRuntime.resolvedCapabilities,
+    credentialVault
   });
 
 const agentService =
@@ -475,6 +537,7 @@ const server =
     accessAudit: accessAuditRepository,
     ownerAuth: ownerAuthService,
     ownerProfile: ownerWorkProfileStore,
+    providerRoutes,
     ownerChatStore: ownerChatConversationStore,
     ownerChatHistoryResolver: async (messages, persistencePrincipal) => {
       const answeredTaskIds = new Set(
@@ -504,10 +567,15 @@ async function start() {
       'ORIENT_ALLOW_UNSANDBOXED to restore fail-closed behavior.'
     );
   }
+  if (typeof persistenceRuntime.verify === 'function') {
+    persistenceRuntime.capabilities = persistenceRuntime.verify();
+    runtime.persistenceCapabilities = persistenceRuntime.capabilities;
+  }
   if (typeof persistenceRuntime.initialize === 'function') {
     await persistenceRuntime.initialize();
   }
   await accessAuditRepository.initialize();
+  await runtime.start();
 
   server.listen(
     config.port,
@@ -564,13 +632,25 @@ async function start() {
   );
 }
 
-start().catch((error) => {
-  logger.error('ORIENT ONE startup failed', {
-    code: error?.code || 'STARTUP_FAILED',
-    message: error?.message || String(error)
+start().catch(async (error) => {
+  const diagnostic = typeof error?.toDiagnostic === 'function'
+    ? error.toDiagnostic()
+    : { code: error?.code || 'STARTUP_FAILED', message: error?.message || String(error) };
+  logger.error('ORIENT startup failed', diagnostic);
+  await cleanupStartupFailure({
+    eventStoreSubscriber,
+    runtime,
+    persistenceRuntime,
+    onCleanupError(stage, cleanupError) {
+      logger.error('Startup cleanup stage failed', {
+        stage,
+        code: cleanupError?.code || 'STARTUP_CLEANUP_FAILED',
+        message: cleanupError?.message || String(cleanupError)
+      });
+    }
   });
-  if (typeof persistenceRuntime.close === 'function') {
-    persistenceRuntime.close().catch(() => {});
+  try { maintenanceLock.release(); } catch (releaseError) {
+    logger.error('Maintenance lock release failed', { code: releaseError?.code || 'BACKUP_LOCK_RELEASE_FAILED' });
   }
   process.exitCode = 1;
 });
@@ -601,6 +681,10 @@ function shutdown(signal) {
     logger
   })).then((failures) => {
     clearTimeout(forceExit);
+    try { maintenanceLock.release(); } catch (error) {
+      logger.error('Maintenance lock release failed', { code: error?.code || 'BACKUP_LOCK_RELEASE_FAILED' });
+      failures.push({ stage: 'maintenance-lock', error });
+    }
     process.exit(failures.length > 0 ? 1 : 0);
   }).catch((error) => {
     clearTimeout(forceExit);
@@ -621,3 +705,7 @@ process.on(
   'SIGTERM',
   () => shutdown('SIGTERM')
 );
+
+if (process.env.NODE_ENV === 'test' && process.env.ORIENT_TEST_COMPOSITION === '1') {
+  module.exports = { server, modelRouter, providerConsentPolicy, credentialVault, runtime };
+}

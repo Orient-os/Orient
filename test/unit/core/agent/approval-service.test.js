@@ -1,3 +1,4 @@
+const crypto = require('node:crypto');
 function persistedDecisionForReplay(record) {
   return { ...record.decision };
 }
@@ -585,4 +586,155 @@ test('conflicting primary and metadata tenant identities fail closed across appr
     executionId: approved.executionId,
     tenantId: null
   }), null);
+});
+
+test('approval is rejected when the plan digest changes without changing execution or revision', async () => {
+  const service = new ApprovalService({
+    tenantId: 'tenant-plan-binding',
+    clock: () => 1000,
+    decisionAuthorizer: async () => true
+  });
+  const planSha256 = 'a'.repeat(64);
+  const approval = await service.issue({
+    executionId: 'exec-plan-binding',
+    step: 1,
+    tool: 'danger.write',
+    capability: 'external.write',
+    planRevision: 4,
+    tenantId: 'tenant-plan-binding',
+    scope: { planRevision: 4, planSha256 },
+    ttlMs: 60000
+  });
+  await service.decide({
+    approvalId: approval.approvalId,
+    executionId: 'exec-plan-binding',
+    tenantId: 'tenant-plan-binding',
+    decision: 'approved',
+    actorId: 'owner-plan-binding'
+  });
+
+  const unchanged = await service.validate({
+    approval,
+    executionId: 'exec-plan-binding',
+    step: 1,
+    tool: 'danger.write',
+    capability: 'external.write',
+    planRevision: 4,
+    tenantId: 'tenant-plan-binding',
+    scope: { planRevision: 4, planSha256 }
+  });
+  assert.equal(unchanged.allowed, true);
+
+  const changedPlan = await service.validate({
+    approval,
+    executionId: 'exec-plan-binding',
+    step: 1,
+    tool: 'danger.write',
+    capability: 'external.write',
+    planRevision: 4,
+    tenantId: 'tenant-plan-binding',
+    scope: { planRevision: 4, planSha256: 'b'.repeat(64) }
+  });
+  assert.equal(changedPlan.allowed, false);
+  assert.equal(changedPlan.reason, 'APPROVAL_SCOPE_MISMATCH');
+
+  const omittedDigest = await service.validate({
+    approval,
+    executionId: 'exec-plan-binding',
+    step: 1,
+    tool: 'danger.write',
+    capability: 'external.write',
+    planRevision: 4,
+    tenantId: 'tenant-plan-binding',
+    scope: { planRevision: 4 }
+  });
+  assert.equal(omittedDigest.allowed, false);
+  assert.equal(omittedDigest.reason, 'APPROVAL_SCOPE_MISMATCH');
+});
+
+test('durable approval decision race remains single-winner under 32 concurrent contenders', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const ApprovalRepository = require('../../../../src/infrastructure/persistence/json/approval.repository');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-approval-stress-'));
+  try {
+    const repository = new ApprovalRepository(path.join(dir, 'approvals.json'));
+    const service = new ApprovalService({
+      repository,
+      tenantId: 'tenant-stress',
+      clock: () => 1000,
+      decisionAuthorizer: async () => true
+    });
+    const approval = await service.issue({
+      executionId: 'exec-stress',
+      step: 1,
+      tool: 'danger.write',
+      capability: 'external.write',
+      tenantId: 'tenant-stress',
+      ttlMs: 60000
+    });
+
+    const contenders = Array.from({ length: 32 }, (_, index) => ({
+      decision: index % 2 === 0 ? 'approved' : 'rejected',
+      actorId: 'owner-' + index
+    }));
+    const outcomes = await Promise.allSettled(contenders.map(contender => service.decide({
+      approvalId: approval.approvalId,
+      executionId: 'exec-stress',
+      tenantId: 'tenant-stress',
+      ...contender
+    })));
+
+    assert.equal(outcomes.filter(item => item.status === 'fulfilled').length, 1);
+    assert.equal(outcomes.filter(item => item.status === 'rejected' &&
+      item.reason?.code === 'APPROVAL_DECISION_CONFLICT').length, 31);
+
+    const persisted = await repository.findById(approval.approvalId, { tenantId: 'tenant-stress' });
+    assert.ok(['approved', 'rejected'].includes(persisted.decision?.status));
+    const winningReplay = await service.decide({
+      approvalId: approval.approvalId,
+      executionId: 'exec-stress',
+      tenantId: 'tenant-stress',
+      decision: persisted.decision.status,
+      actorId: persisted.decision.actorId
+    });
+    assert.equal(winningReplay.idempotent, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+test('approval review summary rejects truncated malformed SHA-256 values instead of displaying valid prefixes', async () => {
+  const service = new ApprovalService({ clock: () => 1000 });
+  const proposedContent = 'content to review';
+  const proposedDigest = crypto.createHash('sha256').update(proposedContent, 'utf8').digest('hex');
+
+  await service.issue({
+    executionId: 'exec-malformed-review-digest',
+    step: 1,
+    tool: 'project.execute_change',
+    capability: 'workspace.write',
+    tenantId: 'tenant-malformed-review',
+    metadata: {
+      approvalSummary: {
+        kind: 'file_change',
+        changeCount: 1,
+        changes: [{
+          action: 'update',
+          path: 'src/example.js',
+          expectedContentSha256: 'a'.repeat(64) + 'trailing-data',
+          proposedContentSha256: proposedDigest + 'trailing-data',
+          proposedContent,
+          contentTruncated: false
+        }]
+      }
+    }
+  });
+
+  const [pending] = await service.listPending({ tenantId: 'tenant-malformed-review' });
+  assert.equal(pending.summary.changes[0].expectedContentSha256, null);
+  assert.equal(pending.summary.changes[0].proposedContentSha256, null);
+  assert.equal(pending.summary.changes[0].contentHashValid, false);
 });

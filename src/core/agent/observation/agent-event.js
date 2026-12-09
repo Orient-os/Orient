@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { applyEventDataPolicy } = require('../../security/event-data-policy');
 
 class AgentEvent {
   constructor({
@@ -15,7 +16,7 @@ class AgentEvent {
     this.type = type;
     this.executionId = executionId;
     this.goalId = goalId;
-    this.data = { ...data };
+    this.data = applyEventDataPolicy(type, data);
     this.timestamp = new Date().toISOString();
   }
 

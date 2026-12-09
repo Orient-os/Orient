@@ -77,4 +77,12 @@ jobs:
           fi
 
           export ORIENT_BASE_URL="http://127.0.0.1:8080"
-          node --test --test-timeout=60000 test/browser/owner-dashboard.browser.test.js
+          node --test --test-timeout=60000 test/browser/owner-dashboard.browser.test.js test/browser/website-brand.browser.test.js
+
+      - name: Publish mobile website brand screenshots
+        uses: actions/upload-artifact@v7
+        with:
+          name: orient-website-brand-mobile-screenshots
+          path: artifacts/website-brand/
+          if-no-files-found: error
+          retention-days: 7

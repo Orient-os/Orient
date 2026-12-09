@@ -216,6 +216,26 @@ test('synchronous workflow coordinator durably pauses and indexes an approval ch
     assert.equal(recovered.workflow.state, 'WAITING');
     assert.equal(recovered.workflow.metadata.approvalBlocked, true);
     assert.equal(recovered.workflow.steps['agent-runtime'].state, WorkflowDefinition.STEP_STATES.PENDING);
+
+    const createdEvent = missionEvents.find(event => event.type === 'workflow.created');
+    assert.ok(createdEvent);
+    assert.equal(createdEvent.data.workflowId, result.workflowId);
+    assert.equal(createdEvent.data.tenantId, 'tenant-a');
+    assert.deepEqual(createdEvent.data.input, { text: 'perform guarded work' });
+    assert.ok(createdEvent.data.definition);
+    assert.ok(createdEvent.data.metadata);
+
+    const resumed = await coordinator.reconcileApprovalResume('execution-sync-coordinator', {
+      result: { approved: true },
+      execution: { executionId: 'execution-sync-coordinator', status: 'completed' }
+    });
+    assert.equal(resumed.state, WorkflowInstance.STATES.COMPLETED);
+    assert.equal(resumed.metadata.approvalBlocked, false);
+
+    const recoveredAfterApproval = await recovery.reconcile(result.workflowId, 'tenant-a');
+    assert.equal(recoveredAfterApproval.status, 'HEALTHY');
+    assert.equal(recoveredAfterApproval.workflow.state, WorkflowInstance.STATES.COMPLETED);
+    assert.equal(recoveredAfterApproval.workflow.metadata.approvalBlocked, false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -244,6 +264,84 @@ test('workflow cancellation distinguishes owner rejection from general cancellat
     const ownerRejected = (await repository.findAll({ tenantId: 'tenant-a' }))
       .find(record => record.workflowId === 'workflow-owner-rejected');
     assert.equal(ownerRejected.metadata.approvalDecisionStatus, 'rejected');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+
+test('reloaded mission retains approval identity and completes the resumed approval after event policy', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-approval-event-policy-reload-'));
+  try {
+    const workflows = new WorkflowRepository(path.join(root, 'workflows.json'));
+    const events = new EventRepository(path.join(root, 'events.json'));
+    const workflowId = 'workflow-policy-reload';
+    const executionId = 'execution-policy-reload';
+    const approvalId = 'approval-policy-reload';
+    const definition = new WorkflowDefinition({
+      id: 'orient.request.execution',
+      version: 1,
+      name: 'ORIENT Request Execution',
+      steps: [{ id: 'agent-runtime', agent: 'ORIENT_RUNTIME' }]
+    });
+    const instance = new WorkflowInstance({
+      definition,
+      workflowId,
+      tenantId: 'tenant-a',
+      input: { text: 'resume a guarded operation' }
+    });
+    const coordinator = new WorkflowExecutionCoordinator({
+      scheduler: {},
+      workflowRepository: workflows,
+      persistence: { workflows, events },
+      tenantId: 'tenant-a',
+      executeRequest: async () => ({ ok: true })
+    });
+
+    await coordinator.missionEventSink.recordCreated(instance);
+    await coordinator.missionEventSink.append(instance, 'workflow.state.changed', {
+      workflowId,
+      leaseId: 'lease-policy-reload',
+      from: 'CREATED',
+      to: 'QUEUED',
+      metadata: {}
+    }, { persist: false });
+    await coordinator.missionEventSink.append(instance, 'workflow.state.changed', {
+      workflowId,
+      leaseId: 'lease-policy-reload',
+      from: 'QUEUED',
+      to: 'RUNNING',
+      metadata: {}
+    }, { persist: false });
+    await coordinator.missionEventSink.append(instance, 'workflow.approval.required', {
+      workflowId,
+      leaseId: 'lease-policy-reload',
+      stepId: 'agent-runtime',
+      executionId,
+      approvalId,
+      approvalRequiredAt: '2026-11-30T12:00:00.000Z'
+    }, { persist: false });
+
+    const recovery = new MissionEventRecovery({ eventRepository: events, workflowRepository: workflows });
+    const reloaded = await recovery.reconcile(workflowId, 'tenant-a');
+    assert.equal(reloaded.workflow.state, WorkflowInstance.STATES.WAITING);
+    assert.equal(reloaded.workflow.metadata.approvalBlocked, true);
+    assert.equal(reloaded.workflow.metadata.approvalExecutionId, executionId);
+    assert.equal(reloaded.workflow.metadata.approvalId, approvalId);
+    assert.equal(reloaded.workflow.input.text, 'resume a guarded operation');
+
+    const resumed = await coordinator.reconcileApprovalResume(executionId, {
+      result: { approved: true },
+      execution: { executionId, status: 'completed' }
+    });
+    assert.equal(resumed.state, WorkflowInstance.STATES.COMPLETED);
+    assert.equal(resumed.metadata.approvalBlocked, false);
+    assert.equal(resumed.metadata.approvalDecisionStatus, 'approved');
+
+    const replayed = await recovery.reconcile(workflowId, 'tenant-a');
+    assert.equal(replayed.workflow.state, WorkflowInstance.STATES.COMPLETED);
+    assert.equal(replayed.workflow.metadata.approvalBlocked, false);
+    assert.equal(replayed.workflow.metadata.approvalDecisionStatus, 'approved');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

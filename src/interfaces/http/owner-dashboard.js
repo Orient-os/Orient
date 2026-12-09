@@ -101,6 +101,14 @@
         ].join(' · ');
         card.append(heading, details);
         const summary = approval.summary;
+        if (summary && summary.kind === 'file_change') {
+          const reviewNotice = document.createElement('p');
+          reviewNotice.className = 'muted';
+          reviewNotice.textContent = typeof summary.reviewNotice === 'string' && summary.reviewNotice
+            ? summary.reviewNotice
+            : 'بصمة الملف الحالي لا تمنع الكتابة المتزامنة؛ لا توجد حماية بقفل عابر للعمليات حتى الآن.';
+          card.append(reviewNotice);
+        }
         let canApprove = Boolean(summary && summary.kind === 'file_change' && Array.isArray(summary.changes) &&
           summary.changes.length > 0 && summary.changes.length === summary.changeCount);
         if (summary && summary.kind === 'file_change' && Array.isArray(summary.changes)) {
@@ -121,7 +129,7 @@
             preview.textContent = String(change.proposedContent || '');
             contentDetails.append(contentSummary, preview);
             changeCard.append(changeTitle, hashes, contentDetails);
-            if (change.contentTruncated || !change.path || !['create', 'update'].includes(change.action) || !change.proposedContentSha256 || change.contentHashValid !== true || (change.action === 'update' && !change.expectedContentSha256)) {
+            if (change.contentTruncated || !change.path || !['create', 'update'].includes(change.action) || !change.proposedContentSha256 || change.contentHashValid !== true || (change.action === 'update' && (typeof change.expectedContentSha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(change.expectedContentSha256)))) {
               canApprove = false;
               const warning = document.createElement('p');
               warning.className = 'muted';
@@ -221,6 +229,134 @@
     }
   }
 
+
+  async function loadProviders() {
+    const status = document.getElementById('provider-status');
+    const items = document.getElementById('provider-items');
+    status.textContent = 'جارٍ تحميل إعدادات المزودات…';
+    items.replaceChildren();
+    try {
+      const result = await request('/owner/providers', { method: 'GET' });
+      for (const provider of result.providers || []) {
+        const card = document.createElement('article');
+        card.className = 'approval-change';
+        const heading = document.createElement('h3');
+        heading.textContent = provider.providerId;
+        const origin = document.createElement('p');
+        origin.className = 'muted';
+        origin.textContent = provider.origin;
+        const state = document.createElement('p');
+        state.className = 'muted';
+        state.textContent = 'الموافقة: ' + (provider.consentGranted ? 'ممنوحة' : 'غير ممنوحة') +
+          ' · المفتاح: ' + (provider.hasKey ? 'موجود' : 'المفتاح ناقص');
+        const modelLabel = document.createElement('label');
+        modelLabel.textContent = 'اسم الموديل';
+        const modelInput = document.createElement('input');
+        modelInput.className = 'input';
+        modelInput.type = 'text';
+        modelInput.maxLength = 128;
+        modelInput.value = String(provider.model || '');
+        modelLabel.append(modelInput);
+        const actions = document.createElement('div');
+        actions.className = 'row';
+        const saveModel = document.createElement('button');
+        saveModel.className = 'btn secondary';
+        saveModel.type = 'button';
+        saveModel.textContent = 'حفظ الموديل';
+        saveModel.addEventListener('click', async () => {
+          saveModel.disabled = true;
+          try {
+            await request('/owner/providers/' + encodeURIComponent(provider.providerId) + '/model', {
+              method: 'PUT', body: JSON.stringify({ model: modelInput.value })
+            });
+            status.textContent = 'تم حفظ إعداد الموديل.';
+            await loadProviders();
+          } catch (error) {
+            status.textContent = error.message;
+            saveModel.disabled = false;
+          }
+        });
+        const keyLabel = document.createElement('label');
+        keyLabel.textContent = 'مفتاح API';
+        const keyInput = document.createElement('input');
+        keyInput.className = 'input';
+        keyInput.type = 'password';
+        keyInput.autocomplete = 'off';
+        keyInput.maxLength = 4096;
+        keyInput.spellcheck = false;
+        keyLabel.append(keyInput);
+        const saveKey = document.createElement('button');
+        saveKey.className = 'btn';
+        saveKey.type = 'button';
+        saveKey.textContent = 'حفظ المفتاح';
+        saveKey.addEventListener('click', async () => {
+          let keyValue = keyInput.value;
+          keyInput.value = '';
+          saveKey.disabled = true;
+          try {
+            await request('/owner/providers/' + encodeURIComponent(provider.providerId) + '/key', {
+              method: 'PUT', body: JSON.stringify({ key: keyValue })
+            });
+            status.textContent = 'تم حفظ المفتاح في الذاكرة المؤقتة.';
+            await loadProviders();
+          } catch (error) {
+            status.textContent = error.message;
+            saveKey.disabled = false;
+          } finally {
+            keyValue = '';
+            keyInput.value = '';
+          }
+        });
+        const deleteKey = document.createElement('button');
+        deleteKey.className = 'btn secondary';
+        deleteKey.type = 'button';
+        deleteKey.textContent = 'مسح المفتاح';
+        deleteKey.disabled = !provider.hasKey;
+        deleteKey.addEventListener('click', async () => {
+          deleteKey.disabled = true;
+          try {
+            await request('/owner/providers/' + encodeURIComponent(provider.providerId) + '/key', { method: 'DELETE' });
+            status.textContent = 'تم مسح المفتاح.';
+            await loadProviders();
+          } catch (error) {
+            status.textContent = error.message;
+            deleteKey.disabled = false;
+          }
+        });
+        const consent = document.createElement('button');
+        consent.className = 'btn secondary';
+        consent.type = 'button';
+        consent.textContent = provider.consentGranted ? 'سحب الموافقة' : 'منح الموافقة';
+        consent.addEventListener('click', async () => {
+          consent.disabled = true;
+          try {
+            await request('/owner/providers/' + encodeURIComponent(provider.providerId) + '/consent', {
+              method: provider.consentGranted ? 'DELETE' : 'PUT',
+              ...(provider.consentGranted ? {} : { body: '{}' })
+            });
+            status.textContent = provider.consentGranted ? 'تم سحب الموافقة.' : 'تم منح الموافقة. المفتاح لا يزال مطلوباً قبل الإرسال.';
+            await loadProviders();
+          } catch (error) {
+            status.textContent = error.message;
+            consent.disabled = false;
+          }
+        });
+        actions.append(saveModel, saveKey, deleteKey, consent);
+        card.append(heading, origin, state, modelLabel, keyLabel, actions);
+        items.append(card);
+      }
+      status.textContent = (result.providers || []).length
+        ? 'إعدادات المزودات الأربعة جاهزة للمراجعة.'
+        : 'لا توجد مزودات مسجلة.';
+    } catch (error) {
+      status.textContent = error.message;
+      if (error.status === 401) {
+        csrfToken = null;
+        setLoggedIn(false);
+      }
+    }
+  }
+
   loginForm.addEventListener('submit', async event => {
     event.preventDefault();
     loginStatus.textContent = 'جارٍ التحقق…';
@@ -238,7 +374,7 @@
         return;
       }
       setLoggedIn(true);
-      await Promise.all([loadAudit(), loadApprovals()]);
+      await Promise.all([loadAudit(), loadApprovals(), loadProviders()]);
     } catch (error) {
       loginStatus.textContent = error.message;
     }
@@ -255,6 +391,7 @@
     csrfToken = null;
     auditRows.replaceChildren();
     approvalItems.replaceChildren();
+    document.getElementById('provider-items').replaceChildren();
     setLoggedIn(false);
     loginStatus.textContent = 'تم تسجيل الخروج.';
   });
@@ -269,7 +406,7 @@
         return;
       }
       setLoggedIn(true);
-      await Promise.all([loadAudit(), loadApprovals()]);
+      await Promise.all([loadAudit(), loadApprovals(), loadProviders()]);
     } catch (error) {
       if (error.status === 503) {
         loginStatus.textContent = 'مصادقة المالك غير مهيأة. اضبط ORIENT_OWNER_PASSWORD محليًا ثم أعد تشغيل الخدمة.';

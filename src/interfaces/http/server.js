@@ -75,7 +75,7 @@ function isSameOrigin(req) {
   }
 }
 
-function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth = null, ownerProfile = null, ownerChatStore = null, ownerChatHistoryResolver = null, websiteHandler = null, unsandboxedExecution = false, tenantId = 'local', ownerId = 'owner' }) {
+function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth = null, ownerProfile = null, providerRoutes = null, ownerChatStore = null, ownerChatHistoryResolver = null, websiteHandler = null, unsandboxedExecution = false, tenantId = 'local', ownerId = 'owner' }) {
   return http.createServer(async (req, res) => {
     const requestStartedAt = Date.now();
     const requestId = randomUUID();
@@ -156,7 +156,7 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
           'Pragma': 'no-cache',
           'Referrer-Policy': 'no-referrer',
           'X-Frame-Options': 'DENY',
-          'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+          'Content-Security-Policy': "default-src 'none'; img-src 'self'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
         });
         res.end(require('fs').readFileSync(require('path').join(__dirname, 'owner-dashboard.html'), 'utf8'));
         return;
@@ -321,6 +321,16 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
           return;
         }
 
+        if (providerRoutes && typeof providerRoutes.handle === 'function') {
+          const handled = await providerRoutes.handle(req, res, {
+            isSameOrigin,
+            verifyCsrf: () => ownerAuth.verifyCsrf(ownerSession, req.headers['x-orient-csrf']),
+            readBody,
+            sendJson
+          });
+          if (handled) return;
+        }
+
         if (req.method === 'GET' && requestUrl.pathname === '/owner/chat/history') {
           if (!ownerChatStore || typeof ownerChatStore.list !== 'function') {
             sendJson(res, 503, { ok: false, code: 'OWNER_CHAT_HISTORY_UNAVAILABLE', message: 'سجل المحادثة غير متاح حاليًا.' });
@@ -405,6 +415,16 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
               message: invalid ? 'بيانات ملف العمل غير صالحة.' : 'تعذر حفظ ملف عمل المالك.'
             });
           }
+          return;
+        }
+
+        const ownerChatStreamMatch = requestUrl.pathname.match(/^\/owner\/chat\/([A-Za-z0-9_-]{1,200})\/stream$/);
+        if (req.method === 'GET' && ownerChatStreamMatch) {
+          if (!agentRoutes || typeof agentRoutes.taskStream !== 'function') {
+            sendJson(res, 503, { ok: false, code: 'OWNER_CHAT_STREAM_UNAVAILABLE', message: 'بث المحادثة غير متاح حاليًا.' });
+            return;
+          }
+          await agentRoutes.taskStream(req, res, ownerChatStreamMatch[1], ownerPersistencePrincipal);
           return;
         }
 
@@ -841,6 +861,11 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
 
       res.end('Not found');
     } catch (error) {
+      if (res.headersSent) {
+        res.destroy();
+        return;
+      }
+
       logger.error(error.message, {
         code: error.code,
         statusCode: error.statusCode

@@ -302,7 +302,9 @@ function createProjectTools({ projectRoot, policy = {}, operationReceiptStore = 
           const exists = await workspaceAgent.workspace.exists(expected.path);
           let restored = !expected.existed && !exists;
           if (expected.existed && exists) {
-            const actualHash = await workspaceAgent.workspace.hashFile(expected.path, { maxBytes: MAX_PROJECT_HASH_BYTES });
+            const actualHash = typeof workspaceAgent.workspace.hashFile === 'function'
+              ? await workspaceAgent.workspace.hashFile(expected.path, { maxBytes: MAX_PROJECT_HASH_BYTES })
+              : crypto.createHash('sha256').update(await workspaceAgent.workspace.readText(expected.path, { maxBytes: MAX_PROJECT_HASH_BYTES })).digest('hex');
             restored = actualHash === expected.contentSha256;
           }
           restoredObservations.push({ path: expected.path, restored });

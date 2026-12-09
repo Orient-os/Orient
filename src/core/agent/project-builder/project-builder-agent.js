@@ -290,7 +290,7 @@ class ProjectBuilderAgent {
         instructionSkips.push({
           path: 'AGENT.md',
           code: error.code || 'WORKSPACE_INSTRUCTION_READ_FAILED',
-          reason: error.message || 'Project instructions could not be read safely.'
+          reason: 'Project instructions could not be read safely.'
         });
       }
     }

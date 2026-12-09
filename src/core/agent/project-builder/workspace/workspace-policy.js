@@ -1,6 +1,7 @@
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const { StringDecoder } = require('node:string_decoder');
 const { normalizeResourceLimits } = require('./resource-limit-policy');
 
 const DEFAULT_MAX_READ_BYTES = 1024 * 1024;
@@ -127,7 +128,9 @@ class WorkspacePolicy {
         denied.code = 'WORKSPACE_SYMLINK_DENIED';
         throw denied;
       }
-      throw error;
+      const denied = new Error('Workspace read could not be completed safely');
+      denied.code = 'WORKSPACE_READ_FAILED';
+      throw denied;
     }
 
     try {
@@ -165,6 +168,7 @@ class WorkspacePolicy {
       }
 
       const hash = hashOnly ? crypto.createHash('sha256') : null;
+      const decoder = hashOnly ? new StringDecoder('utf8') : null;
       const chunks = hashOnly ? null : [];
       const buffer = Buffer.allocUnsafe(Math.min(64 * 1024, maxBytes + 1));
       let totalBytes = 0;
@@ -187,14 +191,16 @@ class WorkspacePolicy {
         }
 
         const chunk = buffer.subarray(0, bytesRead);
-        if (hashOnly) hash.update(chunk);
+        if (hashOnly) hash.update(decoder.write(chunk));
         else chunks.push(Buffer.from(chunk));
         position += bytesRead;
       }
 
-      return hashOnly
-        ? hash.digest('hex')
-        : Buffer.concat(chunks, totalBytes).toString('utf8');
+      if (hashOnly) {
+        hash.update(decoder.end());
+        return hash.digest('hex');
+      }
+      return Buffer.concat(chunks, totalBytes).toString('utf8');
     } finally {
       fs.closeSync(fd);
     }

@@ -98,7 +98,7 @@ test('rejects reading a hardlinked file that points to data outside the workspac
 
     await assert.rejects(
       () => workspace.readText('target.txt'),
-      /hardlink and is denied/
+      /single-link regular file/
     );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

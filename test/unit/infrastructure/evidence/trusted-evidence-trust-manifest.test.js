@@ -218,6 +218,7 @@ test('trust manifest acceptance reports expired and not-yet-valid manifests dist
   const store = memoryVersionStore();
   const now = '2026-11-06T10:02:00.000Z';
   const expired = f.create(1, { payload: { issuedAt: '2026-11-06T09:00:00.000Z', expiresAt: '2026-11-06T10:00:00.000Z' } });
+  assert.equal(verifyTrustManifest(expired, f.trustedRootKeys, { verificationTime: now }), null);
   await assert.rejects(
     verifyAndAcceptTrustManifest(expired, {
       trustedRootKeys: f.trustedRootKeys,
@@ -228,6 +229,7 @@ test('trust manifest acceptance reports expired and not-yet-valid manifests dist
   );
 
   const future = f.create(2, { payload: { issuedAt: '2026-11-06T12:00:00.000Z', expiresAt: '2026-12-06T12:00:00.000Z' } });
+  assert.equal(verifyTrustManifest(future, f.trustedRootKeys, { verificationTime: now }), null);
   await assert.rejects(
     verifyAndAcceptTrustManifest(future, {
       trustedRootKeys: f.trustedRootKeys,
@@ -246,6 +248,7 @@ test('trust manifest acceptance reports expired and not-yet-valid manifests dist
     }),
     error => error.code === 'EVIDENCE_TRUST_MANIFEST_SIGNATURE_INVALID'
   );
+  assert.equal(store.current(), null);
 });
 
 test('trust manifest validity interval is bounded to 90 days', () => {

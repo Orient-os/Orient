@@ -11,6 +11,7 @@ const CommandVerification = require('../../core/agent/project-builder/verificati
 const MAX_PROJECT_CHANGES = 10;
 const MAX_PROJECT_CHANGE_BYTES = 256 * 1024;
 const MAX_PROJECT_CHANGE_SET_BYTES = 512 * 1024;
+const MAX_PROJECT_HASH_BYTES = 256 * 1024 * 1024;
 
 function createProjectTools({ projectRoot, policy = {}, operationReceiptStore = null } = {}) {
   if (!projectRoot || typeof projectRoot !== 'string') throw new TypeError('projectRoot is required');
@@ -161,7 +162,7 @@ function createProjectTools({ projectRoot, policy = {}, operationReceiptStore = 
       const checks = proposals.map((proposal, index) => ({
         id: 'proposal-applied-' + index,
         run: async ({ workspace }) => ({
-          passed: await workspace.exists(proposal.path) && (await workspace.readText(proposal.path)) === proposal.content
+          passed: await workspace.exists(proposal.path) && (await workspace.readText(proposal.path, { maxBytes: MAX_PROJECT_CHANGE_BYTES })) === proposal.content
         })
       }));
 
@@ -301,8 +302,7 @@ function createProjectTools({ projectRoot, policy = {}, operationReceiptStore = 
           const exists = await workspaceAgent.workspace.exists(expected.path);
           let restored = !expected.existed && !exists;
           if (expected.existed && exists) {
-            const content = await workspaceAgent.workspace.readText(expected.path);
-            const actualHash = crypto.createHash('sha256').update(content).digest('hex');
+            const actualHash = await workspaceAgent.workspace.hashFile(expected.path, { maxBytes: MAX_PROJECT_HASH_BYTES });
             restored = actualHash === expected.contentSha256;
           }
           restoredObservations.push({ path: expected.path, restored });
@@ -323,7 +323,7 @@ function createProjectTools({ projectRoot, policy = {}, operationReceiptStore = 
 
       for (const proposal of proposals) {
         const exists = await workspaceAgent.workspace.exists(proposal.path);
-        const actual = exists ? await workspaceAgent.workspace.readText(proposal.path) : null;
+        const actual = exists ? await workspaceAgent.workspace.readText(proposal.path, { maxBytes: MAX_PROJECT_CHANGE_BYTES }) : null;
         const applied = exists && actual === proposal.content;
         observations.push({ path: proposal.path, applied });
         if (!applied) allApplied = false;

@@ -75,7 +75,7 @@ function isSameOrigin(req) {
   }
 }
 
-function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth = null, ownerProfile = null, providerRoutes = null, ownerChatStore = null, ownerChatHistoryResolver = null, websiteHandler = null, unsandboxedExecution = false, tenantId = 'local', ownerId = 'owner' }) {
+function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth = null, ownerProfile = null, providerRoutes = null, ownerChatStore = null, ownerChatHistoryResolver = null, websiteHandler = null, userSessionResolver = null, unsandboxedExecution = false, tenantId = 'local', ownerId = 'owner' }) {
   return http.createServer(async (req, res) => {
     const requestStartedAt = Date.now();
     const requestId = randomUUID();
@@ -107,6 +107,18 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
     });
 
     try {
+      const requestCookies = parseCookies(req.headers.cookie);
+      const userSession = (!requestCookies.orient_owner_session || !ownerAuth) &&
+        typeof userSessionResolver === 'function'
+        ? userSessionResolver(req)
+        : null;
+      const userPersistencePrincipal = userSession
+        ? createPersistencePrincipal({
+            tenantId, userId: userSession.userId, role: 'user', sessionId: userSession.sessionId
+          })
+        : null;
+      req.persistencePrincipal = userPersistencePrincipal;
+
       // Explicit route ownership for the unified listener: website auth/API and
       // public assets are delegated before Runtime routes, while /owner and all
       // /owner/* operational endpoints remain owned by the Runtime.
@@ -125,6 +137,7 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
         requestUrl.pathname.startsWith('/owner/') ||
         requestUrl.pathname.startsWith('/api/v1/') ||
         requestUrl.pathname.startsWith('/executions/') ||
+        requestUrl.pathname === '/memory' || requestUrl.pathname.startsWith('/memory/') ||
         ['/agent', '/dashboard', '/owner-dashboard.js', '/command-scene.js'].includes(requestUrl.pathname);
       const websiteOwnsRequest = websiteHandler &&
         !isRuntimeOwnedPath &&
@@ -174,15 +187,20 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
         return;
       }
 
-      const ownerCookie = parseCookies(req.headers.cookie).orient_owner_session;
+      const ownerCookie = requestCookies.orient_owner_session;
       const ownerSession = ownerAuth && ownerAuth.enabled
         ? ownerAuth.authenticate(ownerCookie)
         : null;
-      // Issue persistence identity from trusted server configuration and the
-      // authenticated session only; never trust request-supplied identity fields.
+      // Issue persistence identity from trusted server configuration and
+      // authenticated server-side sessions only. Client body/query/header identity
+      // fields are never read. User principals are context-only for now: the
+      // operational Runtime gate below continues to require an owner session.
       const ownerPersistencePrincipal = ownerSession
-        ? createPersistencePrincipal({ tenantId, ownerId, sessionId: ownerSession.sessionId })
+        ? createPersistencePrincipal({
+            tenantId, userId: ownerId, role: 'owner', sessionId: ownerSession.sessionId
+          })
         : null;
+      req.persistencePrincipal = ownerPersistencePrincipal || userPersistencePrincipal;
 
       if (req.method === 'GET' &&
           (requestUrl.pathname === '/workbench' || requestUrl.pathname === '/workbench.js' || requestUrl.pathname === '/chat' || requestUrl.pathname === '/chat.js')) {
@@ -222,6 +240,14 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
           'X-Frame-Options': 'DENY'
         });
         res.end(require('node:fs').readFileSync(require('node:path').join(__dirname, requestUrl.pathname === '/chat' ? 'chat.html' : 'workbench.html'), 'utf8'));
+        return;
+      }
+
+      // User sessions never authorize Runtime-owned paths, including memory
+      // routes. The normal ownerAuth gate remains responsible when configured.
+      if (userPersistencePrincipal && isRuntimeOwnedPath && !ownerAuth) {
+        authenticationOutcome = 'unauthenticated';
+        sendJson(res, 401, { ok: false, code: 'OWNER_AUTH_REQUIRED', message: 'يلزم تسجيل دخول المالك.' });
         return;
       }
 

@@ -15,15 +15,43 @@ function validateIdentifier(value, field) {
 /**
  * Immutable identity envelope for one authenticated persistence operation.
  * Construct this only after the HTTP/runtime boundary has resolved the
- * authenticated owner session; never populate it from request-body identity
- * fields.
+ * authenticated owner or user session; never populate it from client-supplied
+ * identity fields.
  */
-function createPersistencePrincipal({ tenantId, ownerId, sessionId } = {}) {
-  const principal = Object.freeze({
+/**
+ * The legacy ownerId-only form (without role) is reserved for internal
+ * compatibility callers. HTTP/runtime boundaries must pass explicit userId
+ * and role values derived from an authenticated server-side session.
+ */
+function createPersistencePrincipal({ tenantId, userId, ownerId, role, sessionId } = {}) {
+  // Existing internal owner-scoped callers may still provide ownerId. Treat
+  // that legacy form as an owner principal while requiring explicit role for
+  // every canonical userId-based call.
+  const resolvedUserId = userId === undefined ? ownerId : userId;
+  const resolvedRole = role === undefined && userId === undefined && ownerId !== undefined
+    ? 'owner'
+    : role;
+  if (resolvedRole !== 'owner' && resolvedRole !== 'user') {
+    throw Object.assign(new TypeError("role must be 'owner' or 'user'"), {
+      code: 'PERSISTENCE_PRINCIPAL_INVALID'
+    });
+  }
+  const principal = {
     tenantId: validateIdentifier(tenantId, 'tenantId'),
-    ownerId: validateIdentifier(ownerId, 'ownerId'),
+    userId: validateIdentifier(resolvedUserId, 'userId'),
+    role: resolvedRole,
     sessionId: validateIdentifier(sessionId, 'sessionId')
+  };
+  // PostgreSQL owner-scoped repositories still use the legacy scope name.
+  // Keep it as a read-only, non-enumerable alias without expanding the
+  // public principal contract or changing any persistence schema.
+  Object.defineProperty(principal, 'ownerId', {
+    value: principal.userId,
+    enumerable: false,
+    writable: false,
+    configurable: false
   });
+  Object.freeze(principal);
   issuedPrincipals.add(principal);
   return principal;
 }

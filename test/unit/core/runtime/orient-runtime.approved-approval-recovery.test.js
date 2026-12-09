@@ -127,6 +127,7 @@ test('recovery sends an already-consumed approved decision through checkpoint id
 
 test('startup recovers an approved direct execution when no workflow snapshot exists', async () => {
   const shared = state();
+  shared.approval.decision = { status: 'approved', actorId: 'owner-a' };
   shared.workflow.metadata.approvalBlocked = false;
   const runtime = fixture(shared);
   runtime.persistence = {

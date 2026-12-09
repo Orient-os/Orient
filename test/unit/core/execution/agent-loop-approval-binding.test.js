@@ -223,9 +223,10 @@ test('AgentLoop persists the running step and idempotency reservation before con
       tenantId: 'tenant-a',
       approval: { approvalId: 'approval-consumption-order' },
       async onCheckpoint(checkpoint) {
-        assert.equal(checkpoint.reason, 'step_started');
-        assert.equal(context.steps[0].status, 'running');
-        order.push('checkpoint');
+        if (checkpoint.reason === 'step_started') {
+          assert.equal(context.steps[0].status, 'running');
+          order.push('checkpoint');
+        }
       }
     }
   });

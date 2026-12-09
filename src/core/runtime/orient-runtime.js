@@ -399,7 +399,7 @@ class OrientRuntime {
       const approvalId = String(metadata.approvalId || '');
       if (!executionId || !approvalId) continue;
 
-      if (typeof this.approvalService?.listForExecution !== 'function' ||
+      if (typeof this.approvalService?.getDecisionForExecution !== 'function' ||
           typeof this.approvalService?.getApprovedForExecution !== 'function' ||
           typeof this.requestExecutionCoordinator?.resume !== 'function') {
         throw Object.assign(new Error('Approved workflow recovery dependencies are unavailable'), {
@@ -408,11 +408,11 @@ class OrientRuntime {
           approvalId
         });
       }
-      const approvalRecords = await this.approvalService.listForExecution({
+      const approvalRecord = await this.approvalService.getDecisionForExecution({
+        approvalId,
         executionId,
         tenantId: this.tenantId
       });
-      const approvalRecord = approvalRecords.find(record => record?.approvalId === approvalId);
       if (approvalRecord?.decision?.status !== 'approved') continue;
 
       if (!approvalRecord.used) {

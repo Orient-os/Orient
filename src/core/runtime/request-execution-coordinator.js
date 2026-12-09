@@ -660,7 +660,7 @@ class RequestExecutionCoordinator {
           persistedStep.tool === pendingPlanStep.tool
         )
       );
-      if (pendingStep && !durableApproval && !pendingOperationAlreadyStarted) {
+      if (pendingStep && !durableApproval && !pendingOperationAlreadyStarted && !durableExecution?.cancellationRequested) {
         throw Object.assign(new Error('Execution is waiting for an explicit durable approval decision'), {
           code: 'APPROVAL_NOT_APPROVED'
         });

@@ -1,5 +1,8 @@
 const crypto = require('crypto');
 
+const MAX_HASH_BYTES = 256 * 1024 * 1024;
+const MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024;
+
 class ProjectModifier {
   constructor({ workspace } = {}) {
     if (!workspace) {
@@ -64,8 +67,9 @@ class ProjectModifier {
         throw error;
       }
 
-      const current = await this.workspace.readText(path);
-      const actualHash = crypto.createHash('sha256').update(current).digest('hex');
+      const actualHash = typeof this.workspace.hashFile === 'function'
+        ? await this.workspace.hashFile(path, { maxBytes: MAX_HASH_BYTES })
+        : crypto.createHash('sha256').update(await this.workspace.readText(path, { maxBytes: MAX_HASH_BYTES })).digest('hex');
       if (actualHash !== expectedContentSha256.toLowerCase()) {
         const error = new Error(
           `Change precondition failed: ${path} was modified after the proposal was created`
@@ -154,7 +158,8 @@ class ProjectModifier {
       mode: metadata.mode,
       content:
         await this.workspace.readText(
-          change.path
+          change.path,
+          { maxBytes: MAX_SNAPSHOT_BYTES }
         )
     };
   }
@@ -199,8 +204,9 @@ class ProjectModifier {
           continue;
         }
 
-        const current = await this.workspace.readText(attempted.path);
-        const currentHash = crypto.createHash('sha256').update(current).digest('hex');
+        const currentHash = typeof this.workspace.hashFile === 'function'
+          ? await this.workspace.hashFile(attempted.path, { maxBytes: MAX_HASH_BYTES })
+          : crypto.createHash('sha256').update(await this.workspace.readText(attempted.path, { maxBytes: MAX_HASH_BYTES })).digest('hex');
         const beforeHash = snapshot.existed
           ? crypto.createHash('sha256').update(snapshot.content).digest('hex')
           : null;
@@ -255,8 +261,9 @@ class ProjectModifier {
           });
           continue;
         }
-        const current = await this.workspace.readText(snapshot.path);
-        const currentHash = crypto.createHash('sha256').update(current).digest('hex');
+        const currentHash = typeof this.workspace.hashFile === 'function'
+          ? await this.workspace.hashFile(snapshot.path, { maxBytes: MAX_HASH_BYTES })
+          : crypto.createHash('sha256').update(await this.workspace.readText(snapshot.path, { maxBytes: MAX_HASH_BYTES })).digest('hex');
         const beforeHash = crypto.createHash('sha256').update(snapshot.content).digest('hex');
         if (currentHash !== beforeHash) {
           rollbackErrors.push({
@@ -310,8 +317,9 @@ class ProjectModifier {
       error.code = 'CHANGE_PRECONDITION_FAILED';
       throw error;
     }
-    const current = await this.workspace.readText(change.path);
-    const currentHash = crypto.createHash('sha256').update(current).digest('hex');
+    const currentHash = typeof this.workspace.hashFile === 'function'
+      ? await this.workspace.hashFile(change.path, { maxBytes: MAX_HASH_BYTES })
+      : crypto.createHash('sha256').update(await this.workspace.readText(change.path, { maxBytes: MAX_HASH_BYTES })).digest('hex');
     const snapshotHash = crypto.createHash('sha256').update(snapshot.content).digest('hex');
     if (currentHash !== snapshotHash) {
       const error = new Error(`Update target changed after before-image capture: ${change.path}`);

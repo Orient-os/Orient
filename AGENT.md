@@ -1786,3 +1786,17 @@ Build it accordingly.
 ---
 
 # END OF PART 2
+
+
+---
+
+## 90. PROJECT BUILDER WORKSPACE READ POLICY
+
+Project Builder reads are bounded by the workspace policy:
+
+- Ordinary text reads default to **1 MiB (1,048,576 bytes)**.
+- The maximum supported per-read limit is **256 MiB (268,435,456 bytes)**. Requests above this ceiling fail before opening the target with the stable code `WORKSPACE_READ_LIMIT_UNSUPPORTED`.
+- Modification before-images are limited to **16 MiB (16,777,216 bytes)** because rollback retains their complete text content.
+- Streaming SHA-256 verification may use the 256 MiB ceiling and hashes the UTF-8 text representation returned by workspace text reads. This keeps proposal, modification, rollback, and receipt preconditions on one digest basis, including files containing invalid UTF-8 byte sequences.
+- Filesystem errors exposed by discovery and workspace reads must use stable, path-free messages. Never forward raw operating-system error messages that may disclose absolute paths.
+- Project discovery uses `lstat` metadata for regular files and the `.git` entry; directory-entry type hints are not authoritative.

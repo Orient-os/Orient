@@ -1,5 +1,7 @@
 const crypto = require('crypto');
 
+const MAX_HASH_BYTES = 256 * 1024 * 1024;
+
 class ProposalValidator {
   constructor({ workspace } = {}) {
     if (!workspace) {
@@ -83,8 +85,9 @@ class ProposalValidator {
             throw error;
           }
 
-          const current = await this.workspace.readText(path);
-          const actualContentSha256 = crypto.createHash('sha256').update(current).digest('hex');
+          const actualContentSha256 = typeof this.workspace.hashFile === 'function'
+            ? await this.workspace.hashFile(path, { maxBytes: MAX_HASH_BYTES })
+            : crypto.createHash('sha256').update(await this.workspace.readText(path, { maxBytes: MAX_HASH_BYTES })).digest('hex');
           if (actualContentSha256 !== expectedContentSha256.toLowerCase()) {
             const error = new Error(
               `Change precondition failed: ${path} was modified after the proposal was created`

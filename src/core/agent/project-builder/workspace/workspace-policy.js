@@ -1,6 +1,11 @@
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
+const { StringDecoder } = require('node:string_decoder');
 const { normalizeResourceLimits } = require('./resource-limit-policy');
+
+const DEFAULT_MAX_READ_BYTES = 1024 * 1024;
+const MAX_READ_CEILING = 256 * 1024 * 1024;
 
 class WorkspacePolicy {
   constructor({
@@ -92,8 +97,22 @@ class WorkspacePolicy {
     return this.resolve(relativePath);
   }
 
-  readFile(relativePath) {
+  readFile(relativePath, { maxBytes = DEFAULT_MAX_READ_BYTES, hashOnly = false } = {}) {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
+      throw new TypeError('maxBytes must be a positive safe integer');
+    }
+    if (maxBytes > MAX_READ_CEILING) {
+      const unsupported = new Error(
+        `Workspace read limit ${maxBytes} bytes exceeds the supported ceiling of ${MAX_READ_CEILING} bytes`
+      );
+      unsupported.code = 'WORKSPACE_READ_LIMIT_UNSUPPORTED';
+      throw unsupported;
+    }
+    if (typeof hashOnly !== 'boolean') {
+      throw new TypeError('hashOnly must be a boolean');
+    }
     const resolved = this.assertRead(relativePath);
+    const displayPath = path.relative(this.allowedRoot, resolved) || '.';
     let fd;
 
     try {
@@ -109,7 +128,9 @@ class WorkspacePolicy {
         denied.code = 'WORKSPACE_SYMLINK_DENIED';
         throw denied;
       }
-      throw error;
+      const denied = new Error('Workspace read could not be completed safely');
+      denied.code = 'WORKSPACE_READ_FAILED';
+      throw denied;
     }
 
     try {
@@ -123,6 +144,13 @@ class WorkspacePolicy {
         const denied = new Error('Workspace read target must be a single-link regular file');
         denied.code = 'WORKSPACE_HARDLINK_DENIED';
         throw denied;
+      }
+      if (stats.size > maxBytes) {
+        const tooLarge = new Error(
+          `Workspace read target exceeds the ${maxBytes} byte limit (${stats.size} bytes): ${displayPath}`
+        );
+        tooLarge.code = 'WORKSPACE_FILE_TOO_LARGE';
+        throw tooLarge;
       }
 
       if (process.platform === 'linux') {
@@ -139,7 +167,40 @@ class WorkspacePolicy {
         }
       }
 
-      return fs.readFileSync(fd, 'utf8');
+      const hash = hashOnly ? crypto.createHash('sha256') : null;
+      const decoder = hashOnly ? new StringDecoder('utf8') : null;
+      const chunks = hashOnly ? null : [];
+      const buffer = Buffer.allocUnsafe(Math.min(64 * 1024, maxBytes + 1));
+      let totalBytes = 0;
+      let position = 0;
+      let bytesRead;
+
+      while (true) {
+        const remainingWithOverflowByte = maxBytes - totalBytes + 1;
+        const readLength = Math.min(buffer.length, remainingWithOverflowByte);
+        bytesRead = fs.readSync(fd, buffer, 0, readLength, position);
+        if (bytesRead === 0) break;
+
+        totalBytes += bytesRead;
+        if (totalBytes > maxBytes) {
+          const tooLarge = new Error(
+            `Workspace read target exceeds the ${maxBytes} byte limit (at least ${totalBytes} bytes): ${displayPath}`
+          );
+          tooLarge.code = 'WORKSPACE_FILE_TOO_LARGE';
+          throw tooLarge;
+        }
+
+        const chunk = buffer.subarray(0, bytesRead);
+        if (hashOnly) hash.update(decoder.write(chunk));
+        else chunks.push(Buffer.from(chunk));
+        position += bytesRead;
+      }
+
+      if (hashOnly) {
+        hash.update(decoder.end());
+        return hash.digest('hex');
+      }
+      return Buffer.concat(chunks, totalBytes).toString('utf8');
     } finally {
       fs.closeSync(fd);
     }
@@ -431,5 +492,9 @@ class WorkspacePolicy {
     return executable;
   }
 }
+
+WorkspacePolicy.DEFAULT_MAX_READ_BYTES = DEFAULT_MAX_READ_BYTES;
+WorkspacePolicy.MAX_READ_BYTES = DEFAULT_MAX_READ_BYTES;
+WorkspacePolicy.MAX_READ_CEILING = MAX_READ_CEILING;
 
 module.exports = WorkspacePolicy;

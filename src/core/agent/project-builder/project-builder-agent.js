@@ -281,16 +281,18 @@ class ProjectBuilderAgent {
       await this.discovery.discover();
 
     let agentInstructions = null;
+    const instructionSkips = [...(discovered.instructionSkips || [])];
 
-    if (
-      discovered.instructions.includes(
-        'AGENT.md'
-      )
-    ) {
-      agentInstructions =
-        await this.workspace.readText(
-          'AGENT.md'
-        );
+    if (discovered.instructions.includes('AGENT.md')) {
+      try {
+        agentInstructions = await this.workspace.readText('AGENT.md', { maxBytes: 1024 * 1024 });
+      } catch (error) {
+        instructionSkips.push({
+          path: 'AGENT.md',
+          code: error.code || 'WORKSPACE_INSTRUCTION_READ_FAILED',
+          reason: 'Project instructions could not be read safely.'
+        });
+      }
     }
 
     const result =
@@ -299,6 +301,7 @@ class ProjectBuilderAgent {
     return {
       ...discovered,
       ...result,
+      instructionSkips,
       projectRoot:
         discovered.projectRoot,
       agentInstructions,

@@ -15,7 +15,7 @@ function detectManifest(entries) {
   const found =
     MANIFESTS.filter(
       ([file]) => entries.some(
-        entry => entry.name === file && entry.isFile()
+        entry => entry.name === file
       )
     );
 

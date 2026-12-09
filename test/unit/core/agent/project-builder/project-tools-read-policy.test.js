@@ -84,6 +84,7 @@ test('ordinary AGENT.md remains available to discovery and audit', async t => {
   const audit = await agent.audit();
 
   assert.deepEqual(discovered.instructions, ['AGENT.md']);
+  assert.deepEqual(discovered.manifest.files, ['package.json']);
   assert.deepEqual(discovered.instructionSkips, []);
   assert.equal(audit.agentInstructions, '# Project instructions');
   assert.equal(audit.audit.instructionFileDetected, true);
@@ -219,15 +220,16 @@ test('discovery trusts lstat regular-file metadata instead of dirent type hints'
   const ProjectDiscovery = require('../../../../../src/core/agent/project-builder/discovery/project-discovery');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-dirent-lstat-'));
   fs.writeFileSync(path.join(root, 'AGENT.md'), '# Instructions');
+  fs.writeFileSync(path.join(root, 'package.json'), '{"name":"lstat-project"}');
   const policy = new WorkspacePolicy({ allowedRoot: root, allowRead: true });
   const workspace = {
     policy,
-    list: async () => [{
-      name: 'AGENT.md',
+    list: async () => ['AGENT.md', 'package.json'].map(name => ({
+      name,
       isFile: () => false,
       isDirectory: () => false,
       isSymbolicLink: () => false
-    }]
+    }))
   };
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 

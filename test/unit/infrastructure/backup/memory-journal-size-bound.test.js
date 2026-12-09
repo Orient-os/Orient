@@ -1,0 +1,221 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const MemoryTransactionCoordinator = require('../../../../src/infrastructure/memory/memory-transaction-coordinator');
+const { runStartupRecoveryGate } = require('../../../../src/infrastructure/backup/startup-recovery-gate');
+const MAX_JOURNAL_BYTES = 1024 * 1024;
+const RECOVERY_TOKEN = 'RECOVER-ORIENT-MEMORY-JOURNAL';
+const repoRoot = path.resolve(__dirname, '../../../../');
+
+function fixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-memory-journal-size-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const agentDataDirectory = path.join(root, 'data', 'agent');
+  fs.mkdirSync(agentDataDirectory, { recursive: true });
+  const memoryFile = path.join(root, 'data', 'memories.json');
+  const auditFile = path.join(agentDataDirectory, 'memory-audit.json');
+  const journalFile = path.join(agentDataDirectory, 'memory-transaction-journal.json');
+  fs.writeFileSync(memoryFile, '[]', { mode: 0o600 });
+  fs.writeFileSync(auditFile, '[]', { mode: 0o600 });
+  return {
+    root, repoRoot: root, agentDataDirectory, memoryFile, auditFile, journalFile,
+    ownerDataRoot: path.join(root, '.orient-data'),
+    config: { persistenceMode: 'json', dataFile: memoryFile, agentDataDirectory }
+  };
+}
+
+function runGate(state) {
+  return runStartupRecoveryGate({
+    repoRoot: state.repoRoot,
+    config: state.config,
+    ownerDataRoot: state.ownerDataRoot,
+    persistenceMode: 'json'
+  });
+}
+
+function crashDuringTransaction(state, memory, audit) {
+  const coordinatorPath = require.resolve('../../../../src/infrastructure/memory/memory-transaction-coordinator');
+  const script = [
+    `const Coordinator = require(${JSON.stringify(coordinatorPath)});`,
+    `const fs = require('node:fs');`,
+    `const coordinator = new Coordinator({memoryFile: process.env.MEMORY_FILE, auditFile: process.env.AUDIT_FILE, journalFile: process.env.JOURNAL_FILE});`,
+    `coordinator.run(() => { fs.writeFileSync(process.env.MEMORY_FILE, process.env.MEMORY_AFTER); fs.writeFileSync(process.env.AUDIT_FILE, process.env.AUDIT_AFTER); process.exit(79); });`
+  ].join('\n');
+  return spawnSync(process.execPath, ['-e', script], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      MEMORY_FILE: state.memoryFile,
+      AUDIT_FILE: state.auditFile,
+      JOURNAL_FILE: state.journalFile,
+      MEMORY_AFTER: memory,
+      AUDIT_AFTER: audit
+    }
+  });
+}
+
+function writeLegacyJournal(state, memoryBefore, auditBefore) {
+  const journal = {
+    version: 1,
+    id: 'legacy-large-memory-journal',
+    phase: 'prepared',
+    createdAt: '2026-12-01T00:00:00.000Z',
+    snapshots: [
+      { path: state.memoryFile, exists: true, content: memoryBefore },
+      { path: state.auditFile, exists: true, content: auditBefore }
+    ]
+  };
+  fs.writeFileSync(state.journalFile, JSON.stringify(journal), { mode: 0o600 });
+  return journal;
+}
+
+function runMemoryJournalCommand(state, args) {
+  const isolatedBin = path.join(state.root, 'bin');
+  const isolatedSrc = path.join(state.root, 'src');
+  fs.cpSync(path.join(repoRoot, 'bin'), isolatedBin, { recursive: true });
+  fs.cpSync(path.join(repoRoot, 'src'), isolatedSrc, { recursive: true });
+  fs.copyFileSync(path.join(repoRoot, 'package.json'), path.join(state.root, 'package.json'));
+  return spawnSync(process.execPath, [
+    path.join(isolatedBin, 'orient-data.js'),
+    'memory-journal', 'recover',
+    '--confirm-recovery', args.confirmation,
+    '--reason', args.reason
+  ], {
+    cwd: state.root,
+    encoding: 'utf8',
+    env: { ...process.env, ORIENT_DATA_DIR: '', ORIENT_PERSISTENCE: 'json' }
+  });
+}
+
+test('startup recovers an interrupted transaction after both memory files exceed the journal cap', t => {
+  const state = fixture(t);
+  const memoryBefore = JSON.stringify({ data: 'm'.repeat(700 * 1024) });
+  const auditBefore = JSON.stringify({ data: 'a'.repeat(700 * 1024) });
+  fs.writeFileSync(state.memoryFile, memoryBefore, { mode: 0o600 });
+  fs.writeFileSync(state.auditFile, auditBefore, { mode: 0o600 });
+
+  const child = crashDuringTransaction(
+    state,
+    JSON.stringify({ data: 'new-memory' }),
+    JSON.stringify({ data: 'new-audit' })
+  );
+  assert.equal(child.status, 79, child.stderr);
+  const result = runGate(state);
+  assert.equal(result.recovered, true);
+  assert.equal(fs.readFileSync(state.memoryFile, 'utf8'), memoryBefore);
+  assert.equal(fs.readFileSync(state.auditFile, 'utf8'), auditBefore);
+  assert.equal(fs.existsSync(state.journalFile), false);
+  assert.equal(fs.existsSync(state.journalFile + '.before.0'), false);
+  assert.equal(fs.existsSync(state.journalFile + '.before.1'), false);
+});
+
+test('recovery rejects a tampered pre-image before changing either live memory file', t => {
+  const state = fixture(t);
+  fs.writeFileSync(state.memoryFile, 'memory-before', { mode: 0o600 });
+  fs.writeFileSync(state.auditFile, 'audit-before', { mode: 0o600 });
+  const child = crashDuringTransaction(state, 'memory-after', 'audit-after');
+  assert.equal(child.status, 79, child.stderr);
+
+  const journalBefore = fs.readFileSync(state.journalFile);
+  const memoryAfter = fs.readFileSync(state.memoryFile);
+  const auditAfter = fs.readFileSync(state.auditFile);
+  fs.writeFileSync(state.journalFile + '.before.0', 'tampered-preimage');
+
+  const coordinator = new MemoryTransactionCoordinator({
+    memoryFile: state.memoryFile,
+    auditFile: state.auditFile,
+    journalFile: state.journalFile
+  });
+  assert.throws(() => coordinator.recover(), error => {
+    assert.equal(error.code, 'MEMORY_TRANSACTION_JOURNAL_PREIMAGE_INVALID');
+    assert.match(error.message, /complete copy of the data directory/);
+    assert.match(error.message, /orient-data restore inspect --json/);
+    return true;
+  });
+  assert.deepEqual(fs.readFileSync(state.memoryFile), memoryAfter);
+  assert.deepEqual(fs.readFileSync(state.auditFile), auditAfter);
+  assert.deepEqual(fs.readFileSync(state.journalFile), journalBefore);
+});
+
+test('journal written during a transaction stays below the startup-accepted size cap', t => {
+  const state = fixture(t);
+  fs.writeFileSync(state.memoryFile, 'm'.repeat(900 * 1024), { mode: 0o600 });
+  fs.writeFileSync(state.auditFile, 'a'.repeat(900 * 1024), { mode: 0o600 });
+  const child = crashDuringTransaction(state, 'new-memory', 'new-audit');
+  assert.equal(child.status, 79, child.stderr);
+
+  const journalBytes = fs.statSync(state.journalFile).size;
+  assert.ok(journalBytes < MAX_JOURNAL_BYTES,
+    `journal must be below ${MAX_JOURNAL_BYTES} bytes, got ${journalBytes}`);
+  const journal = JSON.parse(fs.readFileSync(state.journalFile, 'utf8'));
+  assert.equal(journal.version, 2);
+  assert.ok(journal.snapshots.every(item =>
+    typeof item.path === 'string' && typeof item.exists === 'boolean' &&
+    Number.isSafeInteger(item.bytes) && /^[a-f0-9]{64}$/.test(item.sha256) &&
+    typeof item.preimageFile === 'string' && !Object.hasOwn(item, 'content')));
+  for (let index = 0; index < 2; index += 1) {
+    assert.equal(fs.existsSync(`${state.journalFile}.before.${index}`), true);
+  }
+});
+
+test('an oversized legacy v1 journal blocks startup with a specific recovery instruction', t => {
+  const state = fixture(t);
+  const memoryBefore = 'm'.repeat(700 * 1024);
+  const auditBefore = 'a'.repeat(700 * 1024);
+  writeLegacyJournal(state, memoryBefore, auditBefore);
+  assert.ok(fs.statSync(state.journalFile).size > MAX_JOURNAL_BYTES);
+
+  assert.throws(() => runGate(state), error => {
+    assert.equal(error.code, 'BACKUP_RECOVERY_JOURNAL_TOO_LARGE');
+    assert.match(error.message, /orient-data memory-journal recover --confirm-recovery RECOVER-ORIENT-MEMORY-JOURNAL/);
+    return true;
+  });
+  assert.equal(fs.existsSync(state.journalFile), true);
+  assert.equal(fs.readFileSync(state.memoryFile, 'utf8'), '[]');
+  assert.equal(fs.readFileSync(state.auditFile, 'utf8'), '[]');
+});
+
+test('memory-journal recovery rejects an incorrect confirmation token without changing files', t => {
+  const state = fixture(t);
+  const beforeMemory = fs.readFileSync(state.memoryFile);
+  const beforeAudit = fs.readFileSync(state.auditFile);
+  const journal = writeLegacyJournal(state, 'legacy-memory-before', 'legacy-audit-before');
+  const beforeJournal = fs.readFileSync(state.journalFile);
+
+  const result = runMemoryJournalCommand(state, {
+    confirmation: 'WRONG-TOKEN',
+    reason: 'Verify that a wrong confirmation cannot mutate recovery state'
+  });
+  assert.notEqual(result.status, 0, result.stdout);
+  assert.match(result.stderr, /BACKUP_MEMORY_JOURNAL_CONFIRMATION_INVALID/);
+  assert.deepEqual(fs.readFileSync(state.memoryFile), beforeMemory);
+  assert.deepEqual(fs.readFileSync(state.auditFile), beforeAudit);
+  assert.deepEqual(fs.readFileSync(state.journalFile), beforeJournal);
+  assert.equal(journal.version, 1);
+});
+
+test('explicit recovery restores a large legacy v1 journal that startup refuses to read', t => {
+  const state = fixture(t);
+  const memoryBefore = JSON.stringify({ data: 'm'.repeat(700 * 1024) });
+  const auditBefore = JSON.stringify({ data: 'a'.repeat(700 * 1024) });
+  fs.writeFileSync(state.memoryFile, 'partially-written-memory', { mode: 0o600 });
+  fs.writeFileSync(state.auditFile, 'partially-written-audit', { mode: 0o600 });
+  writeLegacyJournal(state, memoryBefore, auditBefore);
+  assert.ok(fs.statSync(state.journalFile).size > MAX_JOURNAL_BYTES);
+
+  const result = runMemoryJournalCommand(state, {
+    confirmation: RECOVERY_TOKEN,
+    reason: 'Recover a preserved legacy v1 memory transaction journal'
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /"recovered": true/);
+  assert.equal(fs.readFileSync(state.memoryFile, 'utf8'), memoryBefore);
+  assert.equal(fs.readFileSync(state.auditFile, 'utf8'), auditBefore);
+  assert.equal(fs.existsSync(state.journalFile), false);
+});

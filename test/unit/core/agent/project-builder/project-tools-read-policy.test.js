@@ -136,3 +136,102 @@ test('hash-only reads process larger files without materializing their contents'
     fs.readFileSync = originalReadFileSync;
   }
 });
+
+
+test('hashFile defaults explicitly to the 256 MiB hash budget', async t => {
+  const crypto = require('node:crypto');
+  const FileWorkspace = require('../../../../../src/core/agent/project-builder/workspace/file-workspace');
+  const root = createProject(t);
+  const source = Buffer.alloc(2 * 1024 * 1024, 0x62);
+  fs.writeFileSync(path.join(root, 'hash-default.bin'), source);
+  const workspace = new FileWorkspace({
+    policy: new WorkspacePolicy({ allowedRoot: root, allowRead: true })
+  });
+
+  assert.equal(
+    await workspace.hashFile('hash-default.bin'),
+    crypto.createHash('sha256').update(source).digest('hex')
+  );
+});
+
+test('read policy rejects limits above the supported ceiling with a stable error', t => {
+  const root = createProject(t);
+  const policy = new WorkspacePolicy({ allowedRoot: root, allowRead: true });
+  const unsupportedLimit = 256 * 1024 * 1024 + 1;
+
+  assert.throws(() => policy.readFile('small.txt', { maxBytes: unsupportedLimit }), error => {
+    assert.equal(error.code, 'WORKSPACE_READ_LIMIT_UNSUPPORTED');
+    assert.match(error.message, new RegExp(String(unsupportedLimit)));
+    assert.match(error.message, /268435456/);
+    return true;
+  });
+});
+
+test('oversized read errors expose only the relative workspace path', t => {
+  const root = createProject(t);
+  fs.writeFileSync(path.join(root, 'nested-large.txt'), Buffer.alloc(2 * 1024 * 1024, 0x61));
+  const policy = new WorkspacePolicy({ allowedRoot: root, allowRead: true });
+
+  assert.throws(() => policy.readFile('nested-large.txt'), error => {
+    assert.equal(error.code, 'WORKSPACE_FILE_TOO_LARGE');
+    assert.match(error.message, /nested-large\.txt/);
+    assert.equal(error.message.includes(root), false);
+    return true;
+  });
+});
+
+test('audit records a hard-linked AGENT.md read rejection and continues', async t => {
+  const root = createProject(t);
+  fs.writeFileSync(path.join(root, 'AGENT.md'), '# Linked instructions');
+  fs.linkSync(path.join(root, 'AGENT.md'), path.join(root, 'AGENT-copy.md'));
+
+  const agent = new ProjectBuilderAgent({ projectRoot: root });
+  const result = await agent.audit();
+
+  assert.equal(result.agentInstructions, null);
+  assert.ok(result.instructionSkips.some(skip =>
+    skip.path === 'AGENT.md' &&
+    skip.code === 'WORKSPACE_HARDLINK_DENIED' &&
+    typeof skip.reason === 'string' &&
+    skip.reason.length > 0
+  ));
+  assert.equal(result.audit.validWorkspace, true);
+});
+
+test('audit records an oversized AGENT.md read rejection and continues', async t => {
+  const root = createProject(t);
+  fs.writeFileSync(path.join(root, 'AGENT.md'), Buffer.alloc(1024 * 1024 + 1, 0x61));
+
+  const agent = new ProjectBuilderAgent({ projectRoot: root });
+  const result = await agent.audit();
+
+  assert.equal(result.agentInstructions, null);
+  assert.ok(result.instructionSkips.some(skip =>
+    skip.path === 'AGENT.md' &&
+    skip.code === 'WORKSPACE_FILE_TOO_LARGE' &&
+    typeof skip.reason === 'string' &&
+    skip.reason.length > 0
+  ));
+  assert.equal(result.audit.validWorkspace, true);
+});
+
+test('discovery trusts lstat regular-file metadata instead of dirent type hints', async t => {
+  const ProjectDiscovery = require('../../../../../src/core/agent/project-builder/discovery/project-discovery');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-dirent-lstat-'));
+  fs.writeFileSync(path.join(root, 'AGENT.md'), '# Instructions');
+  const policy = new WorkspacePolicy({ allowedRoot: root, allowRead: true });
+  const workspace = {
+    policy,
+    list: async () => [{
+      name: 'AGENT.md',
+      isFile: () => false,
+      isDirectory: () => false,
+      isSymbolicLink: () => false
+    }]
+  };
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const discovered = await new ProjectDiscovery({ workspace }).discover();
+  assert.deepEqual(discovered.instructions, ['AGENT.md']);
+  assert.deepEqual(discovered.instructionSkips, []);
+});

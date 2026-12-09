@@ -350,3 +350,21 @@ test('run removes a validated orphan atomic journal temporary before starting a 
   assert.equal(fs.readFileSync(state.memoryFile, 'utf8'), 'memory-updated');
   assert.equal(fs.readFileSync(state.auditFile, 'utf8'), 'audit-updated');
 });
+
+test('read refuses an unrecognized orphan journal temporary and preserves its exact path', t => {
+  const state = fixture(t);
+  const unexpected = state.journalFile + '.txn.not-a-generated-temporary';
+  fs.writeFileSync(unexpected, 'operator-file', { mode: 0o600 });
+  const coordinator = new MemoryTransactionCoordinator({
+    memoryFile: state.memoryFile,
+    auditFile: state.auditFile,
+    journalFile: state.journalFile
+  });
+
+  assert.throws(() => coordinator.read(() => 'must-not-run'), error => {
+    assert.equal(error.code, 'MEMORY_TRANSACTION_JOURNAL_TEMP_UNSAFE');
+    assert.ok(error.message.includes(unexpected), error.message);
+    return true;
+  });
+  assert.equal(fs.readFileSync(unexpected, 'utf8'), 'operator-file');
+});

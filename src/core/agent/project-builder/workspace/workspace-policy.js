@@ -92,6 +92,59 @@ class WorkspacePolicy {
     return this.resolve(relativePath);
   }
 
+  readFile(relativePath) {
+    const resolved = this.assertRead(relativePath);
+    let fd;
+
+    try {
+      fd = fs.openSync(
+        resolved,
+        fs.constants.O_RDONLY |
+          fs.constants.O_NOFOLLOW |
+          fs.constants.O_NONBLOCK
+      );
+    } catch (error) {
+      if (error.code === 'ELOOP') {
+        const denied = new Error('Workspace read target is a symbolic link and is denied');
+        denied.code = 'WORKSPACE_SYMLINK_DENIED';
+        throw denied;
+      }
+      throw error;
+    }
+
+    try {
+      const stats = fs.fstatSync(fd);
+      if (!stats.isFile()) {
+        const unsupported = new Error('Workspace read target must be a regular file');
+        unsupported.code = 'WORKSPACE_FILE_TYPE_UNSUPPORTED';
+        throw unsupported;
+      }
+      if (stats.nlink !== 1) {
+        const denied = new Error('Workspace read target must be a single-link regular file');
+        denied.code = 'WORKSPACE_HARDLINK_DENIED';
+        throw denied;
+      }
+
+      if (process.platform === 'linux') {
+        const openedPath = fs.readlinkSync(`/proc/self/fd/${fd}`);
+        const relative = path.relative(this.realAllowedRoot, openedPath);
+        if (
+          relative === '..' ||
+          relative.startsWith(`..${path.sep}`) ||
+          path.isAbsolute(relative)
+        ) {
+          const denied = new Error('Workspace read target resolves outside the allowed root');
+          denied.code = 'WORKSPACE_PATH_FORBIDDEN';
+          throw denied;
+        }
+      }
+
+      return fs.readFileSync(fd, 'utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+
   _assertNoSymlinkComponents(resolved) {
     let current = this.allowedRoot;
     const relative = path.relative(this.allowedRoot, resolved);

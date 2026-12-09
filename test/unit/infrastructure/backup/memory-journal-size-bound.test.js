@@ -270,3 +270,83 @@ test('explicit recovery restores a large legacy v1 journal that startup refuses 
   assert.equal(fs.readFileSync(state.auditFile, 'utf8'), auditBefore);
   assert.equal(fs.existsSync(state.journalFile), false);
 });
+
+test('normal read and run do not inspect sidecar directory permissions when no orphan candidates exist', t => {
+  const state = fixture(t);
+  fs.chmodSync(state.agentDataDirectory, 0o775);
+  const coordinator = new MemoryTransactionCoordinator({
+    memoryFile: state.memoryFile,
+    auditFile: state.auditFile,
+    journalFile: state.journalFile
+  });
+
+  assert.equal(coordinator.read(() => 'read-ok'), 'read-ok');
+  assert.equal(coordinator.run(() => {
+    fs.writeFileSync(state.memoryFile, 'memory-updated');
+    fs.writeFileSync(state.auditFile, 'audit-updated');
+    return 'run-ok';
+  }), 'run-ok');
+  assert.equal(fs.readFileSync(state.memoryFile, 'utf8'), 'memory-updated');
+  assert.equal(fs.readFileSync(state.auditFile, 'utf8'), 'audit-updated');
+});
+
+test('read and run report the exact unexpected before-image-prefixed path', t => {
+  const state = fixture(t);
+  const unexpected = state.journalFile + '.before.0.bak';
+  fs.writeFileSync(unexpected, 'operator-file', { mode: 0o600 });
+  const coordinator = new MemoryTransactionCoordinator({
+    memoryFile: state.memoryFile,
+    auditFile: state.auditFile,
+    journalFile: state.journalFile
+  });
+
+  for (const invoke of [
+    () => coordinator.read(() => 'must-not-run'),
+    () => coordinator.run(() => 'must-not-run')
+  ]) {
+    assert.throws(invoke, error => {
+      assert.equal(error.code, 'MEMORY_TRANSACTION_ORPHAN_PREIMAGE_UNSAFE');
+      assert.ok(error.message.includes(unexpected), error.message);
+      return true;
+    });
+  }
+  assert.equal(fs.readFileSync(unexpected, 'utf8'), 'operator-file');
+});
+
+test('read removes a validated orphan atomic journal temporary when no journal exists', t => {
+  const state = fixture(t);
+  const temporary = state.journalFile +
+    '.txn.' + process.pid + '.123e4567-e89b-12d3-a456-426614174000';
+  fs.writeFileSync(temporary, 'partial-journal', { mode: 0o600 });
+  const coordinator = new MemoryTransactionCoordinator({
+    memoryFile: state.memoryFile,
+    auditFile: state.auditFile,
+    journalFile: state.journalFile
+  });
+
+  assert.equal(coordinator.read(() => 'read-ok'), 'read-ok');
+  assert.equal(fs.existsSync(temporary), false);
+  assert.equal(fs.readFileSync(state.memoryFile, 'utf8'), '[]');
+  assert.equal(fs.readFileSync(state.auditFile, 'utf8'), '[]');
+});
+
+test('run removes a validated orphan atomic journal temporary before starting a new transaction', t => {
+  const state = fixture(t);
+  const temporary = state.journalFile +
+    '.txn.' + process.pid + '.123e4567-e89b-12d3-a456-426614174000';
+  fs.writeFileSync(temporary, 'partial-journal', { mode: 0o600 });
+  const coordinator = new MemoryTransactionCoordinator({
+    memoryFile: state.memoryFile,
+    auditFile: state.auditFile,
+    journalFile: state.journalFile
+  });
+
+  assert.equal(coordinator.run(() => {
+    fs.writeFileSync(state.memoryFile, 'memory-updated');
+    fs.writeFileSync(state.auditFile, 'audit-updated');
+    return 'run-ok';
+  }), 'run-ok');
+  assert.equal(fs.existsSync(temporary), false);
+  assert.equal(fs.readFileSync(state.memoryFile, 'utf8'), 'memory-updated');
+  assert.equal(fs.readFileSync(state.auditFile, 'utf8'), 'audit-updated');
+});

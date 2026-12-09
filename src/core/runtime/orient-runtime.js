@@ -381,33 +381,89 @@ class OrientRuntime {
   }
 
   async #runApprovedApprovalResumes() {
-    if (typeof this.workflowRepository?.findAll !== 'function') return 0;
+    const canReadWorkflows = typeof this.workflowRepository?.findAll === 'function';
+    const canReadExecutions = typeof this.persistence?.executions?.findAll === 'function' &&
+      typeof this.persistence?.checkpoints?.findLatest === 'function';
+    if (!canReadWorkflows && !canReadExecutions) return 0;
     if (!this.approvalService && this.persistenceCapabilities?.capabilities?.['approval.durable']?.enabled !== true) return 0;
 
-    const workflows = await this.workflowRepository.findAll({ tenantId: this.tenantId });
-    if (!Array.isArray(workflows)) {
-      throw Object.assign(new Error('Workflow recovery requires an enumerable durable workflow repository'), {
-        code: 'APPROVAL_RESUME_WORKFLOW_ENUMERATION_UNAVAILABLE'
-      });
-    }
-    let recovered = 0;
-    for (const workflow of workflows) {
-      const metadata = workflow?.metadata;
-      if (metadata?.approvalBlocked !== true ||
-          String(workflow.userId || 'local') !== String(this.userId || 'local')) continue;
-      const executionId = String(metadata.approvalExecutionId || '');
-      const approvalId = String(metadata.approvalId || '');
-      if (!executionId || !approvalId) continue;
-
-      if (typeof this.approvalService?.getDecisionForExecution !== 'function' ||
-          typeof this.approvalService?.getApprovedForExecution !== 'function' ||
-          typeof this.requestExecutionCoordinator?.resume !== 'function') {
-        throw Object.assign(new Error('Approved workflow recovery dependencies are unavailable'), {
-          code: 'APPROVAL_RESUME_RECOVERY_UNAVAILABLE',
-          executionId,
-          approvalId
+    const candidates = new Map();
+    if (canReadWorkflows) {
+      const workflows = await this.workflowRepository.findAll({ tenantId: this.tenantId });
+      if (!Array.isArray(workflows)) {
+        throw Object.assign(new Error('Workflow recovery requires an enumerable durable workflow repository'), {
+          code: 'APPROVAL_RESUME_WORKFLOW_ENUMERATION_UNAVAILABLE'
         });
       }
+      for (const workflow of workflows) {
+        const metadata = workflow?.metadata;
+        if (metadata?.approvalBlocked !== true ||
+            String(workflow.userId || 'local') !== String(this.userId || 'local')) continue;
+        const executionId = String(metadata.approvalExecutionId || '');
+        const approvalId = String(metadata.approvalId || '');
+        if (!executionId || !approvalId) continue;
+        candidates.set(executionId, { executionId, approvalId, workflow });
+      }
+    }
+
+    if (canReadExecutions) {
+      const executions = await this.persistence.executions.findAll({ tenantId: this.tenantId });
+      if (!Array.isArray(executions)) {
+        throw Object.assign(new Error('Execution recovery requires an enumerable durable execution repository'), {
+          code: 'APPROVAL_RESUME_EXECUTION_ENUMERATION_UNAVAILABLE'
+        });
+      }
+      for (const execution of executions) {
+        const executionId = String(execution?.executionId || execution?.id || '');
+        if (!executionId || ['completed', 'failed', 'cancelled'].includes(String(execution.status || '').toLowerCase())) continue;
+
+        const checkpoint = await this.persistence.checkpoints.findLatest(executionId, {
+          tenantId: this.tenantId
+        });
+        const snapshot = checkpoint?.snapshot;
+        const events = Array.isArray(snapshot?.events) ? snapshot.events : [];
+        let challenge = null;
+        for (let index = events.length - 1; index >= 0; index -= 1) {
+          if (events[index]?.type === 'approval.challenge.persisted' &&
+              typeof events[index]?.data?.approvalId === 'string') {
+            challenge = events[index];
+            break;
+          }
+        }
+        if (!challenge) continue;
+
+        const userId = snapshot.userId || snapshot.metadata?.userId ||
+          execution.userId || execution.metadata?.userId || 'local';
+        if (String(userId) !== String(this.userId || 'local')) continue;
+
+        const approvalId = challenge.data.approvalId;
+        const existing = candidates.get(executionId);
+        if (existing && existing.approvalId !== approvalId) {
+          throw Object.assign(new Error('Workflow and execution checkpoints disagree about the active approval challenge'), {
+            code: 'APPROVAL_RESUME_CHALLENGE_MISMATCH',
+            executionId
+          });
+        }
+        candidates.set(executionId, {
+          executionId,
+          approvalId,
+          workflow: existing?.workflow || null
+        });
+      }
+    }
+
+    if (candidates.size === 0) return 0;
+    if (typeof this.approvalService?.getDecisionForExecution !== 'function' ||
+        typeof this.approvalService?.getApprovedForExecution !== 'function' ||
+        typeof this.requestExecutionCoordinator?.resume !== 'function') {
+      throw Object.assign(new Error('Approved execution recovery dependencies are unavailable'), {
+        code: 'APPROVAL_RESUME_RECOVERY_UNAVAILABLE'
+      });
+    }
+
+    let recovered = 0;
+    for (const candidate of candidates.values()) {
+      const { executionId, approvalId } = candidate;
       const approvalRecord = await this.approvalService.getDecisionForExecution({
         approvalId,
         executionId,
@@ -416,16 +472,18 @@ class OrientRuntime {
       if (approvalRecord?.decision?.status !== 'approved') continue;
 
       if (!approvalRecord.used) {
-        let approved;
         try {
-          approved = await this.approvalService.getApprovedForExecution({
+          const approved = await this.approvalService.getApprovedForExecution({
             approvalId,
             executionId,
             tenantId: this.tenantId
           });
+          if (!approved) continue;
         } catch (error) {
           if (error?.code !== 'APPROVAL_EXPIRED') throw error;
-          if (!(await this.isCurrentApprovalChallenge(executionId, approvalId))) continue;
+          const currentWorkflow = await this.workflowExecutionCoordinator.findApprovalBlockedWorkflow(executionId);
+          if (candidate.workflow && !currentWorkflow) continue;
+          if (currentWorkflow && currentWorkflow.metadata?.approvalId !== approvalId) continue;
           if (typeof this.persistence?.executions?.requestCancellation !== 'function') {
             throw Object.assign(new Error('Durable execution cancellation storage is required to recover an expired approval'), {
               code: 'EXECUTION_CANCELLATION_STORAGE_REQUIRED'
@@ -434,17 +492,33 @@ class OrientRuntime {
           await this.persistence.executions.requestCancellation(executionId, 'approval_expired', {
             tenantId: this.tenantId
           });
-          await this.workflowExecutionCoordinator.expireApprovalWorkflow(executionId, approvalId);
+          if (currentWorkflow) {
+            await this.workflowExecutionCoordinator.expireApprovalWorkflow(executionId, approvalId);
+          } else {
+            const cancelled = await this.requestExecutionCoordinator.resume(executionId, {
+              ownerSessionContext: null,
+              persistencePrincipal: null
+            });
+            if (String(cancelled?.execution?.status || '').toLowerCase() !== 'cancelled') {
+              throw Object.assign(new Error('Expired approval cancellation did not reach a terminal state'), {
+                code: 'APPROVAL_EXPIRY_RECOVERY_INCOMPLETE',
+                executionId,
+                approvalId
+              });
+            }
+          }
+          recovered += 1;
           continue;
         }
-        if (!approved) continue;
       }
 
-      const result = await this.requestExecutionCoordinator.resume(executionId, {
-        approval: { approvalId },
+      const resumeOptions = {
         ownerSessionContext: null,
         persistencePrincipal: null
-      });
+      };
+      if (!approvalRecord.used) resumeOptions.approval = { approvalId };
+
+      const result = await this.requestExecutionCoordinator.resume(executionId, resumeOptions);
       const status = String(result?.execution?.status || '').toLowerCase();
       if (!['completed', 'failed', 'cancelled'].includes(status)) {
         throw Object.assign(new Error('Approved execution recovery did not reach a terminal state'), {

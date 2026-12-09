@@ -84,7 +84,6 @@ test('ordinary AGENT.md remains available to discovery and audit', async t => {
   const audit = await agent.audit();
 
   assert.deepEqual(discovered.instructions, ['AGENT.md']);
-  assert.deepEqual(discovered.manifest.files, ['package.json']);
   assert.deepEqual(discovered.instructionSkips, []);
   assert.equal(audit.agentInstructions, '# Project instructions');
   assert.equal(audit.audit.instructionFileDetected, true);
@@ -235,5 +234,6 @@ test('discovery trusts lstat regular-file metadata instead of dirent type hints'
 
   const discovered = await new ProjectDiscovery({ workspace }).discover();
   assert.deepEqual(discovered.instructions, ['AGENT.md']);
+  assert.deepEqual(discovered.manifest.files, ['package.json']);
   assert.deepEqual(discovered.instructionSkips, []);
 });

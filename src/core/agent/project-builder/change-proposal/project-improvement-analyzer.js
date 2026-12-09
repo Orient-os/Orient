@@ -13,7 +13,7 @@ class ProjectImprovementAnalyzer {
     const proposals = [];
     const hasTestDirectory = discovered.files.includes('test') || await this.workspace.exists('test');
     if (discovered.manifest.files.includes('package.json')) {
-      const raw = await this.workspace.readText('package.json');
+      const raw = await this.workspace.readText('package.json', { maxBytes: 1024 * 1024 });
       let manifest;
       try { manifest = JSON.parse(raw); } catch {
         findings.push({ id: 'invalid-package-json', severity: 'critical', type: 'manifest', path: 'package.json', message: 'package.json exists but is not valid JSON.' });

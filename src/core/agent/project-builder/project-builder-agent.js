@@ -285,7 +285,7 @@ class ProjectBuilderAgent {
 
     if (discovered.instructions.includes('AGENT.md')) {
       try {
-        agentInstructions = await this.workspace.readText('AGENT.md');
+        agentInstructions = await this.workspace.readText('AGENT.md', { maxBytes: 1024 * 1024 });
       } catch (error) {
         instructionSkips.push({
           path: 'AGENT.md',

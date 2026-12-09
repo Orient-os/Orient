@@ -20,8 +20,12 @@ class FileWorkspace {
     }
   }
 
-  async readText(relativePath) {
-    return this.policy.readFile(relativePath);
+  async readText(relativePath, options = {}) {
+    return this.policy.readFile(relativePath, options);
+  }
+
+  async hashFile(relativePath, { maxBytes } = {}) {
+    return this.policy.readFile(relativePath, { maxBytes, hashOnly: true });
   }
 
   async list(relativePath = '.') {

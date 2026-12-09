@@ -83,8 +83,9 @@ class ProposalValidator {
             throw error;
           }
 
-          const current = await this.workspace.readText(path);
-          const actualContentSha256 = crypto.createHash('sha256').update(current).digest('hex');
+          const actualContentSha256 = typeof this.workspace.hashFile === 'function'
+            ? await this.workspace.hashFile(path, { maxBytes: 16 * 1024 * 1024 })
+            : crypto.createHash('sha256').update(await this.workspace.readText(path, { maxBytes: 16 * 1024 * 1024 })).digest('hex');
           if (actualContentSha256 !== expectedContentSha256.toLowerCase()) {
             const error = new Error(
               `Change precondition failed: ${path} was modified after the proposal was created`

@@ -1,8 +1,9 @@
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const { normalizeResourceLimits } = require('./resource-limit-policy');
 
-const MAX_READ_BYTES = 1024 * 1024;
+const DEFAULT_MAX_READ_BYTES = 1024 * 1024;
 
 class WorkspacePolicy {
   constructor({
@@ -94,7 +95,13 @@ class WorkspacePolicy {
     return this.resolve(relativePath);
   }
 
-  readFile(relativePath) {
+  readFile(relativePath, { maxBytes = DEFAULT_MAX_READ_BYTES, hashOnly = false } = {}) {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
+      throw new TypeError('maxBytes must be a positive safe integer');
+    }
+    if (typeof hashOnly !== 'boolean') {
+      throw new TypeError('hashOnly must be a boolean');
+    }
     const resolved = this.assertRead(relativePath);
     let fd;
 
@@ -126,9 +133,9 @@ class WorkspacePolicy {
         denied.code = 'WORKSPACE_HARDLINK_DENIED';
         throw denied;
       }
-      if (stats.size > MAX_READ_BYTES) {
+      if (stats.size > maxBytes) {
         const tooLarge = new Error(
-          `Workspace read target exceeds the ${MAX_READ_BYTES} byte limit (${stats.size} bytes): ${resolved}`
+          `Workspace read target exceeds the ${maxBytes} byte limit (${stats.size} bytes): ${resolved}`
         );
         tooLarge.code = 'WORKSPACE_FILE_TOO_LARGE';
         throw tooLarge;
@@ -146,6 +153,18 @@ class WorkspacePolicy {
           denied.code = 'WORKSPACE_PATH_FORBIDDEN';
           throw denied;
         }
+      }
+
+      if (hashOnly) {
+        const hash = crypto.createHash('sha256');
+        const buffer = Buffer.allocUnsafe(64 * 1024);
+        let bytesRead;
+        let position = 0;
+        while ((bytesRead = fs.readSync(fd, buffer, 0, buffer.length, position)) > 0) {
+          hash.update(buffer.subarray(0, bytesRead));
+          position += bytesRead;
+        }
+        return hash.digest('hex');
       }
 
       return fs.readFileSync(fd, 'utf8');
@@ -441,6 +460,7 @@ class WorkspacePolicy {
   }
 }
 
-WorkspacePolicy.MAX_READ_BYTES = MAX_READ_BYTES;
+WorkspacePolicy.DEFAULT_MAX_READ_BYTES = DEFAULT_MAX_READ_BYTES;
+WorkspacePolicy.MAX_READ_BYTES = DEFAULT_MAX_READ_BYTES;
 
 module.exports = WorkspacePolicy;

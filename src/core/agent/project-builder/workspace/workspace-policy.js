@@ -2,6 +2,8 @@ const path = require('path');
 const fs = require('fs');
 const { normalizeResourceLimits } = require('./resource-limit-policy');
 
+const MAX_READ_BYTES = 1024 * 1024;
+
 class WorkspacePolicy {
   constructor({
     allowedRoot,
@@ -123,6 +125,13 @@ class WorkspacePolicy {
         const denied = new Error('Workspace read target must be a single-link regular file');
         denied.code = 'WORKSPACE_HARDLINK_DENIED';
         throw denied;
+      }
+      if (stats.size > MAX_READ_BYTES) {
+        const tooLarge = new Error(
+          `Workspace read target exceeds the ${MAX_READ_BYTES} byte limit (${stats.size} bytes): ${resolved}`
+        );
+        tooLarge.code = 'WORKSPACE_FILE_TOO_LARGE';
+        throw tooLarge;
       }
 
       if (process.platform === 'linux') {
@@ -431,5 +440,7 @@ class WorkspacePolicy {
     return executable;
   }
 }
+
+WorkspacePolicy.MAX_READ_BYTES = MAX_READ_BYTES;
 
 module.exports = WorkspacePolicy;

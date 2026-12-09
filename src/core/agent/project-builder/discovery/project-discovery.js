@@ -1,76 +1,87 @@
+const fs = require('node:fs');
+const path = require('node:path');
 const {
-  detectManifest
+  detectManifest,
+  MANIFESTS
 } = require('./project-manifest');
 
 class ProjectDiscovery {
   constructor({ workspace }) {
     if (!workspace) {
-      throw new TypeError(
-        'workspace is required'
-      );
+      throw new TypeError('workspace is required');
     }
 
     this.workspace = workspace;
   }
 
   async discover() {
-    const entries =
-      await this.workspace.list('.');
+    const entries = await this.workspace.list('.');
+    const projectRoot = this.workspace.policy.assertRead('.');
+    const candidateNames = new Set([
+      ...MANIFESTS.map(([name]) => name),
+      'AGENT.md'
+    ]);
+    const regularFiles = [];
+    const instructionSkips = [];
 
-    const names =
-      entries.map(
-        entry => entry.name
-      );
+    for (const entry of entries) {
+      if (!candidateNames.has(entry.name)) continue;
 
-    const manifest =
-      detectManifest(names);
+      let stats;
+      try {
+        stats = fs.lstatSync(path.join(projectRoot, entry.name));
+      } catch (error) {
+        if (entry.name === 'AGENT.md') {
+          instructionSkips.push({
+            path: entry.name,
+            code: error.code === 'ENOENT' ? 'WORKSPACE_FILE_CHANGED' : 'WORKSPACE_INSTRUCTION_UNAVAILABLE',
+            reason: error.message
+          });
+        }
+        continue;
+      }
 
-    const instructions = [];
+      if (!entry.isFile() || !stats.isFile() || stats.isSymbolicLink()) {
+        if (entry.name === 'AGENT.md') {
+          const code = stats.isSymbolicLink()
+            ? 'WORKSPACE_SYMLINK_DENIED'
+            : 'WORKSPACE_FILE_TYPE_UNSUPPORTED';
+          instructionSkips.push({
+            path: entry.name,
+            code,
+            reason: stats.isSymbolicLink()
+              ? 'Symbolic links are not accepted as project instructions.'
+              : 'Project instructions must be a regular file.'
+          });
+        }
+        continue;
+      }
 
-    if (names.includes('AGENT.md')) {
-      instructions.push('AGENT.md');
+      regularFiles.push(entry);
     }
 
-    const files =
-      entries
-        .filter(
-          entry => entry.isFile()
-        )
-        .map(
-          entry => entry.name
-        )
-        .sort();
-
-    const gitEntry =
-      entries.find(
-        entry => entry.name === '.git'
-      );
+    const manifest = detectManifest(regularFiles);
+    const instructions = regularFiles.some(entry => entry.name === 'AGENT.md')
+      ? ['AGENT.md']
+      : [];
+    const files = entries
+      .filter(entry => entry.isFile())
+      .map(entry => entry.name)
+      .sort();
+    const gitEntry = entries.find(entry => entry.name === '.git');
 
     return {
-      projectRoot:
-        this.workspace.policy.assertRead('.'),
-
+      projectRoot,
       manifest,
-
-      detectedStack:
-        manifest.stack,
-
+      detectedStack: manifest.stack,
       files,
-
       instructions,
-
+      instructionSkips,
       git: {
-        detected:
-          Boolean(gitEntry),
-
-        type:
-          gitEntry
-            ? (
-                gitEntry.isDirectory()
-                  ? 'directory'
-                  : 'file'
-              )
-            : null
+        detected: Boolean(gitEntry),
+        type: gitEntry
+          ? (gitEntry.isDirectory() ? 'directory' : 'file')
+          : null
       }
     };
   }

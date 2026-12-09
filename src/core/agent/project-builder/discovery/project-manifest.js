@@ -11,10 +11,12 @@ const MANIFESTS = [
   ['AndroidManifest.xml', 'android']
 ];
 
-function detectManifest(names) {
+function detectManifest(entries) {
   const found =
     MANIFESTS.filter(
-      ([file]) => names.includes(file)
+      ([file]) => entries.some(
+        entry => entry.name === file && entry.isFile()
+      )
     );
 
   const stack =

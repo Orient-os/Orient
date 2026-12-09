@@ -38,3 +38,5 @@ Workspace hashes use the SHA-256 digest of the UTF-8 text representation returne
 ## Discovery metadata
 
 Project discovery uses `lstat` for every listed entry before classifying regular files or the `.git` entry. Directory-entry type hints are not authoritative. Symlinks are not classified as regular files.
+
+A `.git` entry that is a symbolic link is accepted for discovery metadata only: `git.detected` is `true` and `git.type` is `symlink`. Discovery must not open the link, follow it, resolve its target, or inspect target contents. This rule is identical for valid and broken symbolic links; the target is never consulted.

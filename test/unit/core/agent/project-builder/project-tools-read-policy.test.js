@@ -319,7 +319,7 @@ test('discovery and audit never expose absolute paths from EACCES errors', async
   try {
     const audited = await agent.audit();
     const skip = audited.instructionSkips.find(item => item.path === 'AGENT.md');
-    assert.equal(skip.code, 'WORKSPACE_READ_FAILED');
+    assert.equal(skip.code, 'WORKSPACE_READ_DENIED');
     assert.equal(skip.reason.includes(root), false);
     assert.equal(skip.reason.includes(agentPath), false);
   } finally {
@@ -340,7 +340,7 @@ test('workspace read reports a stable not-found code without an absolute path', 
   });
 });
 
-test('workspace read reports a stable denied code without an absolute path', t => {
+test('workspace read reports stable denied and generic failures without absolute paths', t => {
   const root = createProject(t);
   const filePath = path.join(root, 'private.txt');
   fs.writeFileSync(filePath, 'private');
@@ -367,6 +367,15 @@ test('workspace read reports a stable denied code without an absolute path', t =
   } finally {
     fs.openSync = originalOpenSync;
   }
+
+  const notDirectoryPath = path.join(root, 'not-a-directory');
+  fs.writeFileSync(notDirectoryPath, 'regular file');
+  assert.throws(() => policy.readFile(path.join('not-a-directory', 'child.txt')), error => {
+    assert.equal(error.code, 'WORKSPACE_READ_FAILED');
+    assert.equal(error.message.includes(root), false);
+    assert.equal(path.isAbsolute(error.message), false);
+    return true;
+  });
 });
 
 async function assertGitSymlinkIsDetectedWithoutFollowing(t, targetPath, symlinkType) {

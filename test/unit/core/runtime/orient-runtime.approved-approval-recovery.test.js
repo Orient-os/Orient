@@ -121,6 +121,7 @@ test('recovery sends an already-consumed approved decision through checkpoint id
   shared.approval.used = true;
   await fixture(shared).start();
   assert.equal(shared.resumeCalls, 1);
+  assert.equal(shared.resumeOptions[0].options.approval, undefined);
   assert.equal(shared.workflow.metadata.approvalBlocked, false);
 });
 

@@ -124,7 +124,7 @@ function createWorkspaceTools(projectBuilder) {
       if (!stats.isFile()) fail('المسار ليس ملفًا عاديًا', 400, 'WORKSPACE_NOT_A_FILE');
       if (stats.size > MAX_READ_BYTES) fail('الملف أكبر من حد القراءة الآمن', 413, 'WORKSPACE_FILE_TOO_LARGE');
 
-      const content = await projectBuilder.workspace.readText(relativePath);
+      const content = await projectBuilder.workspace.readText(relativePath, { maxBytes: MAX_READ_BYTES });
       if (content.includes('\0')) fail('قراءة الملفات الثنائية غير مدعومة', 415, 'WORKSPACE_BINARY_FILE_DENIED');
       const digest = crypto.createHash('sha256').update(content, 'utf8').digest('hex');
       return {
@@ -236,7 +236,7 @@ function createWorkspaceTools(projectBuilder) {
 
           let content;
           try {
-            content = await projectBuilder.workspace.readText(relativePath);
+            content = await projectBuilder.workspace.readText(relativePath, { maxBytes: MAX_SEARCH_FILE_BYTES });
           } catch (_) {
             continue;
           }
@@ -377,7 +377,7 @@ function createWorkspaceTools(projectBuilder) {
         run: async ({ workspace }) => {
           for (const change of changes) {
             if (!(await workspace.exists(change.path))) return { passed: false, path: change.path };
-            if ((await workspace.readText(change.path)) !== change.content) return { passed: false, path: change.path };
+            if ((await workspace.readText(change.path, { maxBytes: MAX_CHANGE_BYTES })) !== change.content) return { passed: false, path: change.path };
           }
           return { passed: true, checkedFiles: changes.length };
         }

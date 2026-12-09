@@ -4,10 +4,19 @@ const fs = require('node:fs');
 const path = require('node:path');
 const MemoryTransactionCoordinator = require('../memory/memory-transaction-coordinator');
 
-const MAX_JOURNAL_BYTES = 1024 * 1024;
+const MAX_JOURNAL_BYTES = MemoryTransactionCoordinator.MAX_JOURNAL_BYTES;
 
 function fail(code, message) {
   throw Object.assign(new Error(message), { code });
+}
+
+function failOversizedJournal(filePath) {
+  const isMemoryJournal = path.basename(filePath) === 'memory-transaction-journal.json';
+  const instruction = isMemoryJournal
+    ? 'Preserve a complete copy of the data directory, then run orient-data memory-journal recover --confirm-recovery RECOVER-ORIENT-MEMORY-JOURNAL --reason "..." to recover a legacy journal.'
+    : 'Preserve a complete copy of the data directory and run orient-data restore inspect --json before taking recovery action.';
+  fail('BACKUP_RECOVERY_JOURNAL_TOO_LARGE',
+    'A recovery journal exceeds the startup limit of ' + MAX_JOURNAL_BYTES + ' bytes. ' + instruction + ' No files were changed: ' + filePath);
 }
 
 function inspectJournalFile(filePath, expectedStat = null) {
@@ -28,23 +37,30 @@ function inspectJournalFile(filePath, expectedStat = null) {
   try {
     const stat = fs.fstatSync(descriptor);
     if (!stat.isFile() || stat.nlink !== 1 ||
-        (typeof process.getuid === 'function' && stat.uid !== process.getuid()) ||
-        stat.size > MAX_JOURNAL_BYTES ||
-        (expectedStat && (stat.dev !== expectedStat.dev || stat.ino !== expectedStat.ino ||
-          stat.size !== expectedStat.size || stat.mtimeMs !== expectedStat.mtimeMs ||
-          stat.ctimeMs !== expectedStat.ctimeMs))) {
-      fail('BACKUP_RECOVERY_JOURNAL_UNSAFE', 'A recovery journal failed ownership, identity, type, or size verification: ' + filePath);
+        (typeof process.getuid === 'function' && stat.uid !== process.getuid())) {
+      fail('BACKUP_RECOVERY_JOURNAL_UNSAFE', 'A recovery journal failed ownership or file type verification: ' + filePath);
     }
-    const pathStat = fs.lstatSync(filePath);
+    if (expectedStat && (stat.dev !== expectedStat.dev || stat.ino !== expectedStat.ino ||
+        stat.size !== expectedStat.size || stat.mtimeMs !== expectedStat.mtimeMs ||
+        stat.ctimeMs !== expectedStat.ctimeMs)) {
+      fail('BACKUP_RECOVERY_JOURNAL_CHANGED', 'A recovery journal changed during the startup snapshot: ' + filePath);
+    }
+    if (stat.size > MAX_JOURNAL_BYTES) failOversizedJournal(filePath);
+    let pathStat;
+    try { pathStat = fs.lstatSync(filePath); }
+    catch (error) {
+      if (error.code === 'ENOENT') {
+        fail('BACKUP_RECOVERY_JOURNAL_CHANGED', 'A recovery journal disappeared while it was being inspected: ' + filePath);
+      }
+      throw error;
+    }
     if (pathStat.dev !== stat.dev || pathStat.ino !== stat.ino ||
         pathStat.size !== stat.size || pathStat.mtimeMs !== stat.mtimeMs ||
         pathStat.ctimeMs !== stat.ctimeMs) {
       fail('BACKUP_RECOVERY_JOURNAL_CHANGED', 'A recovery journal changed while it was being inspected: ' + filePath);
     }
     return { present: true, path: filePath, stat };
-  } finally {
-    fs.closeSync(descriptor);
-  }
+  } finally { fs.closeSync(descriptor); }
 }
 
 function rejectOrphanJournalTemps(agentDataDirectory) {
@@ -104,13 +120,17 @@ function inspectRecoveryJournals({ repoRoot, config, ownerDataRoot }) {
         fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
       const stat = fs.fstatSync(descriptor);
       if (!stat.isFile() || stat.nlink !== 1 ||
-          (typeof process.getuid === 'function' && stat.uid !== process.getuid()) ||
-          stat.dev !== snapshot.dev || stat.ino !== snapshot.ino ||
+          (typeof process.getuid === 'function' && stat.uid !== process.getuid())) {
+        fail('BACKUP_RECOVERY_JOURNAL_UNSAFE',
+          'The memory transaction journal failed ownership or file type verification: ' + filePath);
+      }
+      if (stat.dev !== snapshot.dev || stat.ino !== snapshot.ino ||
           stat.size !== snapshot.size || stat.mtimeMs !== snapshot.mtimeMs ||
-          stat.ctimeMs !== snapshot.ctimeMs || stat.size > MAX_JOURNAL_BYTES) {
+          stat.ctimeMs !== snapshot.ctimeMs) {
         fail('BACKUP_RECOVERY_JOURNAL_CHANGED',
           'The memory transaction journal changed during read-only inspection: ' + filePath);
       }
+      if (stat.size > MAX_JOURNAL_BYTES) failOversizedJournal(filePath);
       const bytes = fs.readFileSync(descriptor);
       const after = fs.fstatSync(descriptor);
       if (after.dev !== stat.dev || after.ino !== stat.ino ||
@@ -118,6 +138,21 @@ function inspectRecoveryJournals({ repoRoot, config, ownerDataRoot }) {
           after.ctimeMs !== stat.ctimeMs || bytes.length !== stat.size) {
         fail('BACKUP_RECOVERY_JOURNAL_CHANGED',
           'The memory transaction journal changed during read-only inspection: ' + filePath);
+      }
+      let pathStat;
+      try { pathStat = fs.lstatSync(filePath); }
+      catch (error) {
+        if (error.code === 'ENOENT') {
+          fail('BACKUP_RECOVERY_JOURNAL_CHANGED',
+            'The memory transaction journal disappeared during read-only inspection: ' + filePath);
+        }
+        throw error;
+      }
+      if (pathStat.dev !== stat.dev || pathStat.ino !== stat.ino ||
+          pathStat.size !== stat.size || pathStat.mtimeMs !== stat.mtimeMs ||
+          pathStat.ctimeMs !== stat.ctimeMs) {
+        fail('BACKUP_RECOVERY_JOURNAL_CHANGED',
+          'The memory transaction journal path changed during read-only inspection: ' + filePath);
       }
       let parsed;
       try { parsed = JSON.parse(bytes.toString('utf8')); }

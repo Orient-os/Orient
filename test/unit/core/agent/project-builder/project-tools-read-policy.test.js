@@ -88,3 +88,51 @@ test('ordinary AGENT.md remains available to discovery and audit', async t => {
   assert.equal(audit.agentInstructions, '# Project instructions');
   assert.equal(audit.audit.instructionFileDetected, true);
 });
+
+test('readFile accepts an explicit larger per-call limit', t => {
+  const root = createProject(t);
+  const filePath = path.join(root, 'source.js');
+  const source = Buffer.alloc(2 * 1024 * 1024, 0x61);
+  fs.writeFileSync(filePath, source);
+  const policy = new WorkspacePolicy({ allowedRoot: root, allowRead: true });
+
+  assert.equal(policy.readFile('source.js', { maxBytes: 3 * 1024 * 1024 }).length, source.length);
+});
+
+test('readFile enforces the caller limit even when the file is below the default limit', t => {
+  const root = createProject(t);
+  fs.writeFileSync(path.join(root, 'small.txt'), Buffer.alloc(32, 0x61));
+  const policy = new WorkspacePolicy({ allowedRoot: root, allowRead: true });
+
+  assert.throws(
+    () => policy.readFile('small.txt', { maxBytes: 16 }),
+    error => error.code === 'WORKSPACE_FILE_TOO_LARGE' &&
+      /32/.test(error.message) && /16/.test(error.message)
+  );
+});
+
+test('hash-only reads process larger files without materializing their contents', t => {
+  const crypto = require('node:crypto');
+  const root = createProject(t);
+  const source = Buffer.alloc(2 * 1024 * 1024, 0x61);
+  fs.writeFileSync(path.join(root, 'large-source.js'), source);
+  const policy = new WorkspacePolicy({ allowedRoot: root, allowRead: true });
+  const originalReadFileSync = fs.readFileSync;
+  let contentRead = false;
+
+  fs.readFileSync = function (...args) {
+    if (typeof args[0] === 'number') contentRead = true;
+    return originalReadFileSync.apply(this, args);
+  };
+
+  try {
+    const digest = policy.readFile('large-source.js', {
+      maxBytes: 3 * 1024 * 1024,
+      hashOnly: true
+    });
+    assert.equal(digest, crypto.createHash('sha256').update(source).digest('hex'));
+    assert.equal(contentRead, false);
+  } finally {
+    fs.readFileSync = originalReadFileSync;
+  }
+});

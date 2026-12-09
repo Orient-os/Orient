@@ -91,6 +91,20 @@ function readHiddenPassword() {
 
 function parseArgs(argv) {
   const [command, ...rest] = argv;
+  if (command === 'memory-journal' && rest[0] === 'recover') {
+    const confirmationIndex = rest.indexOf('--confirm-recovery');
+    const reasonIndex = rest.indexOf('--reason');
+    if (confirmationIndex !== 1 || reasonIndex !== 3 || rest.length !== 5 ||
+        !rest[2] || !rest[4] || !rest[4].trim() || rest[4].length > 1024) {
+      fail('BACKUP_USAGE',
+        'Usage: orient-data memory-journal recover --confirm-recovery RECOVER-ORIENT-MEMORY-JOURNAL --reason "reason"');
+    }
+    if (rest[2] !== 'RECOVER-ORIENT-MEMORY-JOURNAL') {
+      fail('BACKUP_MEMORY_JOURNAL_CONFIRMATION_INVALID',
+        'The recovery confirmation token is incorrect; no files were read or changed.');
+    }
+    return { command: 'memory-journal-recover', confirmation: rest[2], reason: rest[4] };
+  }
   if (command === 'inspect' && rest.length === 0) return { command };
   if (command === 'restore' && rest[0] === 'inspect') {
     if (rest.length === 2 && rest[1] === '--json') return { command: 'restore-inspect' };
@@ -121,12 +135,37 @@ function parseArgs(argv) {
     '  orient-data restore <archive-file>  (Linux only; requires an interactive owner-password prompt)',
     '  orient-data restore inspect --json  (read-only recovery journal inspection)',
     '  orient-data maintenance-lock inspect',
-    '  orient-data maintenance-lock recover --confirm-recovery RECOVER-ORIENT-MAINTENANCE-LOCK --reason "reason"'
+    '  orient-data maintenance-lock recover --confirm-recovery RECOVER-ORIENT-MAINTENANCE-LOCK --reason "reason"',
+    '  orient-data memory-journal recover --confirm-recovery RECOVER-ORIENT-MEMORY-JOURNAL --reason "reason"'
   ].join('\n'));
 }
 
 function main(argv = process.argv.slice(2)) {
   const args = parseArgs(argv);
+  if (args.command === 'memory-journal-recover') {
+    assertLinuxPlatform();
+    const engine = process.env.ORIENT_PERSISTENCE || 'json';
+    if (engine !== 'json') {
+      fail('BACKUP_STORAGE_ENGINE_UNSUPPORTED',
+        'Memory journal recovery supports JSON persistence only; no data files were changed.');
+    }
+    const config = require('../src/core/config');
+    const MemoryTransactionCoordinator = require('../src/infrastructure/memory/memory-transaction-coordinator');
+    const { acquireMaintenanceLock } = require('../src/infrastructure/backup/maintenance-lock');
+    const lock = acquireMaintenanceLock({ repoRoot, kind: 'maintenance' });
+    try {
+      const coordinator = new MemoryTransactionCoordinator({
+        memoryFile: config.dataFile,
+        auditFile: path.join(config.agentDataDirectory, 'memory-audit.json'),
+        journalFile: path.join(config.agentDataDirectory, 'memory-transaction-journal.json')
+      });
+      const result = coordinator.recover({
+        maxJournalBytes: 256 * MemoryTransactionCoordinator.MAX_JOURNAL_BYTES
+      });
+      process.stdout.write(JSON.stringify({ ok: true, ...result, reason: args.reason }, null, 2) + '\n');
+    } finally { lock.release(); }
+    return;
+  }
   if (args.command === 'restore-inspect') {
     const { resolveOwnerDataRoot } = require('../src/core/config/owner-data-root');
     const ownerDataRoot = resolveOwnerDataRoot({ repoRoot });

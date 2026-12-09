@@ -161,7 +161,8 @@ test('monotonic trust store permits exact retry but rejects same-version content
   });
   const retry = await verifyAndAcceptTrustManifest(manifest, {
     trustedRootKeys: f.trustedRootKeys,
-    versionStore: store
+    versionStore: store,
+    now: TRUST_ACCEPTANCE_NOW
   });
   assert.equal(retry.digest, accepted.digest);
 

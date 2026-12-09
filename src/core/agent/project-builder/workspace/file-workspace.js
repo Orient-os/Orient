@@ -21,10 +21,7 @@ class FileWorkspace {
   }
 
   async readText(relativePath) {
-    const target =
-      this.policy.assertRead(relativePath);
-
-    return fs.readFile(target, 'utf8');
+    return this.policy.readFile(relativePath);
   }
 
   async list(relativePath = '.') {

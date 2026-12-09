@@ -1,4 +1,6 @@
 const fs = require('fs/promises');
+
+const MAX_HASH_BYTES = 256 * 1024 * 1024;
 class FileWorkspace {
   constructor({ policy }) {
     if (!policy) {
@@ -24,7 +26,7 @@ class FileWorkspace {
     return this.policy.readFile(relativePath, options);
   }
 
-  async hashFile(relativePath, { maxBytes } = {}) {
+  async hashFile(relativePath, { maxBytes = MAX_HASH_BYTES } = {}) {
     return this.policy.readFile(relativePath, { maxBytes, hashOnly: true });
   }
 
@@ -55,5 +57,7 @@ class FileWorkspace {
     );
   }
 }
+
+FileWorkspace.MAX_HASH_BYTES = MAX_HASH_BYTES;
 
 module.exports = FileWorkspace;

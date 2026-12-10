@@ -295,7 +295,18 @@ class OrientRuntime {
 
   start() {
     if (this.lifecycleState === 'READY') {
-      return Promise.resolve(this.infrastructureCoordinator.start());
+      return Promise.resolve(this.infrastructureCoordinator.start()).then(async result => {
+        if (!this.approvalRecoveryCompleted) {
+          try {
+            await this.#recoverApprovedApprovalResumes();
+          } catch (recoveryError) {
+            this.approvalRecoveryFailure = recoveryError?.code || 'APPROVAL_RESUME_RECOVERY_FAILED';
+          } finally {
+            this.approvalRecoveryCompleted = true;
+          }
+        }
+        return result;
+      });
     }
     if (this.lifecycleState === 'STOPPING' || this.lifecycleState === 'STOPPED') {
       return Promise.reject(Object.assign(new Error('Runtime has stopped and cannot be restarted'), {

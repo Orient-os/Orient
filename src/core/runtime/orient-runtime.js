@@ -611,23 +611,32 @@ class OrientRuntime {
     let persisted = false;
     const executionId = String(candidate.executionId || '');
     if (executionId && typeof this.persistence?.executions?.update === 'function') {
-      const current = candidate.execution || await this.persistence.executions.findById?.(executionId, { tenantId: this.tenantId });
-      if (current && !['completed', 'failed', 'cancelled'].includes(String(current.status || '').toLowerCase())) {
-        await this.persistence.executions.update(executionId, {
-          metadata: { ...(current.metadata || {}), recovery }
-        }, { tenantId: this.tenantId });
-        persisted = true;
-      }
+      try {
+        const current = candidate.execution || await this.persistence.executions.findById?.(executionId, { tenantId: this.tenantId });
+        if (current && !['completed', 'failed', 'cancelled'].includes(String(current.status || '').toLowerCase())) {
+          const updated = await this.persistence.executions.update(executionId, {
+            metadata: { ...(current.metadata || {}), recovery }
+          }, { tenantId: this.tenantId });
+          persisted = Boolean(updated);
+        }
+      } catch {}
     }
     if (candidate.workflow && typeof this.workflowRepository?.save === 'function') {
-      await this.workflowRepository.save({
-        ...candidate.workflow,
-        metadata: { ...(candidate.workflow.metadata || {}), recovery }
-      }, this.tenantId);
-      persisted = true;
+      try {
+        await this.workflowRepository.save({
+          ...candidate.workflow,
+          metadata: { ...(candidate.workflow.metadata || {}), recovery }
+        }, this.tenantId);
+        persisted = true;
+      } catch {}
     }
     if (!persisted && executionId && typeof this.persistence?.executions?.requestCancellation === 'function') {
-      await this.persistence.executions.requestCancellation(executionId, 'approval_recovery_blocked:' + code, { tenantId: this.tenantId });
+      const cancellation = await this.persistence.executions.requestCancellation(
+        executionId,
+        'approval_recovery_blocked:' + code,
+        { tenantId: this.tenantId }
+      );
+      persisted = Boolean(cancellation?.cancellationRequested);
     }
     return persisted;
   }
@@ -1010,14 +1019,18 @@ class OrientRuntime {
       ? await this.persistence.executions.findAll({ tenantId: this.tenantId, ...(persistencePrincipal ? { persistencePrincipal } : {}) })
       : [];
     const blockedItems = (Array.isArray(blocked) ? blocked : [])
-      .filter(execution => execution?.metadata?.recovery?.status === 'recovery_blocked' &&
-        !['completed', 'failed', 'cancelled'].includes(String(execution.status || '').toLowerCase()))
+      .filter(execution => (
+        execution?.metadata?.recovery?.status === 'recovery_blocked' ||
+        String(execution?.cancellationReason || '').startsWith('approval_recovery_blocked:')
+      ) && !['completed', 'failed', 'cancelled'].includes(String(execution.status || '').toLowerCase()))
       .map(execution => ({
         executionId: String(execution.executionId || execution.id),
         tool: execution.tool || 'غير محددة',
         capability: 'recovery',
         recoveryBlocked: true,
-        recoveryReason: execution.metadata.recovery.reason?.code || 'APPROVAL_RESUME_RECOVERY_FAILED',
+        recoveryReason: execution.metadata?.recovery?.reason?.code ||
+          String(execution.cancellationReason || '').slice('approval_recovery_blocked:'.length) ||
+          'APPROVAL_RESUME_RECOVERY_FAILED',
         summary: null
       }));
     const seen = new Set((Array.isArray(pending) ? pending : []).map(item => String(item.executionId || '')));

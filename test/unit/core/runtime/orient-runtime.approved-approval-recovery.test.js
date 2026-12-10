@@ -413,3 +413,61 @@ test('missing execution user identity is rejected instead of defaulting to local
   assert.equal(execution.metadata.recovery.reason.code, 'APPROVAL_RESUME_USER_ID_MISSING');
   assert.equal(shared.resumeCalls, 0);
 });
+
+
+test('failed recovery block metadata write falls back to durable cancellation and owner visibility', async () => {
+  const shared = state();
+  shared.workflow.metadata.approvalBlocked = false;
+  let checkpointReads = 0;
+  const execution = {
+    executionId: 'execution-a',
+    tenantId: 'tenant-a',
+    userId: 'local',
+    status: 'running',
+    cancellationRequested: false,
+    cancellationReason: null,
+    metadata: { tenantId: 'tenant-a', userId: 'local' }
+  };
+  const persistence = {
+    executions: {
+      async findAll() { return [{ ...execution, metadata: { ...execution.metadata } }]; },
+      async update() { throw Object.assign(new Error('execution metadata write failed'), { code: 'EXECUTION_STORAGE_WRITE_FAILED' }); },
+      async requestCancellation(_id, reason) {
+        execution.cancellationRequested = true;
+        execution.cancellationReason = reason;
+        return { ...execution, metadata: { ...execution.metadata } };
+      }
+    },
+    checkpoints: {
+      async findLatest() {
+        checkpointReads++;
+        return { snapshot: {
+          executionId: 'execution-a',
+          tenantId: 'tenant-a',
+          userId: 'local',
+          events: [{ type: 'approval.challenge.persisted', data: { approvalId: 'approval-a' } }]
+        } };
+      }
+    }
+  };
+  const runtime = fixture(shared);
+  runtime.persistence = persistence;
+  runtime.approvalService.getDecisionForExecution = async () => {
+    throw Object.assign(new Error('approval store read failed'), { code: 'APPROVAL_STORE_READ_FAILED' });
+  };
+
+  await assert.doesNotReject(runtime.start());
+  assert.equal(execution.cancellationRequested, true);
+  assert.match(execution.cancellationReason, /^approval_recovery_blocked:APPROVAL_STORE_READ_FAILED$/);
+
+  const restarted = fixture(shared);
+  restarted.persistence = persistence;
+  await assert.doesNotReject(restarted.start());
+  assert.equal(checkpointReads, 1, 'the durable cancellation fallback prevents recovery on a later process start');
+
+  restarted.approvalService.listPending = async () => [];
+  const inbox = await restarted.listPendingApprovals({ limit: 10 });
+  assert.equal(inbox.length, 1);
+  assert.equal(inbox[0].recoveryBlocked, true);
+  assert.equal(inbox[0].recoveryReason, 'APPROVAL_STORE_READ_FAILED');
+});

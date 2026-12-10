@@ -471,3 +471,39 @@ test('failed recovery block metadata write falls back to durable cancellation an
   assert.equal(inbox[0].recoveryBlocked, true);
   assert.equal(inbox[0].recoveryReason, 'APPROVAL_STORE_READ_FAILED');
 });
+
+
+test('expired approval recovery blocks the workflow when expiry reconciliation returns false', async () => {
+  const shared = state();
+  shared.approval.decision = { status: 'approved', actorId: 'owner-a' };
+  const runtime = fixture(shared);
+  let expiryReconciliationCalls = 0;
+  runtime.workflowExecutionCoordinator.findApprovalBlockedWorkflow = async () => shared.workflow;
+  runtime.workflowExecutionCoordinator.expireApprovalWorkflow = async () => {
+    expiryReconciliationCalls++;
+    return false;
+  };
+  runtime.approvalService.getApprovedForExecution = async () => {
+    throw Object.assign(new Error('approval expired'), { code: 'APPROVAL_EXPIRED' });
+  };
+  runtime.persistence = {
+    executions: {
+      async requestCancellation() {
+        return { cancellationRequested: true };
+      }
+    }
+  };
+  runtime.workflowRepository.save = async value => {
+    shared.workflow = { ...value, metadata: { ...value.metadata } };
+    return shared.workflow;
+  };
+
+  await runtime.start();
+
+  assert.equal(expiryReconciliationCalls, 1);
+  assert.equal(shared.workflow.state, 'WAITING');
+  assert.equal(shared.workflow.metadata.approvalBlocked, true);
+  assert.equal(shared.workflow.metadata.recovery?.status, 'recovery_blocked');
+  assert.equal(shared.workflow.metadata.recovery?.reason?.code, 'APPROVAL_EXPIRY_RECOVERY_INCOMPLETE');
+  assert.equal(shared.resumeCalls, 0);
+});

@@ -159,6 +159,7 @@ class OrientRuntime {
     this.startPromise = null;
     this.startFailure = null;
     this.approvalRecoveryPromise = null;
+    this.approvalRecoveryCompleted = false;
     this.shutdownPromise = null;
     this.persistenceCapabilities = persistenceCapabilities;
 
@@ -294,10 +295,7 @@ class OrientRuntime {
 
   start() {
     if (this.lifecycleState === 'READY') {
-      return Promise.resolve(this.infrastructureCoordinator.start()).then(async result => {
-        await this.#recoverApprovedApprovalResumes();
-        return result;
-      });
+      return Promise.resolve(this.infrastructureCoordinator.start());
     }
     if (this.lifecycleState === 'STOPPING' || this.lifecycleState === 'STOPPED') {
       return Promise.reject(Object.assign(new Error('Runtime has stopped and cannot be restarted'), {
@@ -334,7 +332,13 @@ class OrientRuntime {
 
         phase = 'infrastructure';
         const result = await this.infrastructureCoordinator.start();
-        await this.#recoverApprovedApprovalResumes();
+        try {
+          await this.#recoverApprovedApprovalResumes();
+        } catch (recoveryError) {
+          this.approvalRecoveryFailure = recoveryError?.code || 'APPROVAL_RESUME_RECOVERY_FAILED';
+        } finally {
+          this.approvalRecoveryCompleted = true;
+        }
         if (this.lifecycleState === 'STOPPING') {
           throw Object.assign(new Error('Runtime startup completed after shutdown began'), {
             code: 'RUNTIME_STOPPING',
@@ -369,6 +373,7 @@ class OrientRuntime {
   }
 
   async #recoverApprovedApprovalResumes() {
+    if (this.approvalRecoveryCompleted) return 0;
     if (this.approvalRecoveryPromise) return this.approvalRecoveryPromise;
     const operation = this.#runApprovedApprovalResumes();
     this.approvalRecoveryPromise = operation;
@@ -397,11 +402,19 @@ class OrientRuntime {
       for (const workflow of workflows) {
         const metadata = workflow?.metadata;
         if (metadata?.approvalBlocked !== true ||
-            String(workflow.userId || 'local') !== String(this.userId || 'local')) continue;
+            metadata?.recovery?.status === 'recovery_blocked') continue;
         const executionId = String(metadata.approvalExecutionId || '');
         const approvalId = String(metadata.approvalId || '');
         if (!executionId || !approvalId) continue;
-        candidates.set(executionId, { executionId, approvalId, workflow });
+        const candidate = { executionId, approvalId, workflow };
+        if (!workflow.userId || !this.userId) {
+          candidate.recoveryError = Object.assign(new Error('Approval recovery requires an explicit workflow user identity'), {
+            code: 'APPROVAL_RESUME_USER_ID_MISSING'
+          });
+        } else if (String(workflow.userId) !== String(this.userId)) {
+          continue;
+        }
+        candidates.set(executionId, candidate);
       }
     }
 
@@ -414,11 +427,22 @@ class OrientRuntime {
       }
       for (const execution of executions) {
         const executionId = String(execution?.executionId || execution?.id || '');
-        if (!executionId || ['completed', 'failed', 'cancelled'].includes(String(execution.status || '').toLowerCase())) continue;
+        if (!executionId || ['completed', 'failed', 'cancelled'].includes(String(execution.status || '').toLowerCase()) ||
+            execution.cancellationRequested === true || execution.metadata?.recovery?.status === 'recovery_blocked') continue;
 
-        const checkpoint = await this.persistence.checkpoints.findLatest(executionId, {
-          tenantId: this.tenantId
-        });
+        let checkpoint;
+        try {
+          checkpoint = await this.persistence.checkpoints.findLatest(executionId, {
+            tenantId: this.tenantId
+          });
+        } catch (checkpointError) {
+          const existing = candidates.get(executionId);
+          if (existing) existing.recoveryError = checkpointError;
+          else if (execution.metadata?.pendingStepInputs && Object.keys(execution.metadata.pendingStepInputs).length) {
+            candidates.set(executionId, { executionId, approvalId: null, workflow: null, execution, recoveryError: checkpointError });
+          }
+          continue;
+        }
         const snapshot = checkpoint?.snapshot;
         const events = Array.isArray(snapshot?.events) ? snapshot.events : [];
         let challenge = null;
@@ -431,22 +455,33 @@ class OrientRuntime {
         }
         if (!challenge) continue;
 
-        const userId = snapshot.userId || snapshot.metadata?.userId ||
-          execution.userId || execution.metadata?.userId || 'local';
-        if (String(userId) !== String(this.userId || 'local')) continue;
+        const userId = snapshot?.userId || snapshot?.metadata?.userId ||
+          execution.userId || execution.metadata?.userId || null;
+        if (!userId || !this.userId) {
+          const existing = candidates.get(executionId);
+          const candidate = existing || { executionId, approvalId: challenge.data.approvalId, workflow: null, execution };
+          candidate.recoveryError = Object.assign(new Error('Approval recovery requires an explicit execution user identity'), {
+            code: 'APPROVAL_RESUME_USER_ID_MISSING'
+          });
+          candidates.set(executionId, candidate);
+          continue;
+        }
+        if (String(userId) !== String(this.userId)) continue;
 
         const approvalId = challenge.data.approvalId;
         const existing = candidates.get(executionId);
         if (existing && existing.approvalId !== approvalId) {
-          throw Object.assign(new Error('Workflow and execution checkpoints disagree about the active approval challenge'), {
+          existing.recoveryError = Object.assign(new Error('Workflow and execution checkpoints disagree about the active approval challenge'), {
             code: 'APPROVAL_RESUME_CHALLENGE_MISMATCH',
             executionId
           });
+          continue;
         }
         candidates.set(executionId, {
           executionId,
           approvalId,
-          workflow: existing?.workflow || null
+          workflow: existing?.workflow || null,
+          execution
         });
       }
     }
@@ -463,7 +498,10 @@ class OrientRuntime {
     let recovered = 0;
     for (const candidate of candidates.values()) {
       const { executionId, approvalId } = candidate;
-      const approvalRecord = await this.approvalService.getDecisionForExecution({
+      try {
+        if (candidate.recoveryError) throw candidate.recoveryError;
+        if (!approvalId) throw Object.assign(new Error('Approval challenge is unavailable for recovery'), { code: 'APPROVAL_RESUME_CHALLENGE_UNAVAILABLE' });
+        const approvalRecord = await this.approvalService.getDecisionForExecution({
         approvalId,
         executionId,
         tenantId: this.tenantId
@@ -538,8 +576,44 @@ class OrientRuntime {
         }
       }
       recovered += 1;
+      } catch (recoveryError) {
+        await this.#markApprovalRecoveryBlocked(candidate, recoveryError);
+      }
     }
     return recovered;
+  }
+
+  async #markApprovalRecoveryBlocked(candidate, error) {
+    const code = /^[A-Z0-9_]{1,100}$/.test(String(error?.code || ''))
+      ? String(error.code)
+      : 'APPROVAL_RESUME_RECOVERY_FAILED';
+    const recovery = {
+      status: 'recovery_blocked',
+      reason: { code },
+      blockedAt: new Date().toISOString()
+    };
+    let persisted = false;
+    const executionId = String(candidate.executionId || '');
+    if (executionId && typeof this.persistence?.executions?.update === 'function') {
+      const current = candidate.execution || await this.persistence.executions.findById?.(executionId, { tenantId: this.tenantId });
+      if (current && !['completed', 'failed', 'cancelled'].includes(String(current.status || '').toLowerCase())) {
+        await this.persistence.executions.update(executionId, {
+          metadata: { ...(current.metadata || {}), recovery }
+        }, { tenantId: this.tenantId });
+        persisted = true;
+      }
+    }
+    if (candidate.workflow && typeof this.workflowRepository?.save === 'function') {
+      await this.workflowRepository.save({
+        ...candidate.workflow,
+        metadata: { ...(candidate.workflow.metadata || {}), recovery }
+      }, this.tenantId);
+      persisted = true;
+    }
+    if (!persisted && executionId && typeof this.persistence?.executions?.requestCancellation === 'function') {
+      await this.persistence.executions.requestCancellation(executionId, 'approval_recovery_blocked:' + code, { tenantId: this.tenantId });
+    }
+    return persisted;
   }
 
   persistEvents(context, persistencePrincipal = null) {

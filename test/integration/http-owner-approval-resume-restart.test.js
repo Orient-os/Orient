@@ -235,7 +235,7 @@ test('real runtime recovery reconciles an already-consumed approval without repe
     fs.writeFileSync(packagePath, JSON.stringify({
       name: 'http-approval-restart',
       scripts: { test: 'node --test' }
-    }) + '\\n');
+    }) + '\n');
 
     // Simulate a process boundary: close the first listener/runtime and reopen
     // all JSON repositories from disk. The owner session remains in the auth

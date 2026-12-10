@@ -45,6 +45,7 @@ test('real Chromium owner first-run flow, dashboard runtime failure state, and p
   await ownerPage.getByRole('heading', { name: 'اتصال محرك ORIENT' }).waitFor();
 
   const approvalRequestOrder = [];
+  let blockedCancellationCount = 0;
   await ownerPage.route('**/owner/approvals?limit=50', async route => {
     if (route.request().method() !== 'GET') return route.continue();
     await route.fulfill({
@@ -71,9 +72,22 @@ test('real Chromium owner first-run flow, dashboard runtime failure state, and p
               contentTruncated: false
             }]
           }
-        }]
+        }, ...(!blockedCancellationCount ? [{
+          executionId: 'execution-blocked-recovery',
+          tool: 'danger.write',
+          capability: 'recovery',
+          recoveryBlocked: true,
+          recoveryReason: 'APPROVAL_STORE_READ_FAILED',
+          summary: null
+        }] : [])]
       })
     });
+  });
+  await ownerPage.route('**/owner/executions/execution-blocked-recovery/cancel', async route => {
+    blockedCancellationCount += 1;
+    assert.equal(route.request().method(), 'POST');
+    assert.deepEqual(route.request().postDataJSON(), { reason: 'owner_rejected' });
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'running', cancellationRequested: true }) });
   });
   await ownerPage.route('**/owner/approvals/approval-browser-recovery/decision', async route => {
     approvalRequestOrder.push('decision');
@@ -103,12 +117,20 @@ test('real Chromium owner first-run flow, dashboard runtime failure state, and p
     return image && image.complete && image.naturalWidth > 0;
   });
   assert.ok(await ownerLogo.evaluate(image => image.naturalWidth > 0), 'the owner dashboard logo must load in Chromium');
-  await ownerPage.getByRole('button', { name: 'موافقة واستئناف' }).click();
+  const approvedCard = ownerPage.locator('#approval-items article').filter({ hasText: 'execution-browser-recovery' });
+  await approvedCard.getByRole('button', { name: 'موافقة واستئناف' }).click();
   await ownerPage.waitForFunction(() => {
     const status = document.getElementById('approval-status');
     return status && !status.textContent.includes('جارٍ إرسال الموافقة');
   }, null, { timeout: 10000 });
   assert.deepEqual(approvalRequestOrder, ['decision', 'resume'], 'the owner UI must persist the approval decision before dispatching resume');
+
+  const blockedCard = ownerPage.locator('#approval-items article').filter({ hasText: 'execution-blocked-recovery' });
+  await blockedCard.waitFor({ state: 'visible' });
+  assert.equal(await blockedCard.getByRole('button', { name: 'موافقة واستئناف' }).isDisabled(), true);
+  await blockedCard.getByRole('button', { name: 'رفض وإلغاء التنفيذ' }).click();
+  await ownerPage.waitForFunction(() => document.getElementById('approval-status')?.textContent.includes('تم إرسال طلب الإلغاء'));
+  assert.equal(blockedCancellationCount, 1, 'blocked recovery entries must remain cancel-only and use the existing owner cancellation route');
 
   await ownerPage.screenshot({ path: path.join(process.cwd(), 'artifacts', 'website-brand', 'owner-dashboard-mobile.png'), fullPage: true });
   await ownerPage.goto(baseUrl + '/dashboard.html');

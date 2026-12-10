@@ -589,7 +589,11 @@ class OrientRuntime {
       }
       recovered += 1;
       } catch (recoveryError) {
-        await this.#markApprovalRecoveryBlocked(candidate, recoveryError);
+        try {
+          await this.#markApprovalRecoveryBlocked(candidate, recoveryError);
+        } catch (markError) {
+          this.approvalRecoveryFailure = markError?.code || 'APPROVAL_RECOVERY_BLOCK_PERSIST_FAILED';
+        }
       }
     }
     return recovered;

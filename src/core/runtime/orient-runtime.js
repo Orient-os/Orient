@@ -829,7 +829,7 @@ class OrientRuntime {
       throw Object.assign(new Error('executionId is required'), { code: 'EXECUTION_ID_REQUIRED' });
     }
 
-    const requested = await this.persistence.executions.requestCancellation(
+    let requested = await this.persistence.executions.requestCancellation(
       executionId,
       reason,
       { tenantId: this.tenantId, ...(persistencePrincipal ? { persistencePrincipal } : {}) }
@@ -841,6 +841,18 @@ class OrientRuntime {
       });
     }
 
+    if (requested.metadata?.recovery?.status === 'recovery_blocked' && typeof this.persistence.executions.update === 'function') {
+      requested = await this.persistence.executions.update(executionId, {
+        metadata: {
+          ...(requested.metadata || {}),
+          recovery: {
+            ...requested.metadata.recovery,
+            status: 'cancel_requested',
+            cancellationRequestedAt: new Date().toISOString()
+          }
+        }
+      }, { tenantId: this.tenantId, ...(persistencePrincipal ? { persistencePrincipal } : {}) }) || requested;
+    }
     await this.workflowExecutionCoordinator.cancelApprovalWorkflow(executionId, reason, persistencePrincipal);
 
     return {

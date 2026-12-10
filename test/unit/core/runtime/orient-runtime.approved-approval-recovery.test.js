@@ -102,7 +102,7 @@ test('startup does not recover an approval belonging to another runtime user', a
   assert.equal(shared.workflow.metadata.approvalBlocked, true);
 });
 
-test('already-ready Runtime startup still performs the approval recovery pass', async () => {
+test('already-ready Runtime startup does not repeat the one-time recovery scan', async () => {
   const shared = state();
   const ownerRuntime = fixture(shared);
   ownerRuntime.lifecycleState = 'READY';
@@ -111,8 +111,8 @@ test('already-ready Runtime startup still performs the approval recovery pass', 
   const restarted = fixture(shared);
   restarted.lifecycleState = 'READY';
   await restarted.start();
-  assert.equal(shared.resumeCalls, 1);
-  assert.equal(shared.workflow.metadata.approvalBlocked, false);
+  assert.equal(shared.resumeCalls, 0);
+  assert.equal(shared.workflow.metadata.approvalBlocked, true);
 });
 
 test('recovery sends an already-consumed approved decision through checkpoint idempotency reconciliation', async () => {
@@ -162,7 +162,7 @@ test('startup recovers an approved direct execution when no workflow snapshot ex
 });
 
 
-test('READY Runtime retries approval recovery after a previous successful empty pass', async () => {
+test('approval recovery is scanned once at startup and does not rescan on later start calls', async () => {
   const shared = state();
   shared.workflow.metadata.approvalBlocked = false;
   const runtime = fixture(shared);
@@ -175,8 +175,8 @@ test('READY Runtime retries approval recovery after a previous successful empty 
   shared.approval.decision = { status: 'approved', actorId: 'owner-a' };
   await runtime.start();
 
-  assert.equal(shared.resumeCalls, 1);
-  assert.equal(shared.workflow.metadata.approvalBlocked, false);
+  assert.equal(shared.resumeCalls, 0);
+  assert.equal(shared.workflow.metadata.approvalBlocked, true);
 });
 
 
@@ -236,5 +236,42 @@ test('one failed recovery candidate is durably blocked without preventing Runtim
 
   await runtime.start();
   assert.equal(enumerations, 1);
+  assert.equal(shared.resumeCalls, 0);
+});
+
+
+test('workflow and checkpoint approval challenge mismatch blocks the execution', async () => {
+  const shared = state();
+  const runtime = fixture(shared);
+  const execution = {
+    executionId: 'execution-a',
+    tenantId: 'tenant-a',
+    userId: 'local',
+    status: 'running',
+    metadata: { tenantId: 'tenant-a', userId: 'local' }
+  };
+  let saved = null;
+  runtime.workflowRepository.save = async value => { saved = value; };
+  runtime.persistence = {
+    executions: {
+      async findAll() { return [execution]; },
+      async update(_id, patch) { execution.metadata = patch.metadata; return execution; }
+    },
+    checkpoints: {
+      async findLatest() {
+        return { snapshot: {
+          executionId: 'execution-a',
+          tenantId: 'tenant-a',
+          userId: 'local',
+          events: [{ type: 'approval.challenge.persisted', data: { approvalId: 'different-approval' } }]
+        } };
+      }
+    }
+  };
+
+  await assert.doesNotReject(runtime.start());
+  assert.equal(execution.metadata.recovery.status, 'recovery_blocked');
+  assert.equal(execution.metadata.recovery.reason.code, 'APPROVAL_RESUME_CHALLENGE_MISMATCH');
+  assert.equal(saved.metadata.recovery.status, 'recovery_blocked');
   assert.equal(shared.resumeCalls, 0);
 });

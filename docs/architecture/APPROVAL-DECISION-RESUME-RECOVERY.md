@@ -46,3 +46,12 @@ If the process stops after the owner decision commits, the next Runtime startup 
 | Duplicate control | Existing checkpoint resume lease and idempotency repository | Lease ownership/fencing and operation reservation/result |
 
 No persistence adapter, repository schema, migration, PostgreSQL implementation, or public route contract is changed by this recovery slice.
+
+
+## Recovery failure state and owner resolution
+
+Approval recovery is a one-time startup pass. A later call to `start()` on an already-ready Runtime does not rescan existing records. A candidate failure is isolated from other candidates and is persisted as `metadata.recovery.status = recovery_blocked`, with a stable reason code and timestamp, on the existing execution and/or workflow record.
+
+A `recovery_blocked` execution is excluded from automatic recovery. The owner inbox exposes it as cancel-only; it must never be resumed automatically or treated as newly approved. The existing owner cancellation route records `cancel_requested` for a blocked execution and persists the cancellation request. A consumed approval is never supplied as a new authorization; only the existing idempotency and checkpoint reconciliation path may resolve an already-started operation.
+
+The checkpoint user identity is required for recovery. Missing identity is rejected and the candidate is blocked; it is not inferred as the local owner.

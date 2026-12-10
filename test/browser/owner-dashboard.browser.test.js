@@ -129,7 +129,7 @@ test('real Chromium owner first-run flow, dashboard runtime failure state, and p
   await blockedCard.waitFor({ state: 'visible' });
   assert.equal(await blockedCard.getByRole('button', { name: 'موافقة واستئناف' }).isDisabled(), true);
   await blockedCard.getByRole('button', { name: 'رفض وإلغاء التنفيذ' }).click();
-  await ownerPage.waitForFunction(() => document.getElementById('approval-status')?.textContent.includes('تم إرسال طلب الإلغاء'));
+  await ownerPage.waitForFunction(() => document.querySelectorAll('#approval-items article').length === 1);
   assert.equal(blockedCancellationCount, 1, 'blocked recovery entries must remain cancel-only and use the existing owner cancellation route');
 
   await ownerPage.screenshot({ path: path.join(process.cwd(), 'artifacts', 'website-brand', 'owner-dashboard-mobile.png'), fullPage: true });

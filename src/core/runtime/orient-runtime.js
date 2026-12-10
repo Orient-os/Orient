@@ -542,7 +542,10 @@ class OrientRuntime {
             tenantId: this.tenantId
           });
           if (currentWorkflow) {
-            await this.workflowExecutionCoordinator.expireApprovalWorkflow(executionId, approvalId);
+            const expiredWorkflow = await this.workflowExecutionCoordinator.expireApprovalWorkflow(executionId, approvalId);
+            if (!expiredWorkflow) throw Object.assign(new Error('Expired approval workflow could not be reconciled'), {
+              code: 'APPROVAL_EXPIRY_RECOVERY_INCOMPLETE'
+            });
           } else {
             const cancelled = await this.requestExecutionCoordinator.resume(executionId, {
               ownerSessionContext: null,

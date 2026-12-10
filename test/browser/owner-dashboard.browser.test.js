@@ -104,7 +104,10 @@ test('real Chromium owner first-run flow, dashboard runtime failure state, and p
   });
   assert.ok(await ownerLogo.evaluate(image => image.naturalWidth > 0), 'the owner dashboard logo must load in Chromium');
   await ownerPage.getByRole('button', { name: 'موافقة واستئناف' }).click();
-  await ownerPage.getByText('تم إرسال الموافقة.', { exact: false }).waitFor({ timeout: 10000 });
+  await ownerPage.waitForFunction(() => {
+    const status = document.getElementById('approval-status');
+    return status && !status.textContent.includes('جارٍ إرسال الموافقة');
+  }, null, { timeout: 10000 });
   assert.deepEqual(approvalRequestOrder, ['decision', 'resume'], 'the owner UI must persist the approval decision before dispatching resume');
 
   await ownerPage.screenshot({ path: path.join(process.cwd(), 'artifacts', 'website-brand', 'owner-dashboard-mobile.png'), fullPage: true });

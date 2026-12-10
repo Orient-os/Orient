@@ -90,14 +90,17 @@
         const card = document.createElement('article');
         card.className = 'card';
         const heading = document.createElement('h3');
-        heading.textContent = 'موافقة مطلوبة · ' + String(approval.tool || 'أداة غير معروفة');
+        heading.textContent = approval.recoveryBlocked
+          ? 'تنفيذ متوقف ويحتاج إلغاء المالك · ' + String(approval.tool || 'أداة غير معروفة')
+          : 'موافقة مطلوبة · ' + String(approval.tool || 'أداة غير معروفة');
         const details = document.createElement('p');
         details.className = 'muted';
         details.textContent = [
           'الصلاحية: ' + String(approval.capability || 'غير محددة'),
           'التنفيذ: ' + String(approval.executionId || ''),
           'الخطوة: ' + String(approval.step || ''),
-          'تنتهي: ' + String(approval.expiresAt || '')
+          'تنتهي: ' + String(approval.expiresAt || ''),
+          ...(approval.recoveryBlocked ? ['سبب إيقاف الاسترداد: ' + String(approval.recoveryReason || 'غير محدد')] : [])
         ].join(' · ');
         card.append(heading, details);
         const summary = approval.summary;
@@ -109,7 +112,7 @@
             : 'بصمة الملف الحالي لا تمنع الكتابة المتزامنة؛ لا توجد حماية بقفل عابر للعمليات حتى الآن.';
           card.append(reviewNotice);
         }
-        let canApprove = Boolean(summary && summary.kind === 'file_change' && Array.isArray(summary.changes) &&
+        let canApprove = !approval.recoveryBlocked && Boolean(summary && summary.kind === 'file_change' && Array.isArray(summary.changes) &&
           summary.changes.length > 0 && summary.changes.length === summary.changeCount);
         if (summary && summary.kind === 'file_change' && Array.isArray(summary.changes)) {
           for (const change of summary.changes) {
@@ -142,7 +145,9 @@
           canApprove = false;
           const warning = document.createElement('p');
           warning.className = 'muted';
-          warning.textContent = 'لا توجد تفاصيل مراجعة كافية لهذا الإجراء. لا توافق عليه من هذه الواجهة؛ يمكنك إلغاء التنفيذ.';
+          warning.textContent = approval.recoveryBlocked
+            ? 'تم تعطيل الاسترداد لهذا التنفيذ لمنع إعادة التنفيذ تلقائيًا. لا يمكن إعادة الموافقة عليه؛ ألغِ التنفيذ من هنا.'
+            : 'لا توجد تفاصيل مراجعة كافية لهذا الإجراء. لا توافق عليه من هذه الواجهة؛ يمكنك إلغاء التنفيذ.';
           card.append(warning);
         }
 

@@ -102,7 +102,7 @@ test('startup does not recover an approval belonging to another runtime user', a
   assert.equal(shared.workflow.metadata.approvalBlocked, true);
 });
 
-test('already-ready Runtime startup does not repeat the one-time recovery scan', async () => {
+test('already-ready Runtime performs its first recovery scan once', async () => {
   const shared = state();
   const ownerRuntime = fixture(shared);
   ownerRuntime.lifecycleState = 'READY';
@@ -111,8 +111,10 @@ test('already-ready Runtime startup does not repeat the one-time recovery scan',
   const restarted = fixture(shared);
   restarted.lifecycleState = 'READY';
   await restarted.start();
-  assert.equal(shared.resumeCalls, 0);
-  assert.equal(shared.workflow.metadata.approvalBlocked, true);
+  assert.equal(shared.resumeCalls, 1);
+  assert.equal(shared.workflow.metadata.approvalBlocked, false);
+  await restarted.start();
+  assert.equal(shared.resumeCalls, 1);
 });
 
 test('recovery sends an already-consumed approved decision through checkpoint idempotency reconciliation', async () => {

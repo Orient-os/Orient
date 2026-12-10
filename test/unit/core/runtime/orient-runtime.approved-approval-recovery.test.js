@@ -277,3 +277,38 @@ test('workflow and checkpoint approval challenge mismatch blocks the execution',
   assert.equal(saved.metadata.recovery.status, 'recovery_blocked');
   assert.equal(shared.resumeCalls, 0);
 });
+
+
+test('owner cancellation permanently disables a recovery-blocked execution', async () => {
+  const shared = state();
+  const runtime = fixture(shared);
+  let execution = {
+    executionId: 'execution-a',
+    tenantId: 'tenant-a',
+    userId: 'local',
+    status: 'running',
+    cancellationRequested: false,
+    metadata: { tenantId: 'tenant-a', userId: 'local', recovery: {
+      status: 'recovery_blocked',
+      reason: { code: 'APPROVAL_STORE_READ_FAILED' }
+    } }
+  };
+  runtime.persistence = {
+    executions: {
+      async requestCancellation() {
+        execution = { ...execution, cancellationRequested: true, cancellationReason: 'owner_rejected' };
+        return execution;
+      },
+      async update(_id, patch) {
+        execution = { ...execution, ...patch };
+        return execution;
+      }
+    }
+  };
+  runtime.workflowExecutionCoordinator.cancelApprovalWorkflow = async () => false;
+
+  const result = await runtime.cancelExecution('execution-a', { reason: 'owner_rejected' });
+  assert.equal(result.cancellationRequested, true);
+  assert.equal(execution.metadata.recovery.status, 'cancel_requested');
+  assert.equal(shared.resumeCalls, 0);
+});

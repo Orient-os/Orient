@@ -470,6 +470,7 @@ class OrientRuntime {
 
         const approvalId = challenge.data.approvalId;
         const existing = candidates.get(executionId);
+        if (existing) existing.execution = execution;
         if (existing && existing.approvalId !== approvalId) {
           existing.recoveryError = Object.assign(new Error('Workflow and execution checkpoints disagree about the active approval challenge'), {
             code: 'APPROVAL_RESUME_CHALLENGE_MISMATCH',

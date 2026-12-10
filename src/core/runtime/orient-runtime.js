@@ -977,7 +977,24 @@ class OrientRuntime {
       });
     }
     const boundedLimit = Number.isInteger(limit) ? Math.max(1, Math.min(limit, 100)) : 100;
-    return this.approvalService.listPending({ tenantId: this.tenantId, limit: boundedLimit, ...(persistencePrincipal ? { persistencePrincipal } : {}) });
+    const pending = await this.approvalService.listPending({ tenantId: this.tenantId, limit: boundedLimit, ...(persistencePrincipal ? { persistencePrincipal } : {}) });
+    const blocked = typeof this.persistence?.executions?.findAll === 'function'
+      ? await this.persistence.executions.findAll({ tenantId: this.tenantId, ...(persistencePrincipal ? { persistencePrincipal } : {}) })
+      : [];
+    const blockedItems = (Array.isArray(blocked) ? blocked : [])
+      .filter(execution => execution?.metadata?.recovery?.status === 'recovery_blocked' &&
+        !['completed', 'failed', 'cancelled'].includes(String(execution.status || '').toLowerCase()))
+      .map(execution => ({
+        executionId: String(execution.executionId || execution.id),
+        tool: execution.tool || 'غير محددة',
+        capability: 'recovery',
+        recoveryBlocked: true,
+        recoveryReason: execution.metadata.recovery.reason?.code || 'APPROVAL_RESUME_RECOVERY_FAILED',
+        summary: null
+      }));
+    const seen = new Set((Array.isArray(pending) ? pending : []).map(item => String(item.executionId || '')));
+    return [...(Array.isArray(pending) ? pending : []), ...blockedItems.filter(item => !seen.has(item.executionId))]
+      .slice(0, boundedLimit);
   }
 
   async getExecutionEvents(executionId, { limit = 200, persistencePrincipal = null } = {}) {

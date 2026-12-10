@@ -44,6 +44,70 @@ test('real Chromium owner first-run flow, dashboard runtime failure state, and p
   await ownerPage.getByRole('heading', { name: 'لوحة تحكم المالك' }).waitFor();
   await ownerPage.getByRole('heading', { name: 'اتصال محرك ORIENT' }).waitFor();
 
+  const approvalRequestOrder = [];
+  let blockedCancellationCount = 0;
+  await ownerPage.route('**/owner/approvals?limit=50', async route => {
+    if (route.request().method() !== 'GET') return route.continue();
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        approvals: [{
+          approvalId: 'approval-browser-recovery',
+          executionId: 'execution-browser-recovery',
+          tool: 'project.execute_change',
+          capability: 'workspace.write',
+          step: 1,
+          expiresAt: new Date(Date.now() + 60000).toISOString(),
+          summary: {
+            kind: 'file_change',
+            changeCount: 1,
+            changes: [{
+              action: 'create',
+              path: 'src/recovery.txt',
+              contentBytes: 12,
+              proposedContent: 'approved data',
+              proposedContentSha256: 'a'.repeat(64),
+              contentHashValid: true,
+              contentTruncated: false
+            }]
+          }
+        }, ...(!blockedCancellationCount ? [{
+          executionId: 'execution-blocked-recovery',
+          tool: 'danger.write',
+          capability: 'recovery',
+          recoveryBlocked: true,
+          recoveryReason: 'APPROVAL_STORE_READ_FAILED',
+          summary: null
+        }] : [])]
+      })
+    });
+  });
+  await ownerPage.route('**/owner/executions/execution-blocked-recovery/cancel', async route => {
+    blockedCancellationCount += 1;
+    assert.equal(route.request().method(), 'POST');
+    assert.deepEqual(route.request().postDataJSON(), { reason: 'owner_rejected' });
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'running', cancellationRequested: true }) });
+  });
+  await ownerPage.route('**/owner/approvals/approval-browser-recovery/decision', async route => {
+    approvalRequestOrder.push('decision');
+    assert.equal(route.request().method(), 'POST');
+    assert.deepEqual(route.request().postDataJSON(), {
+      executionId: 'execution-browser-recovery',
+      decision: 'approved'
+    });
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+  });
+  await ownerPage.route('**/owner/executions/execution-browser-recovery/resume', async route => {
+    approvalRequestOrder.push('resume');
+    assert.equal(route.request().method(), 'POST');
+    assert.deepEqual(route.request().postDataJSON(), {
+      approval: { approvalId: 'approval-browser-recovery' }
+    });
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'completed', resumed: true }) });
+  });
+  ownerPage.on('dialog', dialog => dialog.accept());
+
   const ownerDashboardResponse = await ownerPage.goto(baseUrl + '/owner');
   assert.match(ownerDashboardResponse.headers()['content-security-policy'] || '', /img-src 'self'/);
   const ownerLogo = ownerPage.locator('.brand-logo');
@@ -53,6 +117,21 @@ test('real Chromium owner first-run flow, dashboard runtime failure state, and p
     return image && image.complete && image.naturalWidth > 0;
   });
   assert.ok(await ownerLogo.evaluate(image => image.naturalWidth > 0), 'the owner dashboard logo must load in Chromium');
+  const approvedCard = ownerPage.locator('#approval-items article').filter({ hasText: 'execution-browser-recovery' });
+  await approvedCard.getByRole('button', { name: 'موافقة واستئناف' }).click();
+  await ownerPage.waitForFunction(() => {
+    const status = document.getElementById('approval-status');
+    return status && !status.textContent.includes('جارٍ إرسال الموافقة');
+  }, null, { timeout: 10000 });
+  assert.deepEqual(approvalRequestOrder, ['decision', 'resume'], 'the owner UI must persist the approval decision before dispatching resume');
+
+  const blockedCard = ownerPage.locator('#approval-items article').filter({ hasText: 'execution-blocked-recovery' });
+  await blockedCard.waitFor({ state: 'visible' });
+  assert.equal(await blockedCard.getByRole('button', { name: 'موافقة واستئناف' }).isDisabled(), true);
+  await blockedCard.getByRole('button', { name: 'رفض وإلغاء التنفيذ' }).click();
+  await ownerPage.waitForFunction(() => document.querySelectorAll('#approval-items article').length === 1);
+  assert.equal(blockedCancellationCount, 1, 'blocked recovery entries must remain cancel-only and use the existing owner cancellation route');
+
   await ownerPage.screenshot({ path: path.join(process.cwd(), 'artifacts', 'website-brand', 'owner-dashboard-mobile.png'), fullPage: true });
   await ownerPage.goto(baseUrl + '/dashboard.html');
   await ownerPage.getByRole('button', { name: 'فحص الاتصال' }).waitFor();

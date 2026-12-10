@@ -735,8 +735,19 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
       if (ownerSessionContext !== null) {
         await agentService.assertOwnerSessionContext(ownerSessionContext);
       }
-      const result =
-        await agentService.resumeExecution(executionId, options || {}, ownerSessionContext, persistencePrincipal);
+      let result;
+      try {
+        result = await agentService.resumeExecution(executionId, options || {}, ownerSessionContext, persistencePrincipal);
+      } catch (error) {
+        if (error?.code === 'APPROVAL_NOT_APPROVED') {
+          throw new AppError(
+            'انتهت الموافقة أو استُخدمت بالفعل؛ يلزم قرار جديد من المالك قبل استئناف التنفيذ.',
+            409,
+            'APPROVAL_NOT_APPROVED'
+          );
+        }
+        throw error;
+      }
 
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',

@@ -1,0 +1,509 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const OrientRuntime = require('../../../../src/core/runtime/orient-runtime');
+
+function fixture(shared, userId = 'local') {
+  const runtime = new OrientRuntime({
+    toolRegistry: { requireAuthorization() {} },
+    agentOrchestrator: { async plan() { return { plan: { steps: [] }, validation: { valid: true, steps: [] } }; } },
+    tenantId: 'tenant-a', userId
+  });
+  Object.assign(runtime, {
+    lifecycleState: 'CREATED', ready: false, startPromise: null, startFailure: null,
+    tenantId: 'tenant-a', persistence: null, persistenceCapabilities: null,
+    infrastructureCoordinator: { async start() { return { started: true, recovered: 0 }; } },
+    workflowRepository: {
+      async findAll({ tenantId } = {}) {
+        return tenantId === 'tenant-a' && shared.workflow.metadata.approvalBlocked
+          ? [{ ...shared.workflow, metadata: { ...shared.workflow.metadata } }] : [];
+      }
+    },
+    approvalService: {
+      async getDecisionForExecution({ approvalId, executionId, tenantId }) {
+        return shared.approval.approvalId === approvalId && shared.approval.executionId === executionId && shared.approval.tenantId === tenantId
+          ? { ...shared.approval } : null;
+      },
+      async decide({ approvalId, executionId, decision, actorId }) {
+        shared.approval.decision = { status: decision, actorId };
+        return { approvalId, executionId, decision: shared.approval.decision };
+      },
+      async getApprovedForExecution({ approvalId, executionId, tenantId }) {
+        const a = shared.approval;
+        return a.approvalId === approvalId && a.executionId === executionId &&
+          a.tenantId === tenantId && a.decision?.status === 'approved' && !a.used ? { ...a } : null;
+      }
+    },
+    requestExecutionCoordinator: {
+      async resume(executionId, options) {
+        shared.resumeCalls++;
+        shared.resumeOptions.push({ executionId, options });
+        return { execution: { executionId, status: 'completed' }, result: { ok: true } };
+      }
+    },
+    workflowExecutionCoordinator: {
+      async reconcileApprovalResume(_id, result) {
+        if (result.execution.status === 'completed') {
+          shared.workflow.state = 'COMPLETED';
+          shared.workflow.metadata.approvalBlocked = false;
+          shared.workflow.metadata.approvalDecisionStatus = 'approved';
+        }
+        return true;
+      }
+    },
+    assertReady() {}, requirePersistenceCapability() {}
+  });
+  return runtime;
+}
+function state() {
+  return {
+    approval: { approvalId: 'approval-a', executionId: 'execution-a', tenantId: 'tenant-a', decision: null, used: false },
+    workflow: { workflowId: 'workflow-a', tenantId: 'tenant-a', userId: 'local', state: 'WAITING',
+      metadata: { approvalBlocked: true, approvalExecutionId: 'execution-a', approvalId: 'approval-a' } },
+    resumeCalls: 0, resumeOptions: []
+  };
+}
+
+test('startup resumes an approved workflow stranded by interruption once and reaches terminal state', async () => {
+  const shared = state();
+  const beforeCrash = fixture(shared);
+  beforeCrash.lifecycleState = 'READY';
+  await beforeCrash.decideApproval({ approvalId: 'approval-a', executionId: 'execution-a', decision: 'approved', actorId: 'owner-a' });
+  assert.equal(shared.approval.decision.status, 'approved');
+  assert.equal(shared.workflow.metadata.approvalBlocked, true);
+  assert.equal(shared.resumeCalls, 0);
+
+  await fixture(shared).start();
+  assert.equal(shared.resumeCalls, 1);
+  assert.equal(shared.resumeOptions[0].options.approval.approvalId, 'approval-a');
+  assert.equal(shared.workflow.state, 'COMPLETED');
+  assert.equal(shared.workflow.metadata.approvalBlocked, false);
+
+  await fixture(shared).start();
+  assert.equal(shared.resumeCalls, 1);
+});
+
+test('normal approval followed by explicit resume still executes exactly once', async () => {
+  const shared = state();
+  const runtime = fixture(shared);
+  runtime.lifecycleState = 'READY';
+  await runtime.decideApproval({ approvalId: 'approval-a', executionId: 'execution-a', decision: 'approved', actorId: 'owner-a' });
+  const result = await runtime.resume('execution-a', { approval: { approvalId: 'approval-a' } });
+  assert.equal(result.execution.status, 'completed');
+  assert.equal(shared.resumeCalls, 1);
+  assert.equal(shared.workflow.metadata.approvalBlocked, false);
+});
+
+test('startup does not recover an approval belonging to another runtime user', async () => {
+  const shared = state();
+  shared.workflow.userId = 'user-b';
+  await fixture(shared, 'user-a').start();
+  assert.equal(shared.resumeCalls, 0);
+  assert.equal(shared.workflow.metadata.approvalBlocked, true);
+});
+
+test('already-ready Runtime performs its first recovery scan once', async () => {
+  const shared = state();
+  const ownerRuntime = fixture(shared);
+  ownerRuntime.lifecycleState = 'READY';
+  await ownerRuntime.decideApproval({ approvalId: 'approval-a', executionId: 'execution-a', decision: 'approved', actorId: 'owner-a' });
+
+  const restarted = fixture(shared);
+  restarted.lifecycleState = 'READY';
+  await restarted.start();
+  assert.equal(shared.resumeCalls, 1);
+  assert.equal(shared.workflow.metadata.approvalBlocked, false);
+  await restarted.start();
+  assert.equal(shared.resumeCalls, 1);
+});
+
+test('recovery sends an already-consumed approved decision through checkpoint idempotency reconciliation', async () => {
+  const shared = state();
+  shared.approval.decision = { status: 'approved', actorId: 'owner-a' };
+  shared.approval.used = true;
+  await fixture(shared).start();
+  assert.equal(shared.resumeCalls, 1);
+  assert.equal(shared.resumeOptions[0].options.approval, undefined);
+  assert.equal(shared.workflow.metadata.approvalBlocked, false);
+});
+
+test('startup recovers an approved direct execution when no workflow snapshot exists', async () => {
+  const shared = state();
+  shared.approval.decision = { status: 'approved', actorId: 'owner-a' };
+  shared.workflow.metadata.approvalBlocked = false;
+  const runtime = fixture(shared);
+  runtime.persistence = {
+    executions: {
+      async findAll({ tenantId }) {
+        return tenantId === 'tenant-a'
+          ? [{ executionId: 'execution-a', tenantId: 'tenant-a', userId: 'local', status: 'running' }]
+          : [];
+      }
+    },
+    checkpoints: {
+      async findLatest(executionId, { tenantId }) {
+        assert.equal(executionId, 'execution-a');
+        assert.equal(tenantId, 'tenant-a');
+        return {
+          snapshot: {
+            executionId,
+            tenantId,
+            userId: 'local',
+            metadata: { pendingStepInputs: { 1: { tool: 'danger.write', operationId: 'operation-a' } } },
+            events: [{ type: 'approval.challenge.persisted', data: { approvalId: 'approval-a' } }]
+          }
+        };
+      }
+    }
+  };
+
+  await runtime.start();
+  assert.equal(shared.resumeCalls, 1);
+  assert.equal(shared.workflow.metadata.approvalBlocked, false);
+  assert.equal(shared.resumeOptions[0].options.approval.approvalId, 'approval-a');
+});
+
+
+test('approval recovery is scanned once at startup and does not rescan on later start calls', async () => {
+  const shared = state();
+  shared.workflow.metadata.approvalBlocked = false;
+  const runtime = fixture(shared);
+  runtime.lifecycleState = 'CREATED';
+
+  await runtime.start();
+  assert.equal(shared.resumeCalls, 0);
+
+  shared.workflow.metadata.approvalBlocked = true;
+  shared.approval.decision = { status: 'approved', actorId: 'owner-a' };
+  await runtime.start();
+
+  assert.equal(shared.resumeCalls, 0);
+  assert.equal(shared.workflow.metadata.approvalBlocked, true);
+});
+
+
+test('one failed recovery candidate is durably blocked without preventing Runtime readiness', async () => {
+  const shared = state();
+  shared.workflow.metadata.approvalBlocked = false;
+  const runtime = fixture(shared);
+  let enumerations = 0;
+  let updates = 0;
+  let execution = {
+    executionId: 'execution-a',
+    tenantId: 'tenant-a',
+    userId: 'local',
+    status: 'running',
+    metadata: { tenantId: 'tenant-a', userId: 'local' }
+  };
+  runtime.persistence = {
+    executions: {
+      async findAll() {
+        enumerations++;
+        return [{ ...execution, metadata: { ...execution.metadata } }];
+      },
+      async update(executionId, patch, { tenantId } = {}) {
+        assert.equal(executionId, 'execution-a');
+        assert.equal(tenantId, 'tenant-a');
+        updates++;
+        execution = { ...execution, ...patch, metadata: { ...patch.metadata } };
+        return execution;
+      }
+    },
+    checkpoints: {
+      async findLatest(executionId) {
+        return {
+          snapshot: {
+            executionId,
+            tenantId: 'tenant-a',
+            userId: 'local',
+            events: [{ type: 'approval.challenge.persisted', data: { approvalId: 'approval-a' } }]
+          }
+        };
+      }
+    }
+  };
+  runtime.approvalService.getDecisionForExecution = async () => {
+    throw Object.assign(new Error('approval repository temporarily unavailable'), {
+      code: 'APPROVAL_STORE_READ_FAILED'
+    });
+  };
+
+  await assert.doesNotReject(runtime.start());
+  assert.equal(runtime.lifecycleState, 'READY');
+  assert.equal(runtime.ready, true);
+  assert.equal(execution.metadata.recovery?.status, 'recovery_blocked');
+  assert.equal(execution.metadata.recovery?.reason?.code, 'APPROVAL_STORE_READ_FAILED');
+  assert.equal(updates, 1);
+  assert.equal(shared.resumeCalls, 0);
+
+  await runtime.start();
+  assert.equal(enumerations, 1);
+  assert.equal(shared.resumeCalls, 0);
+});
+
+
+test('workflow and checkpoint approval challenge mismatch blocks the execution', async () => {
+  const shared = state();
+  const runtime = fixture(shared);
+  const execution = {
+    executionId: 'execution-a',
+    tenantId: 'tenant-a',
+    userId: 'local',
+    status: 'running',
+    metadata: { tenantId: 'tenant-a', userId: 'local' }
+  };
+  let saved = null;
+  runtime.workflowRepository.save = async value => { saved = value; };
+  runtime.persistence = {
+    executions: {
+      async findAll() { return [execution]; },
+      async update(_id, patch) { execution.metadata = patch.metadata; return execution; }
+    },
+    checkpoints: {
+      async findLatest() {
+        return { snapshot: {
+          executionId: 'execution-a',
+          tenantId: 'tenant-a',
+          userId: 'local',
+          events: [{ type: 'approval.challenge.persisted', data: { approvalId: 'different-approval' } }]
+        } };
+      }
+    }
+  };
+
+  await assert.doesNotReject(runtime.start());
+  assert.equal(execution.metadata.recovery.status, 'recovery_blocked');
+  assert.equal(execution.metadata.recovery.reason.code, 'APPROVAL_RESUME_CHALLENGE_MISMATCH');
+  assert.equal(saved.metadata.recovery.status, 'recovery_blocked');
+  assert.equal(shared.resumeCalls, 0);
+});
+
+
+test('owner cancellation permanently disables a recovery-blocked execution', async () => {
+  const shared = state();
+  const runtime = fixture(shared);
+  let execution = {
+    executionId: 'execution-a',
+    tenantId: 'tenant-a',
+    userId: 'local',
+    status: 'running',
+    cancellationRequested: false,
+    metadata: { tenantId: 'tenant-a', userId: 'local', recovery: {
+      status: 'recovery_blocked',
+      reason: { code: 'APPROVAL_STORE_READ_FAILED' }
+    } }
+  };
+  runtime.persistence = {
+    executions: {
+      async requestCancellation() {
+        execution = { ...execution, cancellationRequested: true, cancellationReason: 'owner_rejected' };
+        return execution;
+      },
+      async update(_id, patch) {
+        execution = { ...execution, ...patch };
+        return execution;
+      }
+    }
+  };
+  runtime.workflowExecutionCoordinator.cancelApprovalWorkflow = async () => false;
+
+  const result = await runtime.cancelExecution('execution-a', { reason: 'owner_rejected' });
+  assert.equal(result.cancellationRequested, true);
+  assert.equal(execution.metadata.recovery.status, 'cancel_requested');
+  assert.equal(shared.resumeCalls, 0);
+});
+
+
+test('a failed recovery candidate does not prevent later candidates from recovering', async () => {
+  const shared = state();
+  shared.workflow.metadata.approvalBlocked = false;
+  const executions = [
+    { executionId: 'execution-a', tenantId: 'tenant-a', userId: 'local', status: 'running', metadata: { tenantId: 'tenant-a', userId: 'local' } },
+    { executionId: 'execution-b', tenantId: 'tenant-a', userId: 'local', status: 'running', metadata: { tenantId: 'tenant-a', userId: 'local' } }
+  ];
+  const runtime = fixture(shared);
+  runtime.persistence = {
+    executions: {
+      async findAll() { return executions; },
+      async update(id, patch) {
+        const current = executions.find(item => item.executionId === id);
+        current.metadata = patch.metadata;
+        return current;
+      }
+    },
+    checkpoints: {
+      async findLatest(id) {
+        return { snapshot: {
+          executionId: id,
+          tenantId: 'tenant-a',
+          userId: 'local',
+          events: [{ type: 'approval.challenge.persisted', data: {
+            approvalId: id === 'execution-a' ? 'approval-a' : 'approval-b'
+          } }]
+        } };
+      }
+    }
+  };
+  runtime.approvalService.getDecisionForExecution = async ({ executionId }) => {
+    if (executionId === 'execution-a') {
+      throw Object.assign(new Error('temporary approval read failure'), { code: 'APPROVAL_STORE_READ_FAILED' });
+    }
+    return { decision: { status: 'approved' }, used: false };
+  };
+  runtime.approvalService.getApprovedForExecution = async () => ({ approvalId: 'approval-b' });
+
+  await assert.doesNotReject(runtime.start());
+  assert.equal(executions[0].metadata.recovery.status, 'recovery_blocked');
+  assert.equal(shared.resumeCalls, 1);
+});
+
+test('blocked recovery executions are included in the owner approval inbox as cancel-only entries', async () => {
+  const shared = state();
+  const runtime = fixture(shared);
+  runtime.approvalService.listPending = async () => [];
+  runtime.persistence = {
+    executions: {
+      async findAll() {
+        return [{
+          executionId: 'execution-blocked',
+          tool: 'danger.write',
+          status: 'running',
+          metadata: { recovery: { status: 'recovery_blocked', reason: { code: 'APPROVAL_STORE_READ_FAILED' } } }
+        }];
+      }
+    }
+  };
+
+  const inbox = await runtime.listPendingApprovals({ limit: 10 });
+  assert.equal(inbox.length, 1);
+  assert.equal(inbox[0].executionId, 'execution-blocked');
+  assert.equal(inbox[0].recoveryBlocked, true);
+  assert.equal(inbox[0].recoveryReason, 'APPROVAL_STORE_READ_FAILED');
+});
+
+test('missing execution user identity is rejected instead of defaulting to local', async () => {
+  const shared = state();
+  shared.workflow.metadata.approvalBlocked = false;
+  const runtime = fixture(shared);
+  const execution = {
+    executionId: 'execution-a',
+    tenantId: 'tenant-a',
+    userId: null,
+    status: 'running',
+    metadata: { tenantId: 'tenant-a' }
+  };
+  runtime.persistence = {
+    executions: {
+      async findAll() { return [execution]; },
+      async update(_id, patch) { execution.metadata = patch.metadata; return execution; }
+    },
+    checkpoints: {
+      async findLatest() {
+        return { snapshot: {
+          executionId: 'execution-a',
+          tenantId: 'tenant-a',
+          events: [{ type: 'approval.challenge.persisted', data: { approvalId: 'approval-a' } }]
+        } };
+      }
+    }
+  };
+
+  await assert.doesNotReject(runtime.start());
+  assert.equal(execution.metadata.recovery.status, 'recovery_blocked');
+  assert.equal(execution.metadata.recovery.reason.code, 'APPROVAL_RESUME_USER_ID_MISSING');
+  assert.equal(shared.resumeCalls, 0);
+});
+
+
+test('failed recovery block metadata write falls back to durable cancellation and owner visibility', async () => {
+  const shared = state();
+  shared.workflow.metadata.approvalBlocked = false;
+  let checkpointReads = 0;
+  const execution = {
+    executionId: 'execution-a',
+    tenantId: 'tenant-a',
+    userId: 'local',
+    status: 'running',
+    cancellationRequested: false,
+    cancellationReason: null,
+    metadata: { tenantId: 'tenant-a', userId: 'local' }
+  };
+  const persistence = {
+    executions: {
+      async findAll() { return [{ ...execution, metadata: { ...execution.metadata } }]; },
+      async update() { throw Object.assign(new Error('execution metadata write failed'), { code: 'EXECUTION_STORAGE_WRITE_FAILED' }); },
+      async requestCancellation(_id, reason) {
+        execution.cancellationRequested = true;
+        execution.cancellationReason = reason;
+        return { ...execution, metadata: { ...execution.metadata } };
+      }
+    },
+    checkpoints: {
+      async findLatest() {
+        checkpointReads++;
+        return { snapshot: {
+          executionId: 'execution-a',
+          tenantId: 'tenant-a',
+          userId: 'local',
+          events: [{ type: 'approval.challenge.persisted', data: { approvalId: 'approval-a' } }]
+        } };
+      }
+    }
+  };
+  const runtime = fixture(shared);
+  runtime.persistence = persistence;
+  runtime.approvalService.getDecisionForExecution = async () => {
+    throw Object.assign(new Error('approval store read failed'), { code: 'APPROVAL_STORE_READ_FAILED' });
+  };
+
+  await assert.doesNotReject(runtime.start());
+  assert.equal(execution.cancellationRequested, true);
+  assert.match(execution.cancellationReason, /^approval_recovery_blocked:APPROVAL_STORE_READ_FAILED$/);
+
+  const restarted = fixture(shared);
+  restarted.persistence = persistence;
+  await assert.doesNotReject(restarted.start());
+  assert.equal(checkpointReads, 1, 'the durable cancellation fallback prevents recovery on a later process start');
+
+  restarted.approvalService.listPending = async () => [];
+  const inbox = await restarted.listPendingApprovals({ limit: 10 });
+  assert.equal(inbox.length, 1);
+  assert.equal(inbox[0].recoveryBlocked, true);
+  assert.equal(inbox[0].recoveryReason, 'APPROVAL_STORE_READ_FAILED');
+});
+
+
+test('expired approval recovery blocks the workflow when expiry reconciliation returns false', async () => {
+  const shared = state();
+  shared.approval.decision = { status: 'approved', actorId: 'owner-a' };
+  const runtime = fixture(shared);
+  let expiryReconciliationCalls = 0;
+  runtime.workflowExecutionCoordinator.findApprovalBlockedWorkflow = async () => shared.workflow;
+  runtime.workflowExecutionCoordinator.expireApprovalWorkflow = async () => {
+    expiryReconciliationCalls++;
+    return false;
+  };
+  runtime.approvalService.getApprovedForExecution = async () => {
+    throw Object.assign(new Error('approval expired'), { code: 'APPROVAL_EXPIRED' });
+  };
+  runtime.persistence = {
+    executions: {
+      async requestCancellation() {
+        return { cancellationRequested: true };
+      }
+    }
+  };
+  runtime.workflowRepository.save = async value => {
+    shared.workflow = { ...value, metadata: { ...value.metadata } };
+    return shared.workflow;
+  };
+
+  await runtime.start();
+
+  assert.equal(expiryReconciliationCalls, 1);
+  assert.equal(shared.workflow.state, 'WAITING');
+  assert.equal(shared.workflow.metadata.approvalBlocked, true);
+  assert.equal(shared.workflow.metadata.recovery?.status, 'recovery_blocked');
+  assert.equal(shared.workflow.metadata.recovery?.reason?.code, 'APPROVAL_EXPIRY_RECOVERY_INCOMPLETE');
+  assert.equal(shared.resumeCalls, 0);
+});

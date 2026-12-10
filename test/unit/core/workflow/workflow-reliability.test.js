@@ -558,3 +558,16 @@ test('JSON durable lease writes reject cross-tenant workflow collisions', () => 
   assert.equal(repository.findByWorkflowId('shared-json-lease', 'tenant-b'), null);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('synchronous recovery leaves approval-blocked workflows for explicit approval recovery', () => {
+  const instance = new WorkflowInstance({ definition: definition(), workflowId: 'approval-blocked-recover' });
+  instance.transition('QUEUED');
+  instance.transition('RUNNING');
+  instance.transition('WAITING');
+  instance.metadata = { approvalBlocked: true, approvalExecutionId: 'execution-a', approvalId: 'approval-a' };
+  const repository = { findAll() { return [instance.toJSON()]; } };
+  const scheduler = new WorkflowScheduler({ maxConcurrent: 1, workflowRepository: repository });
+
+  assert.equal(scheduler.recoverPersisted(), 0);
+  assert.equal(scheduler.queue.length, 0);
+});

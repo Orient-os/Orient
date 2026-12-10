@@ -497,37 +497,6 @@ class AgentLoop {
           throw error;
         }
 
-        if (
-          authorization.requiresApproval &&
-          authorization.approval &&
-          this.authorizationService.approvalService
-        ) {
-          const consumed =
-            await this.authorizationService.approvalService.consume(
-              authorization.approval.approvalId,
-              runtimeContext.tenantId || context.tenantId,
-              runtimeContext.persistencePrincipal || null
-            );
-
-          if (!consumed) {
-            throw new AppError(
-              'Approval could not be consumed safely',
-              409,
-              'APPROVAL_CONSUME_FAILED'
-            );
-          }
-
-          context.record(
-            'approval.consumed',
-            {
-              step: stepNumber,
-              tool: step.tool,
-              approvalId:
-                authorization.approval.approvalId,
-              planRevision
-            }
-          );
-        }
       } else if (!this.authorizationService) {
         context.record(
           'authorization.completed',
@@ -928,6 +897,34 @@ class AgentLoop {
         );
 
         throw error;
+      }
+
+      if (
+        executionAuthorization?.requiresApproval &&
+        executionAuthorization.approval &&
+        this.authorizationService.approvalService
+      ) {
+        const approvalId = executionAuthorization.approval.approvalId;
+        const consumed = await this.authorizationService.approvalService.consume(
+          approvalId,
+          runtimeContext.tenantId || context.tenantId,
+          runtimeContext.persistencePrincipal || null
+        );
+
+        if (!consumed) {
+          throw new AppError(
+            'Approval could not be consumed safely',
+            409,
+            'APPROVAL_CONSUME_FAILED'
+          );
+        }
+
+        context.record('approval.consumed', {
+          step: stepNumber,
+          tool: step.tool,
+          approvalId,
+          planRevision
+        });
       }
 
       try {

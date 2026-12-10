@@ -178,3 +178,63 @@ test('READY Runtime retries approval recovery after a previous successful empty 
   assert.equal(shared.resumeCalls, 1);
   assert.equal(shared.workflow.metadata.approvalBlocked, false);
 });
+
+
+test('one failed recovery candidate is durably blocked without preventing Runtime readiness', async () => {
+  const shared = state();
+  shared.workflow.metadata.approvalBlocked = false;
+  const runtime = fixture(shared);
+  let enumerations = 0;
+  let updates = 0;
+  let execution = {
+    executionId: 'execution-a',
+    tenantId: 'tenant-a',
+    userId: 'local',
+    status: 'running',
+    metadata: { tenantId: 'tenant-a', userId: 'local' }
+  };
+  runtime.persistence = {
+    executions: {
+      async findAll() {
+        enumerations++;
+        return [{ ...execution, metadata: { ...execution.metadata } }];
+      },
+      async update(executionId, patch, { tenantId } = {}) {
+        assert.equal(executionId, 'execution-a');
+        assert.equal(tenantId, 'tenant-a');
+        updates++;
+        execution = { ...execution, ...patch, metadata: { ...patch.metadata } };
+        return execution;
+      }
+    },
+    checkpoints: {
+      async findLatest(executionId) {
+        return {
+          snapshot: {
+            executionId,
+            tenantId: 'tenant-a',
+            userId: 'local',
+            events: [{ type: 'approval.challenge.persisted', data: { approvalId: 'approval-a' } }]
+          }
+        };
+      }
+    }
+  };
+  runtime.approvalService.getDecisionForExecution = async () => {
+    throw Object.assign(new Error('approval repository temporarily unavailable'), {
+      code: 'APPROVAL_STORE_READ_FAILED'
+    });
+  };
+
+  await assert.doesNotReject(runtime.start());
+  assert.equal(runtime.lifecycleState, 'READY');
+  assert.equal(runtime.ready, true);
+  assert.equal(execution.metadata.recovery?.status, 'recovery_blocked');
+  assert.equal(execution.metadata.recovery?.reason?.code, 'APPROVAL_STORE_READ_FAILED');
+  assert.equal(updates, 1);
+  assert.equal(shared.resumeCalls, 0);
+
+  await runtime.start();
+  assert.equal(enumerations, 1);
+  assert.equal(shared.resumeCalls, 0);
+});

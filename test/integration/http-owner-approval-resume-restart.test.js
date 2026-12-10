@@ -115,7 +115,7 @@ async function stopServer(server) {
   }
 }
 
-test('owner HTTP decision resumes the same high-risk mission after runtime restart using durable approval', async t => {
+test('real runtime recovery reconciles an already-consumed approval without repeating its side effect', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-http-approval-restart-'));
   const agentDataRoot = path.join(path.dirname(root), path.basename(root) + '.orient-agent-data');
   let runtime;
@@ -201,6 +201,42 @@ test('owner HTTP decision resumes the same high-risk mission after runtime resta
     });
     assert.equal(storedDecision.decision.actorId, ownerAuth.authenticate(cookie.split('=')[1]).sessionId);
 
+    const checkpointBeforeCrash = await persistence.checkpoints.findLatest(challenge.executionId, { tenantId: TENANT });
+    const snapshotBeforeCrash = checkpointBeforeCrash.snapshot;
+    const pendingStep = Number(Object.keys(snapshotBeforeCrash.metadata.pendingStepInputs || {})[0]);
+    const pendingInput = snapshotBeforeCrash.metadata.pendingStepInputs?.[pendingStep];
+    assert.ok(pendingStep > 0 && pendingInput?.operationId, 'approval checkpoint must retain the operation identity');
+    const planRevision = Number(snapshotBeforeCrash.metadata.planRevision || 1);
+    const reservation = runtime.agentLoop.idempotencyStore.begin({
+      executionId: challenge.executionId,
+      step: pendingStep,
+      tool: pendingInput.tool,
+      planRevision,
+      operationId: pendingInput.operationId,
+      tenantId: TENANT
+    });
+    assert.equal(reservation.created, true);
+    runtime.agentLoop.idempotencyStore.complete(reservation.key, {
+      success: true,
+      status: 'completed',
+      message: 'The operation effect was committed before the simulated process interruption'
+    }, TENANT);
+    snapshotBeforeCrash.steps = [{
+      step: pendingStep,
+      tool: pendingInput.tool,
+      planRevision,
+      operationId: pendingInput.operationId,
+      status: 'running'
+    }];
+    await persistence.checkpoints.save(snapshotBeforeCrash, { reason: 'step_started', tenantId: TENANT });
+    assert.equal(await runtime.approvalService.consume(challenge.approvalId, TENANT), true);
+
+    const packagePath = path.join(root, 'package.json');
+    fs.writeFileSync(packagePath, JSON.stringify({
+      name: 'http-approval-restart',
+      scripts: { test: 'node --test' }
+    }) + '\\n');
+
     // Simulate a process boundary: close the first listener/runtime and reopen
     // all JSON repositories from disk. The owner session remains in the auth
     // service, while execution/approval state must be recovered from storage.
@@ -217,7 +253,7 @@ test('owner HTTP decision resumes the same high-risk mission after runtime resta
       return restartedToolExecute(name, input, context);
     };
     await runtime.start();
-    assert.equal(recoveredExecutionCount, 1, 'startup must resume the approved operation exactly once');
+    assert.equal(recoveredExecutionCount, 0, 'startup must reconcile the completed idempotency record without repeating the consumed operation');
     ({ server, origin } = await startServer(runtime, ownerAuth));
 
     const resume = await fetch(origin + '/owner/executions/' + encodeURIComponent(challenge.executionId) + '/resume', {
@@ -236,12 +272,13 @@ test('owner HTTP decision resumes the same high-risk mission after runtime resta
     assert.equal(resumed.resumed, false);
     assert.equal(resumed.reason, 'execution_already_terminal');
     assert.equal(resumed.execution.status, 'completed');
-    assert.equal(recoveredExecutionCount, 1, 'the follow-up HTTP resume must not repeat the side effect');
+    assert.equal(recoveredExecutionCount, 0, 'the follow-up HTTP resume must not repeat the consumed side effect');
     assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).scripts.test, 'node --test');
 
     const persisted = await persistence.approvals.findById(challenge.approvalId, { tenantId: TENANT });
     assert.ok(persisted, 'approval record must remain durable after the resume consumes it');
     assert.equal(persisted.decision.status, 'approved');
+    assert.equal(persisted.used, true, 'the persisted approval remains consumed after real recovery');
     assert.equal(persisted.decision.actorId, ownerAuth.authenticate(cookie.split('=')[1]).sessionId);
 
     const replay = await fetch(origin + '/owner/executions/' + encodeURIComponent(challenge.executionId) + '/resume', {

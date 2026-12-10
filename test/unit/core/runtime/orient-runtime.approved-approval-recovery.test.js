@@ -166,7 +166,7 @@ test('approval recovery is scanned once at startup and does not rescan on later 
   const shared = state();
   shared.workflow.metadata.approvalBlocked = false;
   const runtime = fixture(shared);
-  runtime.lifecycleState = 'READY';
+  runtime.lifecycleState = 'CREATED';
 
   await runtime.start();
   assert.equal(shared.resumeCalls, 0);

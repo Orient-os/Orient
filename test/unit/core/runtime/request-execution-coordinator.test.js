@@ -96,6 +96,7 @@ test('reconciles a terminal durable execution instead of replaying an active che
             requestId: 'request-terminal',
             goalId: 'goal-terminal',
             tenantId: 'tenant-a',
+            userId: 'user-a',
             metadata: { tenantId: 'tenant-a' },
             input: 'already completed',
             status: 'running',
@@ -192,7 +193,8 @@ test('persists approval resume authorization before re-entering the agent execut
     requestId: 'request-approval-resume-authorized',
     input: 'resume approved guarded write',
     executionId: 'execution-approval-resume-authorized',
-    tenantId: 'tenant-a'
+    tenantId: 'tenant-a',
+    userId: 'local'
   });
   context.start();
   context.transitionAgentTo(AgentState.LIFECYCLE.PLANNING);
@@ -281,7 +283,8 @@ test('resume returns durable cancellation when cancellation wins terminal comple
     requestId: 'request-resume-race',
     input: 'resume task',
     executionId: 'execution-resume-race',
-    tenantId: 'tenant-a'
+    tenantId: 'tenant-a',
+    userId: 'local'
   });
   context.start();
   context.transitionAgentTo(AgentState.LIFECYCLE.PLANNING);
@@ -507,7 +510,8 @@ test('resume refuses to execute when durable lease acquisition fails', async () 
     requestId: 'request-no-lease',
     input: 'must not run without lease',
     executionId: 'execution-no-lease',
-    tenantId: 'tenant-a'
+    tenantId: 'tenant-a',
+    userId: 'local'
   });
   context.start();
   context.transitionAgentTo(AgentState.LIFECYCLE.PLANNING);
@@ -593,7 +597,8 @@ test('resume fails closed and releases a lease when renewal is unsupported', asy
     requestId: 'request-no-renewal',
     input: 'must not run without renewable lease',
     executionId: 'execution-no-renewal',
-    tenantId: 'tenant-a'
+    tenantId: 'tenant-a',
+    userId: 'local'
   });
   context.start();
   context.transitionAgentTo(AgentState.LIFECYCLE.PLANNING);
@@ -646,7 +651,8 @@ test('resume fails closed before tool execution when a pending approval has no d
     requestId: 'request-approval-required',
     input: 'perform guarded write',
     executionId: 'execution-approval-required',
-    tenantId: 'tenant-a'
+    tenantId: 'tenant-a',
+    userId: 'local'
   });
   context.start();
   context.transitionAgentTo(AgentState.LIFECYCLE.PLANNING);

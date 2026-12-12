@@ -221,3 +221,47 @@ test('completed task response does not persist or expose an oversized final answ
   assert.equal(res.body.assistant.status, 'unavailable');
   assert.deepEqual(saved, []);
 });
+
+test('owner resume route validates the owner persistence context before dispatch', async () => {
+  let persistenceAssertions = 0;
+  let sessionAssertions = 0;
+  let resumeCalls = 0;
+  const ownerSessionContext = { sessionId: 'session-owner-a' };
+  const persistencePrincipal = {
+    kind: 'owner',
+    tenantId: 'tenant-a',
+    ownerId: 'owner-a',
+    sessionId: 'session-owner-a'
+  };
+  const routes = createAgentRoutes({
+    assertOwnerSessionContext: async () => { sessionAssertions++; },
+    assertOwnerPersistenceContext: async (receivedSession, receivedPrincipal) => {
+      persistenceAssertions++;
+      assert.deepEqual(receivedSession, ownerSessionContext);
+      assert.deepEqual(receivedPrincipal, persistencePrincipal);
+    },
+    resumeExecution: async () => {
+      resumeCalls++;
+      return { resumed: true };
+    }
+  });
+  const res = {
+    writeHead(status) { this.status = status; },
+    end(body) { this.body = JSON.parse(body); }
+  };
+
+  await routes.resume(
+    { url: '/owner/executions/exec-1/resume' },
+    res,
+    'exec-1',
+    {},
+    ownerSessionContext,
+    persistencePrincipal
+  );
+
+  assert.equal(persistenceAssertions, 1);
+  assert.equal(sessionAssertions, 0);
+  assert.equal(resumeCalls, 1);
+  assert.equal(res.status, 200);
+});
+

@@ -506,7 +506,12 @@ class RequestExecutionCoordinator {
     this.quotaService.assertInputSize(context.input);
 
     if (!context.tenantId) context.tenantId = this.tenantId;
-    if (!context.userId) context.userId = this.userId;
+    if (!context.userId) {
+      throw Object.assign(new Error('Checkpoint user identity is required for resume'), {
+        code: 'APPROVAL_RESUME_USER_ID_MISSING',
+        executionId
+      });
+    }
     if (!context.workspaceId) context.workspaceId = this.workspaceId;
     context.metadata = {
       ...context.metadata,

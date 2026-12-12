@@ -631,3 +631,88 @@ test('HTTP resume refuses executions durably marked recovery_blocked', async () 
   );
   assert.equal(shared.resumeCalls, 0, 'a blocked execution must not reach the resume coordinator');
 });
+
+test('approval recovery never resumes an execution already durably marked recovery_blocked', async () => {
+  const shared = state();
+  shared.approval.decision = { status: 'approved', actorId: 'owner-a' };
+  const runtime = fixture(shared);
+  const blockedExecution = {
+    executionId: 'execution-a',
+    tenantId: 'tenant-a',
+    userId: 'local',
+    status: 'running',
+    metadata: {
+      tenantId: 'tenant-a',
+      userId: 'local',
+      recovery: { status: 'recovery_blocked', reason: { code: 'APPROVAL_RESUME_USER_ID_MISMATCH' } }
+    }
+  };
+  runtime.persistence = {
+    executions: {
+      async findAll() { return [blockedExecution]; }
+    },
+    checkpoints: {
+      async findLatest() {
+        return { snapshot: {
+          executionId: 'execution-a',
+          tenantId: 'tenant-a',
+          userId: 'local',
+          events: [{ type: 'approval.challenge.persisted', data: { approvalId: 'approval-a' } }]
+        } };
+      }
+    }
+  };
+
+  await assert.doesNotReject(runtime.start());
+
+  assert.equal(shared.resumeCalls, 0, 'recovery must not bypass the durable execution block');
+  assert.equal(shared.workflow.state, 'WAITING');
+  assert.equal(shared.workflow.metadata.recovery?.status, 'recovery_blocked');
+  assert.equal(shared.workflow.metadata.recovery?.reason?.code, 'APPROVAL_RECOVERY_BLOCKED');
+});
+
+test('approval recovery reports a failed workflow block write after execution block persistence', async () => {
+  const shared = state();
+  shared.approval.decision = { status: 'approved', actorId: 'owner-a' };
+  const runtime = fixture(shared);
+  const execution = {
+    executionId: 'execution-a',
+    tenantId: 'tenant-a',
+    userId: 'local',
+    status: 'running',
+    metadata: { tenantId: 'tenant-a', userId: 'local' }
+  };
+  runtime.persistence = {
+    executions: {
+      async findAll() { return [execution]; },
+      async findById() { return execution; },
+      async update(_id, patch) {
+        execution.metadata = patch.metadata;
+        return execution;
+      }
+    },
+    checkpoints: {
+      async findLatest() {
+        return { snapshot: {
+          executionId: 'execution-a',
+          tenantId: 'tenant-a',
+          userId: 'local',
+          events: [{ type: 'approval.challenge.persisted', data: { approvalId: 'approval-a' } }]
+        } };
+      }
+    }
+  };
+  runtime.approvalService.getDecisionForExecution = async () => {
+    throw Object.assign(new Error('approval lookup failed'), { code: 'APPROVAL_STORE_READ_FAILED' });
+  };
+  runtime.workflowRepository.save = async () => {
+    throw Object.assign(new Error('workflow block write failed'), { code: 'WORKFLOW_STORE_WRITE_FAILED' });
+  };
+
+  await assert.doesNotReject(runtime.start());
+
+  assert.equal(execution.metadata.recovery?.status, 'recovery_blocked');
+  assert.equal(runtime.approvalRecoveryFailure, 'WORKFLOW_STORE_WRITE_FAILED');
+  assert.equal(shared.resumeCalls, 0);
+});
+

@@ -555,3 +555,79 @@ test('workflow recovery blocks when its execution checkpoint belongs to a differ
   assert.equal(shared.workflow.metadata.recovery?.status, 'recovery_blocked');
   assert.equal(shared.workflow.metadata.recovery?.reason?.code, 'APPROVAL_RESUME_USER_ID_MISMATCH');
 });
+
+
+test('workflow-only recovery blocks when its execution belongs to another user without a checkpoint challenge', async () => {
+  const shared = state();
+  shared.approval.decision = { status: 'approved', actorId: 'owner-a' };
+  shared.workflow.metadata.userId = 'user-b';
+  const runtime = fixture(shared);
+  const foreignExecution = {
+    executionId: 'execution-a',
+    tenantId: 'tenant-a',
+    userId: 'user-b',
+    status: 'running',
+    metadata: { tenantId: 'tenant-a', userId: 'user-b' }
+  };
+  runtime.persistence = {
+    executions: {
+      async findAll({ tenantId }) {
+        assert.equal(tenantId, 'tenant-a');
+        return [foreignExecution];
+      },
+      async update(_executionId, patch) {
+        Object.assign(foreignExecution, patch);
+        return foreignExecution;
+      }
+    },
+    checkpoints: {
+      async findLatest(executionId, { tenantId }) {
+        assert.equal(executionId, 'execution-a');
+        assert.equal(tenantId, 'tenant-a');
+        return { snapshot: { executionId, tenantId, userId: 'user-b', events: [] } };
+      }
+    }
+  };
+  runtime.workflowRepository.save = async workflow => {
+    shared.workflow = { ...workflow, metadata: { ...workflow.metadata } };
+    return shared.workflow;
+  };
+
+  await assert.doesNotReject(runtime.start());
+
+  assert.equal(shared.resumeCalls, 0, 'workflow-only recovery must not resume an execution owned by another user');
+  assert.equal(shared.workflow.state, 'WAITING');
+  assert.equal(shared.workflow.metadata.recovery?.status, 'recovery_blocked');
+  assert.equal(shared.workflow.metadata.recovery?.reason?.code, 'APPROVAL_RESUME_USER_ID_MISMATCH');
+});
+
+test('HTTP resume refuses executions durably marked recovery_blocked', async () => {
+  const shared = state();
+  const runtime = fixture(shared);
+  runtime.persistence = {
+    executions: {
+      async findById(executionId, { tenantId }) {
+        assert.equal(executionId, 'execution-a');
+        assert.equal(tenantId, 'tenant-a');
+        return {
+          executionId,
+          tenantId,
+          userId: 'local',
+          status: 'running',
+          metadata: {
+            recovery: {
+              status: 'recovery_blocked',
+              reason: { code: 'APPROVAL_RESUME_USER_ID_MISMATCH' }
+            }
+          }
+        };
+      }
+    }
+  };
+
+  await assert.rejects(
+    runtime.resume('execution-a', { approval: { approvalId: 'approval-a' } }),
+    error => error?.code === 'APPROVAL_RECOVERY_BLOCKED'
+  );
+  assert.equal(shared.resumeCalls, 0, 'a blocked execution must not reach the resume coordinator');
+});

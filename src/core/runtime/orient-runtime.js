@@ -466,9 +466,13 @@ class OrientRuntime {
         }
         if (!challenge) continue;
 
-        const userId = snapshot?.userId || snapshot?.metadata?.userId ||
-          execution.userId || execution.metadata?.userId || null;
-        if (!userId || !this.userId) {
+        const userIds = [
+          snapshot?.userId,
+          snapshot?.metadata?.userId,
+          execution.userId,
+          execution.metadata?.userId
+        ].filter(value => value !== null && value !== undefined && value !== '');
+        if (userIds.length === 0 || !this.userId) {
           const existing = candidates.get(executionId);
           const candidate = existing || { executionId, approvalId: challenge.data.approvalId, workflow: null, execution };
           candidate.recoveryError = Object.assign(new Error('Approval recovery requires an explicit execution user identity'), {
@@ -477,10 +481,19 @@ class OrientRuntime {
           candidates.set(executionId, candidate);
           continue;
         }
-        if (String(userId) !== String(this.userId)) continue;
+        const existing = candidates.get(executionId);
+        if (userIds.some(userId => String(userId) !== String(this.userId))) {
+          if (existing) {
+            existing.execution = execution;
+            existing.recoveryError = Object.assign(new Error('Workflow and execution checkpoint identities do not match the runtime user'), {
+              code: 'APPROVAL_RESUME_USER_ID_MISMATCH',
+              executionId
+            });
+          }
+          continue;
+        }
 
         const approvalId = challenge.data.approvalId;
-        const existing = candidates.get(executionId);
         if (existing) existing.execution = execution;
         if (existing && existing.approvalId !== approvalId) {
           existing.recoveryError = Object.assign(new Error('Workflow and execution checkpoints disagree about the active approval challenge'), {

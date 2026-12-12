@@ -507,3 +507,51 @@ test('expired approval recovery blocks the workflow when expiry reconciliation r
   assert.equal(shared.workflow.metadata.recovery?.reason?.code, 'APPROVAL_EXPIRY_RECOVERY_INCOMPLETE');
   assert.equal(shared.resumeCalls, 0);
 });
+
+
+test('workflow recovery blocks when its execution checkpoint belongs to a different user', async () => {
+  const shared = state();
+  shared.approval.decision = { status: 'approved', actorId: 'owner-a' };
+  const runtime = fixture(shared);
+  const foreignExecution = {
+    executionId: 'execution-a',
+    tenantId: 'tenant-a',
+    userId: 'user-b',
+    status: 'running',
+    metadata: { tenantId: 'tenant-a', userId: 'user-b' }
+  };
+  runtime.persistence = {
+    executions: {
+      async findAll({ tenantId }) {
+        assert.equal(tenantId, 'tenant-a');
+        return [foreignExecution];
+      },
+      async update(_executionId, patch) {
+        Object.assign(foreignExecution, patch);
+        return foreignExecution;
+      }
+    },
+    checkpoints: {
+      async findLatest(executionId, { tenantId }) {
+        assert.equal(executionId, 'execution-a');
+        assert.equal(tenantId, 'tenant-a');
+        return { snapshot: {
+          executionId,
+          tenantId,
+          userId: 'user-b',
+          events: [{ type: 'approval.challenge.persisted', data: { approvalId: 'approval-a' } }]
+        } };
+      }
+    }
+  };
+  runtime.workflowRepository.save = async workflow => {
+    shared.workflow = { ...workflow, metadata: { ...workflow.metadata } };
+    return shared.workflow;
+  };
+
+  await assert.doesNotReject(runtime.start());
+
+  assert.equal(shared.resumeCalls, 0, 'a workflow must not resume when its checkpoint identity conflicts');
+  assert.equal(shared.workflow.metadata.recovery?.status, 'recovery_blocked');
+  assert.equal(shared.workflow.metadata.recovery?.reason?.code, 'APPROVAL_RESUME_USER_ID_MISMATCH');
+});

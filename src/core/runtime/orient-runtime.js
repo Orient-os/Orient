@@ -465,8 +465,10 @@ class OrientRuntime {
           });
         } catch (checkpointError) {
           const existing = candidates.get(executionId);
-          if (existing) existing.recoveryError = checkpointError;
-          else if (execution.metadata?.pendingStepInputs && Object.keys(execution.metadata.pendingStepInputs).length) {
+          if (existing) {
+            existing.execution = execution;
+            existing.recoveryError = checkpointError;
+          } else if (execution.metadata?.pendingStepInputs && Object.keys(execution.metadata.pendingStepInputs).length) {
             candidates.set(executionId, { executionId, approvalId: null, workflow: null, execution, recoveryError: checkpointError });
           }
           continue;
@@ -532,6 +534,15 @@ class OrientRuntime {
           approvalId,
           workflow: existing?.workflow || null,
           execution
+        });
+      }
+    }
+
+    for (const candidate of candidates.values()) {
+      if (candidate.workflow && !candidate.execution && !candidate.recoveryError) {
+        candidate.recoveryError = Object.assign(new Error('Approval recovery requires a matching durable execution record'), {
+          code: 'APPROVAL_RESUME_EXECUTION_NOT_FOUND',
+          executionId: candidate.executionId
         });
       }
     }

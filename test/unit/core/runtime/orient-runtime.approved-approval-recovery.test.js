@@ -724,3 +724,37 @@ test('approval recovery reports a failed workflow block write after execution bl
   assert.equal(shared.resumeCalls, 0);
 });
 
+test('workflow approval recovery blocks when no matching durable execution record exists', async () => {
+  const shared = state();
+  shared.approval.decision = { status: 'approved', actorId: 'owner-a' };
+  const runtime = fixture(shared);
+  let checkpointReads = 0;
+  runtime.persistence = {
+    executions: {
+      async findAll({ tenantId }) {
+        assert.equal(tenantId, 'tenant-a');
+        return [];
+      },
+      async findById() { return null; }
+    },
+    checkpoints: {
+      async findLatest() {
+        checkpointReads++;
+        return null;
+      }
+    }
+  };
+  runtime.workflowRepository.save = async workflow => {
+    shared.workflow = { ...workflow, metadata: { ...workflow.metadata } };
+    return shared.workflow;
+  };
+
+  await assert.doesNotReject(runtime.start());
+
+  assert.equal(checkpointReads, 0, 'a missing execution must not trigger a checkpoint lookup');
+  assert.equal(shared.resumeCalls, 0, 'a workflow without a matching execution must never resume');
+  assert.equal(shared.workflow.state, 'WAITING');
+  assert.equal(shared.workflow.metadata.recovery?.status, 'recovery_blocked');
+  assert.equal(shared.workflow.metadata.recovery?.reason?.code, 'APPROVAL_RESUME_EXECUTION_NOT_FOUND');
+});
+

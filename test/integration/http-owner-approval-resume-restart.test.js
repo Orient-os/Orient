@@ -102,7 +102,9 @@ async function startServer(runtime, ownerAuth) {
   const server = createServer({
     memoryRoutes: { home() {}, add() {}, delete() {} },
     agentRoutes: createAgentRoutes(new AgentService(runtime)),
-    ownerAuth
+    ownerAuth,
+    tenantId: runtime.tenantId,
+    ownerId: runtime.userId
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');

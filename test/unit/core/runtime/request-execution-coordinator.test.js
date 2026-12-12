@@ -1184,3 +1184,71 @@ test('project-change approval summary rejects malformed hashes instead of trunca
 
   assert.equal(summary.changes[0].expectedContentSha256, null);
 });
+
+async function assertResumeRuntimeUserIdentity({ checkpoint, expectedCode }) {
+  let leaseAcquisitions = 0;
+  let executionLookups = 0;
+  let toolRuns = 0;
+  const coordinator = new RequestExecutionCoordinator({
+    agentOrchestrator: {},
+    agentExecutionCoordinator: {
+      run: async () => {
+        toolRuns++;
+        throw Object.assign(new Error('unexpected resume execution'), { code: 'UNEXPECTED_RESUME_EXECUTION' });
+      }
+    },
+    recoveryCoordinator: { fail: async () => {} },
+    persistence: {
+      checkpoints: {
+        findLatest: async () => checkpoint,
+        acquireResumeLease: async () => {
+          leaseAcquisitions++;
+          return { leaseId: 'must-not-acquire' };
+        },
+        renewResumeLease: async () => ({ leaseId: 'must-not-acquire' }),
+        releaseResumeLease: async () => {}
+      },
+      executions: {
+        findById: async () => {
+          executionLookups++;
+          return null;
+        }
+      }
+    },
+    persistenceCoordinator: {
+      checkpoint: async () => {},
+      persistExecution: async () => {},
+      persistEvents: async () => []
+    },
+    quotaService: { assertTenant: () => {}, assertInputSize: () => {} },
+    quotaPolicy: { toJSON: () => ({}) },
+    tenantId: 'tenant-a',
+    userId: 'owner-a',
+    workspaceId: 'workspace-a',
+    maxInputChars: 1000
+  });
+
+  await assert.rejects(
+    coordinator.resume('execution-resume-identity'),
+    error => error?.code === expectedCode
+  );
+
+  assert.equal(leaseAcquisitions, 0, 'runtime user identity must be checked before acquiring a resume lease');
+  assert.equal(executionLookups, 0, 'runtime user identity must be checked before durable execution lookup');
+  assert.equal(toolRuns, 0, 'runtime user identity must be checked before entering execution');
+}
+
+test('resume rejects a checkpoint owned by another runtime user without a persistence principal', async () => {
+  await assertResumeRuntimeUserIdentity({
+    checkpoint: createResumeCheckpoint({ userId: 'user-b' }),
+    expectedCode: 'APPROVAL_RESUME_USER_ID_MISMATCH'
+  });
+});
+
+test('resume rejects a checkpoint with missing identity without a persistence principal', async () => {
+  await assertResumeRuntimeUserIdentity({
+    checkpoint: createResumeCheckpoint({ userId: null }),
+    expectedCode: 'APPROVAL_RESUME_USER_ID_MISSING'
+  });
+});
+

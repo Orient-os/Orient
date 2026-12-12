@@ -649,7 +649,11 @@ test('approval recovery never resumes an execution already durably marked recove
   };
   runtime.persistence = {
     executions: {
-      async findAll() { return [blockedExecution]; }
+      async findAll() { return [blockedExecution]; },
+      async update(_id, patch) {
+        blockedExecution.metadata = patch.metadata;
+        return blockedExecution;
+      }
     },
     checkpoints: {
       async findLatest() {
@@ -661,6 +665,10 @@ test('approval recovery never resumes an execution already durably marked recove
         } };
       }
     }
+  };
+  runtime.workflowRepository.save = async workflow => {
+    shared.workflow = { ...workflow, metadata: { ...workflow.metadata } };
+    return shared.workflow;
   };
 
   await assert.doesNotReject(runtime.start());

@@ -15,7 +15,7 @@ function fixture(shared, userId = 'local') {
     persistence: {
       executions: {
         async findAll({ tenantId } = {}) {
-          return tenantId === 'tenant-a' ? [{
+          return tenantId === 'tenant-a' && shared.workflow.metadata.approvalBlocked === true ? [{
             executionId: 'execution-a',
             tenantId: 'tenant-a',
             userId,

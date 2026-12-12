@@ -418,12 +418,17 @@ class OrientRuntime {
         const approvalId = String(metadata.approvalId || '');
         if (!executionId || !approvalId) continue;
         const candidate = { executionId, approvalId, workflow };
-        if (!workflow.userId || !this.userId) {
+        const workflowUserIds = [workflow.userId, metadata.userId]
+          .filter(value => value !== null && value !== undefined && value !== '');
+        if (!this.userId || workflowUserIds.length === 0) {
           candidate.recoveryError = Object.assign(new Error('Approval recovery requires an explicit workflow user identity'), {
             code: 'APPROVAL_RESUME_USER_ID_MISSING'
           });
-        } else if (String(workflow.userId) !== String(this.userId)) {
-          continue;
+        } else if (workflowUserIds.some(userId => String(userId) !== String(this.userId))) {
+          candidate.recoveryError = Object.assign(new Error('Workflow identity does not match the runtime user'), {
+            code: 'APPROVAL_RESUME_USER_ID_MISMATCH',
+            executionId
+          });
         }
         candidates.set(executionId, candidate);
       }
@@ -464,32 +469,40 @@ class OrientRuntime {
             break;
           }
         }
-        if (!challenge) continue;
-
+        const existing = candidates.get(executionId);
         const userIds = [
           snapshot?.userId,
           snapshot?.metadata?.userId,
           execution.userId,
-          execution.metadata?.userId
+          execution.metadata?.userId,
+          existing?.workflow?.userId,
+          existing?.workflow?.metadata?.userId
         ].filter(value => value !== null && value !== undefined && value !== '');
         if (userIds.length === 0 || !this.userId) {
-          const existing = candidates.get(executionId);
-          const candidate = existing || { executionId, approvalId: challenge.data.approvalId, workflow: null, execution };
-          candidate.recoveryError = Object.assign(new Error('Approval recovery requires an explicit execution user identity'), {
-            code: 'APPROVAL_RESUME_USER_ID_MISSING'
-          });
-          candidates.set(executionId, candidate);
+          if (existing || challenge) {
+            const candidate = existing || { executionId, approvalId: challenge.data.approvalId, workflow: null, execution };
+            candidate.execution = execution;
+            candidate.recoveryError = Object.assign(new Error('Approval recovery requires an explicit execution user identity'), {
+              code: 'APPROVAL_RESUME_USER_ID_MISSING'
+            });
+            candidates.set(executionId, candidate);
+          }
           continue;
         }
-        const existing = candidates.get(executionId);
         if (userIds.some(userId => String(userId) !== String(this.userId))) {
-          if (existing) {
-            existing.execution = execution;
-            existing.recoveryError = Object.assign(new Error('Workflow and execution checkpoint identities do not match the runtime user'), {
+          if (existing || challenge) {
+            const candidate = existing || { executionId, approvalId: challenge.data.approvalId, workflow: null, execution };
+            candidate.execution = execution;
+            candidate.recoveryError = Object.assign(new Error('Workflow and execution checkpoint identities do not match the runtime user'), {
               code: 'APPROVAL_RESUME_USER_ID_MISMATCH',
               executionId
             });
+            candidates.set(executionId, candidate);
           }
+          continue;
+        }
+        if (!challenge) {
+          if (existing) existing.execution = execution;
           continue;
         }
 
@@ -803,6 +816,26 @@ class OrientRuntime {
   async resume(executionId, options = {}, ownerSessionContext = null, persistencePrincipal = null) {
     this.assertReady('resume');
     this.requirePersistenceCapability('execution.resumeLease');
+    const durableExecution = typeof this.persistence?.executions?.findById === 'function'
+      ? await this.persistence.executions.findById(executionId, {
+        tenantId: this.tenantId,
+        ...(persistencePrincipal ? { persistencePrincipal } : {})
+      })
+      : null;
+    const blockedWorkflow = await this.workflowExecutionCoordinator.findApprovalBlockedWorkflow?.(
+      executionId,
+      persistencePrincipal
+    );
+    if (durableExecution?.metadata?.recovery?.status === 'recovery_blocked' ||
+        String(durableExecution?.cancellationReason || '').startsWith('approval_recovery_blocked:') ||
+        blockedWorkflow?.metadata?.recovery?.status === 'recovery_blocked') {
+      throw Object.assign(new Error('Execution is durably blocked from approval recovery'), {
+        code: 'APPROVAL_RECOVERY_BLOCKED',
+        executionId,
+        reason: durableExecution?.metadata?.recovery?.reason?.code ||
+          blockedWorkflow?.metadata?.recovery?.reason?.code || 'APPROVAL_RECOVERY_BLOCKED'
+      });
+    }
     try {
       const result = await this.requestExecutionCoordinator.resume(executionId, {
         ...options,

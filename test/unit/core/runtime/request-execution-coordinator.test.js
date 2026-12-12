@@ -1098,7 +1098,7 @@ async function assertResumeIdentityMismatch({ checkpoint, expectedCode, expected
 test('restored checkpoints cannot cross owner or tenant boundaries before durable side effects', async () => {
   await assertResumeIdentityMismatch({
     checkpoint: createResumeCheckpoint({ userId: 'owner-b' }),
-    expectedCode: 'PERSISTENCE_PRINCIPAL_MISMATCH',
+    expectedCode: 'APPROVAL_RESUME_USER_ID_MISMATCH',
     expectedQuotaTenant: null,
     expectedQuotaInputChecks: 0
   });

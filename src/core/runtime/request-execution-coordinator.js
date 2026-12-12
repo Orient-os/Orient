@@ -496,6 +496,18 @@ class RequestExecutionCoordinator {
     }
 
     let context = ExecutionContext.restore(checkpoint.snapshot);
+    if (!context.userId || !this.userId) {
+      throw Object.assign(new Error('Checkpoint and Runtime user identities are required for resume'), {
+        code: 'APPROVAL_RESUME_USER_ID_MISSING',
+        executionId
+      });
+    }
+    if (String(context.userId) !== String(this.userId)) {
+      throw Object.assign(new Error('Checkpoint user identity does not match the Runtime user'), {
+        code: 'APPROVAL_RESUME_USER_ID_MISMATCH',
+        executionId
+      });
+    }
     if (persistencePrincipal && context.userId !== persistencePrincipal.ownerId) {
       throw Object.assign(new Error('Checkpoint owner does not match the authenticated persistence principal'), {
         code: 'PERSISTENCE_PRINCIPAL_MISMATCH'
@@ -506,12 +518,6 @@ class RequestExecutionCoordinator {
     this.quotaService.assertInputSize(context.input);
 
     if (!context.tenantId) context.tenantId = this.tenantId;
-    if (!context.userId) {
-      throw Object.assign(new Error('Checkpoint user identity is required for resume'), {
-        code: 'APPROVAL_RESUME_USER_ID_MISSING',
-        executionId
-      });
-    }
     if (!context.workspaceId) context.workspaceId = this.workspaceId;
     context.metadata = {
       ...context.metadata,

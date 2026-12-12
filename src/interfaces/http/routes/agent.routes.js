@@ -733,7 +733,7 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
       }
 
       if (ownerSessionContext !== null) {
-        await agentService.assertOwnerSessionContext(ownerSessionContext);
+        await agentService.assertOwnerPersistenceContext(ownerSessionContext, persistencePrincipal);
       }
       let result;
       try {

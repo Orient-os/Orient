@@ -11,7 +11,34 @@ function fixture(shared, userId = 'local') {
   });
   Object.assign(runtime, {
     lifecycleState: 'CREATED', ready: false, startPromise: null, startFailure: null,
-    tenantId: 'tenant-a', persistence: null, persistenceCapabilities: null,
+    tenantId: 'tenant-a',
+    persistence: {
+      executions: {
+        async findAll({ tenantId } = {}) {
+          return tenantId === 'tenant-a' ? [{
+            executionId: 'execution-a',
+            tenantId: 'tenant-a',
+            userId,
+            status: 'running',
+            metadata: { tenantId: 'tenant-a', userId }
+          }] : [];
+        }
+      },
+      checkpoints: {
+        async findLatest(executionId, { tenantId } = {}) {
+          return {
+            snapshot: {
+              executionId,
+              tenantId,
+              userId,
+              metadata: { tenantId, userId },
+              events: [{ type: 'approval.challenge.persisted', data: { approvalId: 'approval-a' } }]
+            }
+          };
+        }
+      }
+    },
+    persistenceCapabilities: null,
     infrastructureCoordinator: { async start() { return { started: true, recovered: 0 }; } },
     workflowRepository: {
       async findAll({ tenantId } = {}) {
@@ -488,8 +515,27 @@ test('expired approval recovery blocks the workflow when expiry reconciliation r
   };
   runtime.persistence = {
     executions: {
+      async findAll() {
+        return [{
+          executionId: 'execution-a',
+          tenantId: 'tenant-a',
+          userId: 'local',
+          status: 'running',
+          metadata: { tenantId: 'tenant-a', userId: 'local' }
+        }];
+      },
       async requestCancellation() {
         return { cancellationRequested: true };
+      }
+    },
+    checkpoints: {
+      async findLatest() {
+        return { snapshot: {
+          executionId: 'execution-a',
+          tenantId: 'tenant-a',
+          userId: 'local',
+          events: [{ type: 'approval.challenge.persisted', data: { approvalId: 'approval-a' } }]
+        } };
       }
     }
   };

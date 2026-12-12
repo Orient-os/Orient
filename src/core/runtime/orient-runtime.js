@@ -443,8 +443,20 @@ class OrientRuntime {
       }
       for (const execution of executions) {
         const executionId = String(execution?.executionId || execution?.id || '');
-        if (!executionId || ['completed', 'failed', 'cancelled'].includes(String(execution.status || '').toLowerCase()) ||
-            execution.cancellationRequested === true || execution.metadata?.recovery?.status === 'recovery_blocked') continue;
+        if (!executionId || ['completed', 'failed', 'cancelled'].includes(String(execution.status || '').toLowerCase())) continue;
+        const existingCandidate = candidates.get(executionId);
+        const executionRecoveryBlocked = execution.metadata?.recovery?.status === 'recovery_blocked' ||
+          String(execution.cancellationReason || '').startsWith('approval_recovery_blocked:');
+        if (execution.cancellationRequested === true || executionRecoveryBlocked) {
+          if (existingCandidate) {
+            existingCandidate.execution = execution;
+            existingCandidate.recoveryError = Object.assign(new Error('Execution is durably blocked from approval recovery'), {
+              code: 'APPROVAL_RECOVERY_BLOCKED',
+              executionId
+            });
+          }
+          continue;
+        }
 
         let checkpoint;
         try {
@@ -650,6 +662,7 @@ class OrientRuntime {
         }
       } catch {}
     }
+    let workflowWriteError = null;
     if (candidate.workflow && typeof this.workflowRepository?.save === 'function') {
       try {
         await this.workflowRepository.save({
@@ -657,7 +670,9 @@ class OrientRuntime {
           metadata: { ...(candidate.workflow.metadata || {}), recovery }
         }, this.tenantId);
         persisted = true;
-      } catch {}
+      } catch (error) {
+        workflowWriteError = error;
+      }
     }
     if (!persisted && executionId && typeof this.persistence?.executions?.requestCancellation === 'function') {
       const cancellation = await this.persistence.executions.requestCancellation(
@@ -667,6 +682,7 @@ class OrientRuntime {
       );
       persisted = Boolean(cancellation?.cancellationRequested);
     }
+    if (workflowWriteError) throw workflowWriteError;
     return persisted;
   }
 

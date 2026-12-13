@@ -689,10 +689,11 @@ class OrientRuntime {
         workflowWriteError = error;
       }
     }
+    const cancellationCode = executionWriteError?.code || code;
     if (executionWriteError && executionId && typeof this.persistence?.executions?.requestCancellation === 'function') {
       const cancellation = await this.persistence.executions.requestCancellation(
         executionId,
-        'approval_recovery_blocked:' + code,
+        'approval_recovery_blocked:' + cancellationCode,
         { tenantId: this.tenantId }
       );
       if (!cancellation?.cancellationRequested) {
@@ -705,7 +706,7 @@ class OrientRuntime {
     } else if (!persisted && executionId && typeof this.persistence?.executions?.requestCancellation === 'function') {
       const cancellation = await this.persistence.executions.requestCancellation(
         executionId,
-        'approval_recovery_blocked:' + code,
+        'approval_recovery_blocked:' + cancellationCode,
         { tenantId: this.tenantId }
       );
       persisted = Boolean(cancellation?.cancellationRequested);

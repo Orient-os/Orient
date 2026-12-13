@@ -952,3 +952,86 @@ test('startup reconciles an already-completed approved execution instead of mark
   assert.equal(shared.workflow.metadata.approvalBlocked, false);
   assert.equal(shared.workflow.metadata.recovery?.status, undefined);
 });
+
+
+test('startup recovery never writes or cancels another runtime user execution', async () => {
+  const shared = state();
+  const runtime = fixture(shared, 'user-a');
+  const foreignWorkflow = {
+    workflowId: 'workflow-user-b',
+    tenantId: 'tenant-a',
+    userId: 'user-b',
+    state: 'WAITING',
+    metadata: {
+      userId: 'user-b',
+      approvalBlocked: true,
+      approvalExecutionId: 'execution-user-b',
+      approvalId: 'approval-user-b'
+    }
+  };
+  const foreignExecution = {
+    executionId: 'execution-user-b',
+    tenantId: 'tenant-a',
+    userId: 'user-b',
+    status: 'running',
+    cancellationRequested: false,
+    metadata: { tenantId: 'tenant-a', userId: 'user-b' }
+  };
+  const enumerationScopes = [];
+  const executionWrites = [];
+  const cancellations = [];
+  const workflowWrites = [];
+
+  runtime.workflowRepository = {
+    async findAll(options = {}) {
+      enumerationScopes.push({ kind: 'workflow', ...options });
+      return [{ ...foreignWorkflow, metadata: { ...foreignWorkflow.metadata } }];
+    },
+    async save(value) {
+      workflowWrites.push(value);
+      return value;
+    }
+  };
+  runtime.persistence = {
+    executions: {
+      async findAll(options = {}) {
+        enumerationScopes.push({ kind: 'execution', ...options });
+        return [{ ...foreignExecution, metadata: { ...foreignExecution.metadata } }];
+      },
+      async findById() {
+        return { ...foreignExecution, metadata: { ...foreignExecution.metadata } };
+      },
+      async update(id, patch, options = {}) {
+        executionWrites.push({ id, patch, options });
+        return { ...foreignExecution, ...patch };
+      },
+      async requestCancellation(id, reason, options = {}) {
+        cancellations.push({ id, reason, options });
+        return { ...foreignExecution, cancellationRequested: true, cancellationReason: reason };
+      }
+    },
+    checkpoints: {
+      async findLatest(executionId) {
+        return { snapshot: {
+          executionId,
+          tenantId: 'tenant-a',
+          userId: 'user-b',
+          metadata: { userId: 'user-b' },
+          events: [{ type: 'approval.challenge.persisted', data: { approvalId: 'approval-user-b' } }]
+        } };
+      }
+    }
+  };
+
+  await runtime.start();
+
+  assert.deepEqual(enumerationScopes, [
+    { kind: 'workflow', tenantId: 'tenant-a', userId: 'user-a' },
+    { kind: 'execution', tenantId: 'tenant-a', userId: 'user-a' }
+  ]);
+  assert.equal(executionWrites.length, 0, 'foreign execution must never receive recovery metadata');
+  assert.equal(cancellations.length, 0, 'foreign execution must never be cancelled by this runtime');
+  assert.equal(workflowWrites.length, 0, 'foreign workflow must never be marked recovery-blocked');
+  assert.equal(foreignExecution.cancellationRequested, false);
+  assert.equal(foreignWorkflow.metadata.recovery, undefined);
+});

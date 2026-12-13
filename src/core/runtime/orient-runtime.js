@@ -443,7 +443,7 @@ class OrientRuntime {
       }
       for (const execution of executions) {
         const executionId = String(execution?.executionId || execution?.id || '');
-        if (!executionId || ['completed', 'failed', 'cancelled'].includes(String(execution.status || '').toLowerCase())) continue;
+        if (!executionId) continue;
         const existingCandidate = candidates.get(executionId);
         const executionRecoveryBlocked = execution.metadata?.recovery?.status === 'recovery_blocked' ||
           String(execution.cancellationReason || '').startsWith('approval_recovery_blocked:');
@@ -569,6 +569,30 @@ class OrientRuntime {
         tenantId: this.tenantId
       });
       if (approvalRecord?.decision?.status !== 'approved') continue;
+
+      const persistedExecutionStatus = String(candidate.execution?.status || '').toLowerCase();
+      if (['completed', 'failed', 'cancelled'].includes(persistedExecutionStatus)) {
+        const terminalResult = {
+          execution: candidate.execution,
+          result: candidate.execution.result ?? candidate.execution.output ?? null
+        };
+        const reconciled = await this.workflowExecutionCoordinator.reconcileApprovalResume(
+          executionId,
+          terminalResult
+        );
+        if (!reconciled) {
+          const stillBlocked = await this.workflowExecutionCoordinator.findApprovalBlockedWorkflow(executionId);
+          if (stillBlocked) {
+            throw Object.assign(new Error('Terminal approved execution could not be reconciled with its workflow'), {
+              code: 'APPROVAL_WORKFLOW_RECONCILIATION_INCOMPLETE',
+              executionId,
+              approvalId
+            });
+          }
+        }
+        recovered += 1;
+        continue;
+      }
 
       if (!approvalRecord.used) {
         try {

@@ -15,11 +15,11 @@ function fixture(shared, userId = 'local') {
     persistence: {
       executions: {
         async findAll({ tenantId } = {}) {
-          return tenantId === 'tenant-a' && shared.workflow.metadata.approvalBlocked === true ? [{
+          return tenantId === 'tenant-a' ? [{
             executionId: 'execution-a',
             tenantId: 'tenant-a',
             userId,
-            status: 'running',
+            status: shared.execution.status,
             metadata: { tenantId: 'tenant-a', userId }
           }] : [];
         }
@@ -65,6 +65,7 @@ function fixture(shared, userId = 'local') {
       async resume(executionId, options) {
         shared.resumeCalls++;
         shared.resumeOptions.push({ executionId, options });
+        shared.execution.status = 'completed';
         return { execution: { executionId, status: 'completed' }, result: { ok: true } };
       }
     },
@@ -84,6 +85,7 @@ function fixture(shared, userId = 'local') {
 }
 function state() {
   return {
+    execution: { status: 'running' },
     approval: { approvalId: 'approval-a', executionId: 'execution-a', tenantId: 'tenant-a', decision: null, used: false },
     workflow: { workflowId: 'workflow-a', tenantId: 'tenant-a', userId: 'local', state: 'WAITING',
       metadata: { approvalBlocked: true, approvalExecutionId: 'execution-a', approvalId: 'approval-a' } },
@@ -105,6 +107,7 @@ test('startup resumes an approved workflow stranded by interruption once and rea
   assert.equal(shared.resumeOptions[0].options.approval.approvalId, 'approval-a');
   assert.equal(shared.workflow.state, 'COMPLETED');
   assert.equal(shared.workflow.metadata.approvalBlocked, false);
+  assert.equal(shared.execution.status, 'completed');
 
   await fixture(shared).start();
   assert.equal(shared.resumeCalls, 1);

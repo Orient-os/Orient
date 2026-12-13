@@ -1252,3 +1252,62 @@ test('resume rejects a checkpoint with missing identity without a persistence pr
   });
 });
 
+
+
+test('resume rejects a checkpoint that does not match the persistence principal', async () => {
+  const principal = createPersistencePrincipal({
+    tenantId: 'tenant-a',
+    ownerId: 'principal-owner',
+    sessionId: 'active-owner-session'
+  });
+  let leaseAcquisitions = 0;
+  let toolRuns = 0;
+  const coordinator = new RequestExecutionCoordinator({
+    agentOrchestrator: {},
+    agentExecutionCoordinator: {
+      run: async () => { toolRuns += 1; }
+    },
+    recoveryCoordinator: { fail: async () => {} },
+    persistence: {
+      checkpoints: {
+        findLatest: async () => ({
+          checkpointId: 'checkpoint-principal-mismatch',
+          sequence: 1,
+          snapshot: {
+            executionId: 'execution-principal-mismatch',
+            tenantId: 'tenant-a',
+            userId: 'owner-a',
+            workspaceId: 'workspace-a',
+            metadata: { tenantId: 'tenant-a', userId: 'owner-a' },
+            input: 'resume safely',
+            status: 'running',
+            events: []
+          }
+        }),
+        acquireResumeLease: async () => {
+          leaseAcquisitions += 1;
+          return { leaseId: 'must-not-acquire' };
+        }
+      }
+    },
+    persistenceCoordinator: {},
+    quotaService: { assertTenant: () => {}, assertInputSize: () => {} },
+    quotaPolicy: { toJSON: () => ({}) },
+    tenantId: 'tenant-a',
+    userId: 'owner-a',
+    workspaceId: 'workspace-a',
+    maxInputChars: 1000,
+    ownerSessionAuthorizer: async sessionId => sessionId === principal.sessionId
+  });
+
+  await assert.rejects(
+    coordinator.resume('execution-principal-mismatch', {
+      ownerSessionContext: { sessionId: principal.sessionId },
+      persistencePrincipal: principal
+    }),
+    error => error.code === 'PERSISTENCE_PRINCIPAL_MISMATCH'
+  );
+
+  assert.equal(leaseAcquisitions, 0);
+  assert.equal(toolRuns, 0);
+});

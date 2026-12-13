@@ -488,7 +488,7 @@ test('failed recovery block metadata write falls back to durable cancellation an
 
   await assert.doesNotReject(runtime.start());
   assert.equal(execution.cancellationRequested, true);
-  assert.match(execution.cancellationReason, /^approval_recovery_blocked:APPROVAL_STORE_READ_FAILED$/);
+  assert.match(execution.cancellationReason, /^approval_recovery_blocked:EXECUTION_STORAGE_WRITE_FAILED$/);
 
   const restarted = fixture(shared);
   restarted.persistence = persistence;

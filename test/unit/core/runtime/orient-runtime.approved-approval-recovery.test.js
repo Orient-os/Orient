@@ -439,9 +439,8 @@ test('missing execution user identity is rejected instead of defaulting to local
   };
 
   await assert.doesNotReject(runtime.start());
-  assert.equal(execution.metadata.recovery.status, 'recovery_blocked');
-  assert.equal(execution.metadata.recovery.reason.code, 'APPROVAL_RESUME_USER_ID_MISSING');
-  assert.equal(shared.resumeCalls, 0);
+  assert.equal(execution.metadata.recovery, undefined, 'unknown execution ownership must not be mutated');
+  assert.equal(shared.resumeCalls, 0, 'an execution without a verified user identity must never resume');
 });
 
 
@@ -896,6 +895,7 @@ test('workflow with missing user identity cannot be resumed from a matching exec
   await runtime.start();
 
   assert.equal(shared.resumeCalls, 0, 'workflow identity failure must survive execution candidate reconciliation');
+  assert.equal(shared.workflow.metadata.recovery?.status, undefined, 'unknown workflow ownership must not be mutated');
 });
 
 

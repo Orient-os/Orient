@@ -103,13 +103,16 @@ class PostgresExecutionRepository {
     });
   }
 
-  async findAll({ tenantId = null, persistencePrincipal = null } = {}) {
+  async findAll({ tenantId = null, userId = null, persistencePrincipal = null } = {}) {
     const effectiveTenant = resolveTenantId(tenantId, persistencePrincipal);
     return withPersistencePrincipal(this.db, persistencePrincipal, effectiveTenant, 'Execution principal', async client => {
       const values = effectiveTenant ? [effectiveTenant] : [];
       let where = effectiveTenant ? 'WHERE tenant_id=$1' : '';
       if (persistencePrincipal) {
         values.push(persistencePrincipal.ownerId);
+        where += (where ? ' AND ' : 'WHERE ') + 'payload->>\'userId\'=$' + values.length;
+      } else if (userId) {
+        values.push(userId);
         where += (where ? ' AND ' : 'WHERE ') + 'payload->>\'userId\'=$' + values.length;
       }
       const result = await client.query(
@@ -186,7 +189,7 @@ class PostgresExecutionRepository {
     return normalized;
   }
 
-  async update(executionId, patch, { tenantId = null, persistencePrincipal = null } = {}) {
+  async update(executionId, patch, { tenantId = null, userId = null, persistencePrincipal = null } = {}) {
     let requestedTenant = tenantId || patch?.tenantId;
     if (!requestedTenant && !persistencePrincipal) {
       const existing = await this.findById(executionId);
@@ -200,8 +203,9 @@ class PostgresExecutionRepository {
       });
     }
     return withPersistencePrincipal(this.db, persistencePrincipal, effectiveTenant, 'Execution principal', async client => {
-      const ownerClause = persistencePrincipal ? " AND payload->>'userId'=$3" : '';
-      const values = persistencePrincipal ? [executionId, effectiveTenant, persistencePrincipal.ownerId] : [executionId, effectiveTenant];
+      const scopedUserId = persistencePrincipal?.ownerId || userId || null;
+      const ownerClause = scopedUserId ? " AND payload->>'userId'=$3" : '';
+      const values = scopedUserId ? [executionId, effectiveTenant, scopedUserId] : [executionId, effectiveTenant];
       const selected = await client.query(
         'SELECT payload FROM executions WHERE execution_id=$1 AND tenant_id=$2' + ownerClause + ' LIMIT 1',
         values
@@ -226,8 +230,8 @@ class PostgresExecutionRepository {
         updatedAt: new Date().toISOString()
       };
       const updateValues = [executionId, effectiveTenant, updated, updated.updatedAt, patch.status || ''];
-      const updateOwnerClause = persistencePrincipal ? ' AND payload->>\'userId\'=$6' : '';
-      if (persistencePrincipal) updateValues.push(persistencePrincipal.ownerId);
+      const updateOwnerClause = scopedUserId ? ' AND payload->>\'userId\'=$6' : '';
+      if (scopedUserId) updateValues.push(scopedUserId);
       const result = await client.query(
         `UPDATE executions
          SET payload=$3, updated_at=$4
@@ -259,19 +263,20 @@ class PostgresExecutionRepository {
     });
   }
 
-  async requestCancellation(executionId, reason = 'Execution cancellation requested', { tenantId = null, persistencePrincipal = null } = {}) {
+  async requestCancellation(executionId, reason = 'Execution cancellation requested', { tenantId = null, userId = null, persistencePrincipal = null } = {}) {
     if (!executionId) throw new TypeError('executionId is required');
     const effectiveTenant = tenantOrLocal(tenantId);
     const updatedAt = new Date().toISOString();
     return withPersistencePrincipal(this.db, persistencePrincipal, effectiveTenant, 'Execution principal', async client => {
-      const ownerClause = persistencePrincipal ? " AND payload->>'userId'=$5" : '';
+      const scopedUserId = persistencePrincipal?.ownerId || userId || null;
+      const ownerClause = scopedUserId ? " AND payload->>'userId'=$5" : '';
       const values = [
         executionId,
         effectiveTenant,
         String(reason || 'Execution cancellation requested'),
         updatedAt
       ];
-      if (persistencePrincipal) values.push(persistencePrincipal.ownerId);
+      if (scopedUserId) values.push(scopedUserId);
       const result = await client.query(
         `UPDATE executions
          SET payload = jsonb_set(
@@ -288,8 +293,8 @@ class PostgresExecutionRepository {
       if (result.rows.length) return result.rows[0].payload;
       const latest = await client.query(
         'SELECT payload FROM executions WHERE execution_id=$1 AND tenant_id=$2' +
-        (persistencePrincipal ? " AND payload->>'userId'=$3" : '') + ' LIMIT 1',
-        persistencePrincipal ? [executionId, effectiveTenant, persistencePrincipal.ownerId] : [executionId, effectiveTenant]
+        (scopedUserId ? " AND payload->>'userId'=$3" : '') + ' LIMIT 1',
+        scopedUserId ? [executionId, effectiveTenant, scopedUserId] : [executionId, effectiveTenant]
       );
       return latest.rows.length ? latest.rows[0].payload : null;
     });
@@ -1424,7 +1429,7 @@ class PostgresWorkflowRepository {
     });
   }
 
-  async findAll({ tenantId = null, persistencePrincipal = null } = {}) {
+  async findAll({ tenantId = null, userId = null, persistencePrincipal = null } = {}) {
     const effectiveTenant = tenantId ? tenantOrLocal(tenantId) : (persistencePrincipal?.tenantId || null);
     return withPersistencePrincipal(this.db, persistencePrincipal, effectiveTenant, 'Workflow principal', async client => {
       const values = [];
@@ -1435,6 +1440,9 @@ class PostgresWorkflowRepository {
       }
       if (persistencePrincipal) {
         values.push(persistencePrincipal.ownerId);
+        where += (where ? ' AND ' : 'WHERE ') + "payload->>'userId'=" + '$' + values.length;
+      } else if (userId) {
+        values.push(userId);
         where += (where ? ' AND ' : 'WHERE ') + "payload->>'userId'=" + '$' + values.length;
       }
       const result = await client.query('SELECT payload FROM workflows ' + where + ' ORDER BY updated_at DESC', values);

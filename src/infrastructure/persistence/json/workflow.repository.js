@@ -143,7 +143,7 @@ class WorkflowRepository {
     }
   }
 
-  save(instance, tenantId = null, { workerPrincipal = null } = {}) {
+  save(instance, tenantId = null, { workerPrincipal = null, userId = null } = {}) {
     if (workerPrincipal) {
       throw Object.assign(new Error('JSON persistence cannot verify worker sessions and lease fencing for workflow writes'), {
         code: 'WORKER_DURABLE_FENCING_UNSUPPORTED', status: 503
@@ -158,6 +158,10 @@ class WorkflowRepository {
       const existing = items.find(candidate => candidate.workflowId === item.workflowId) || null;
       if (existing && (existing.tenantId || 'local') !== effectiveTenantId) {
         throw new Error('Workflow tenant collision');
+      }
+      if (userId && (String(item.userId || item.metadata?.userId || '') !== String(userId) ||
+          (existing && String(existing.userId || existing.metadata?.userId || '') !== String(userId)))) {
+        throw Object.assign(new Error('Workflow user does not match the recovery scope'), { code: 'WORKFLOW_USER_ID_MISMATCH' });
       }
 
       const currentRevision = Number(existing?.checkpoint?.revision || 0);
@@ -240,8 +244,9 @@ class WorkflowRepository {
     ) || null;
   }
 
-  findAll({ tenantId = null } = {}) {
-    return this.read().filter(item => !tenantId || item.tenantId === tenantId);
+  findAll({ tenantId = null, userId = null } = {}) {
+    return this.read().filter(item => (!tenantId || item.tenantId === tenantId) &&
+      (!userId || String(item.userId || item.metadata?.userId || '') === String(userId)));
   }
 
   findPendingPublications({ tenantId = null, limit = 100 } = {}) {

@@ -601,8 +601,7 @@ test('workflow recovery blocks when its execution checkpoint belongs to a differ
   await assert.doesNotReject(runtime.start());
 
   assert.equal(shared.resumeCalls, 0, 'a workflow must not resume when its checkpoint identity conflicts');
-  assert.equal(shared.workflow.metadata.recovery?.status, 'recovery_blocked');
-  assert.equal(shared.workflow.metadata.recovery?.reason?.code, 'APPROVAL_RESUME_USER_ID_MISMATCH');
+  assert.equal(shared.workflow.metadata.recovery?.status, undefined, 'foreign workflow state must remain untouched');
 });
 
 
@@ -646,8 +645,7 @@ test('workflow-only recovery blocks when its execution belongs to another user w
 
   assert.equal(shared.resumeCalls, 0, 'workflow-only recovery must not resume an execution owned by another user');
   assert.equal(shared.workflow.state, 'WAITING');
-  assert.equal(shared.workflow.metadata.recovery?.status, 'recovery_blocked');
-  assert.equal(shared.workflow.metadata.recovery?.reason?.code, 'APPROVAL_RESUME_USER_ID_MISMATCH');
+  assert.equal(shared.workflow.metadata.recovery?.status, undefined, 'foreign workflow state must remain untouched');
 });
 
 test('HTTP resume refuses executions durably marked recovery_blocked', async () => {

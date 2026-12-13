@@ -138,9 +138,13 @@ class SqliteWorkflowRepository {
     return receipt;
   }
 
-  findAll({ tenantId = null } = {}) {
-    const sql = 'SELECT payload FROM workflows' + (tenantId ? ' WHERE tenant_id = ?' : '') + ' ORDER BY updated_at DESC';
-    return this.db.query(sql, tenantId ? [tenantId] : []).map(row => JSON.parse(row.payload));
+  findAll({ tenantId = null, userId = null } = {}) {
+    const clauses = [];
+    const params = [];
+    if (tenantId) { clauses.push('tenant_id = ?'); params.push(tenantId); }
+    if (userId) { clauses.push("json_extract(payload, '$.userId') = ?"); params.push(userId); }
+    const sql = 'SELECT payload FROM workflows' + (clauses.length ? ' WHERE ' + clauses.join(' AND ') : '') + ' ORDER BY updated_at DESC';
+    return this.db.query(sql, params).map(row => JSON.parse(row.payload));
   }
 
   delete(workflowId, tenantId = null) {

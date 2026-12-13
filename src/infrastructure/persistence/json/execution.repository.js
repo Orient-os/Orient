@@ -284,13 +284,14 @@ class ExecutionRepository {
     }
   }
 
-  findAll({ tenantId = null } = {}) {
+  findAll({ tenantId = null, userId = null } = {}) {
     return this.readRaw().map(execution => this.normalize(execution))
-      .filter(execution => !tenantId || execution.metadata?.tenantId === tenantId || (tenantId === 'local' && !execution.metadata?.tenantId));
+      .filter(execution => (!tenantId || execution.metadata?.tenantId === tenantId || (tenantId === 'local' && !execution.metadata?.tenantId)) &&
+        (!userId || String(execution.userId || execution.metadata?.userId || '') === String(userId)));
   }
 
-  findById(executionId, { tenantId = null } = {}) {
-    return this.findAll({ tenantId }).find(
+  findById(executionId, { tenantId = null, userId = null } = {}) {
+    return this.findAll({ tenantId, userId }).find(
       execution => execution.executionId === executionId || execution.id === executionId
     ) || null;
   }
@@ -328,7 +329,7 @@ class ExecutionRepository {
     });
   }
 
-  update(executionId, patch, { tenantId = null } = {}) {
+  update(executionId, patch, { tenantId = null, userId = null } = {}) {
     if (!executionId) {
       throw new TypeError('executionId is required');
     }
@@ -354,6 +355,7 @@ class ExecutionRepository {
       assertExecutionIdentityUnchanged(current, patch);
 
       if (tenantId && current.metadata?.tenantId !== tenantId && !(tenantId === 'local' && !current.metadata?.tenantId)) return null;
+      if (userId && String(current.userId || current.metadata?.userId || '') !== String(userId)) return null;
       if (tenantId && patch.metadata?.tenantId && patch.metadata.tenantId !== tenantId) throw new Error('Execution tenant mismatch');
 
       // The lock makes this read/decision/write one atomic terminal transition.
@@ -390,7 +392,7 @@ class ExecutionRepository {
     });
   }
 
-  requestCancellation(executionId, reason = 'Execution cancellation requested', { tenantId = null } = {}) {
+  requestCancellation(executionId, reason = 'Execution cancellation requested', { tenantId = null, userId = null } = {}) {
     if (!executionId) throw new TypeError('executionId is required');
 
     return this.withLock(() => {
@@ -400,8 +402,9 @@ class ExecutionRepository {
 
       const current = this.normalize(executions[index]);
       if (tenantId && current.metadata?.tenantId !== tenantId && !(tenantId === 'local' && !current.metadata?.tenantId)) return null;
+      if (userId && String(current.userId || current.metadata?.userId || '') !== String(userId)) return null;
 
-      if (['completed', 'failed', 'cancelled'].includes(current.status)) {
+      if (['completed', 'failed', 'cancelled'].includes(current.status) {
         return current;
       }
 

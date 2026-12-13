@@ -661,6 +661,7 @@ class OrientRuntime {
       blockedAt: new Date().toISOString()
     };
     let persisted = false;
+    let executionWriteError = null;
     const executionId = String(candidate.executionId || '');
     if (executionId && typeof this.persistence?.executions?.update === 'function') {
       try {
@@ -671,7 +672,10 @@ class OrientRuntime {
           }, { tenantId: this.tenantId });
           persisted = Boolean(updated);
         }
-      } catch {}
+      } catch (error) {
+        executionWriteError = error;
+        this.approvalRecoveryFailure = error?.code || 'APPROVAL_RECOVERY_EXECUTION_WRITE_FAILED';
+      }
     }
     let workflowWriteError = null;
     if (candidate.workflow && typeof this.workflowRepository?.save === 'function') {
@@ -685,7 +689,20 @@ class OrientRuntime {
         workflowWriteError = error;
       }
     }
-    if (!persisted && executionId && typeof this.persistence?.executions?.requestCancellation === 'function') {
+    if (executionWriteError && executionId && typeof this.persistence?.executions?.requestCancellation === 'function') {
+      const cancellation = await this.persistence.executions.requestCancellation(
+        executionId,
+        'approval_recovery_blocked:' + code,
+        { tenantId: this.tenantId }
+      );
+      if (!cancellation?.cancellationRequested) {
+        throw Object.assign(new Error('Execution recovery block could not be persisted through cancellation fallback'), {
+          code: 'APPROVAL_RECOVERY_BLOCK_PERSIST_FAILED',
+          executionId
+        });
+      }
+      persisted = true;
+    } else if (!persisted && executionId && typeof this.persistence?.executions?.requestCancellation === 'function') {
       const cancellation = await this.persistence.executions.requestCancellation(
         executionId,
         'approval_recovery_blocked:' + code,

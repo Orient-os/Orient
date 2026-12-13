@@ -346,3 +346,60 @@ test('POST v1 task creation requires the owner session and same-origin request',
   assert.equal((await authorized.json()).task.id, 'exec-created');
   assert.equal(created, 1);
 });
+
+
+test('authenticated user sessions can read only their own task summaries', async t => {
+  const principals = [];
+  const server = createServer({
+    memoryRoutes: { home() {}, add() {}, delete() {} },
+    agentRoutes: {
+      async tasks(_req, res, principal) {
+        principals.push(principal);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ apiVersion: 'v1', items: [] }));
+      }
+    },
+    ownerAuth: {
+      enabled: true,
+      authenticate(token) {
+        return token === 'valid-owner-session'
+          ? { sessionId: 'owner-session', csrfToken: 'owner-csrf', expiresAt: Date.now() + 60000 }
+          : null;
+      }
+    },
+    userSessionResolver(req) {
+      const cookie = req.headers.cookie || '';
+      const match = cookie.match(/(?:^|;\\s*)orient_user_session=(user-a|user-b)(?:;|$)/);
+      if (!match) return null;
+      return { userId: match[1], sessionId: 'session-' + match[1] };
+    }
+  });
+
+  t.after(async () => {
+    if (server.listening) {
+      await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
+  });
+
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = `http://127.0.0.1:${server.address().port}`;
+
+  for (const userId of ['user-a', 'user-b']) {
+    const response = await fetch(`${origin}/api/v1/tasks`, {
+      headers: { Cookie: 'orient_user_session=' + userId }
+    });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).apiVersion, 'v1');
+  }
+
+  const owner = await fetch(`${origin}/api/v1/tasks`, {
+    headers: { Cookie: 'orient_owner_session=valid-owner-session' }
+  });
+  assert.equal(owner.status, 200);
+  assert.deepEqual(principals, [
+    { tenantId: 'local', userId: 'user-a', role: 'user', sessionId: 'session-user-a' },
+    { tenantId: 'local', userId: 'user-b', role: 'user', sessionId: 'session-user-b' },
+    { tenantId: 'local', userId: 'owner', role: 'owner', sessionId: 'owner-session' }
+  ]);
+});

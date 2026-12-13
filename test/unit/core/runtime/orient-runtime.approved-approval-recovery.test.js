@@ -899,3 +899,56 @@ test('workflow with missing user identity cannot be resumed from a matching exec
 
   assert.equal(shared.resumeCalls, 0, 'workflow identity failure must survive execution candidate reconciliation');
 });
+
+
+test('startup reconciles an already-completed approved execution instead of marking it missing', async () => {
+  const shared = state();
+  shared.approval.decision = { status: 'approved', actorId: 'owner-a' };
+  shared.execution.status = 'completed';
+  const runtime = fixture(shared);
+  const completedExecution = {
+    executionId: 'execution-a',
+    tenantId: 'tenant-a',
+    userId: 'local',
+    status: 'completed',
+    completedAt: '2026-12-13T20:00:00.000Z',
+    result: { ok: true },
+    metadata: { tenantId: 'tenant-a', userId: 'local' }
+  };
+  let reconciled = null;
+  runtime.persistence = {
+    executions: {
+      async findAll({ tenantId }) {
+        assert.equal(tenantId, 'tenant-a');
+        return [completedExecution];
+      }
+    },
+    checkpoints: {
+      async findLatest(executionId, { tenantId }) {
+        assert.equal(executionId, 'execution-a');
+        assert.equal(tenantId, 'tenant-a');
+        return { snapshot: {
+          executionId,
+          tenantId,
+          userId: 'local',
+          events: [{ type: 'approval.challenge.persisted', data: { approvalId: 'approval-a' } }]
+        } };
+      }
+    }
+  };
+  runtime.workflowExecutionCoordinator.reconcileApprovalResume = async (executionId, result) => {
+    reconciled = { executionId, result };
+    shared.workflow.state = 'COMPLETED';
+    shared.workflow.metadata.approvalBlocked = false;
+    return true;
+  };
+
+  await runtime.start();
+
+  assert.equal(reconciled?.executionId, 'execution-a');
+  assert.equal(reconciled?.result?.execution?.status, 'completed');
+  assert.equal(shared.resumeCalls, 0, 'a completed execution must be reconciled without replaying resume');
+  assert.equal(shared.workflow.state, 'COMPLETED');
+  assert.equal(shared.workflow.metadata.approvalBlocked, false);
+  assert.equal(shared.workflow.metadata.recovery?.status, undefined);
+});

@@ -804,3 +804,83 @@ test('workflow approval recovery blocks when no matching durable execution recor
   assert.equal(shared.workflow.metadata.recovery?.reason?.code, 'APPROVAL_RESUME_EXECUTION_NOT_FOUND');
 });
 
+test('failed execution recovery-block write must cancel execution even when workflow save succeeds', async () => {
+  const shared = state();
+  shared.approval.decision = { status: 'approved', actorId: 'owner-a' };
+  let execution = {
+    executionId: 'execution-a',
+    tenantId: 'tenant-a',
+    userId: 'local',
+    status: 'running',
+    cancellationRequested: false,
+    metadata: { tenantId: 'tenant-a', userId: 'local' }
+  };
+  const persistence = {
+    executions: {
+      async findAll({ tenantId }) {
+        assert.equal(tenantId, 'tenant-a');
+        return [{ ...execution, metadata: { ...execution.metadata } }];
+      },
+      async update() {
+        throw Object.assign(new Error('execution recovery block write failed'), {
+          code: 'EXECUTION_BLOCK_WRITE_FAILED'
+        });
+      },
+      async requestCancellation(executionId, reason, { tenantId } = {}) {
+        assert.equal(executionId, 'execution-a');
+        assert.equal(reason, 'approval_recovery_blocked:EXECUTION_BLOCK_WRITE_FAILED');
+        assert.equal(tenantId, 'tenant-a');
+        execution = {
+          ...execution,
+          cancellationRequested: true,
+          cancellationReason: reason
+        };
+        return execution;
+      }
+    },
+    checkpoints: {
+      async findLatest(executionId, { tenantId } = {}) {
+        return {
+          snapshot: {
+            executionId,
+            tenantId,
+            userId: 'local',
+            metadata: { tenantId, userId: 'local' },
+            events: [{ type: 'approval.challenge.persisted', data: { approvalId: 'approval-a' } }]
+          }
+        };
+      }
+    }
+  };
+  const firstRuntime = fixture(shared);
+  firstRuntime.persistence = persistence;
+  firstRuntime.workflowRepository.save = async workflow => {
+    shared.workflow = { ...workflow, metadata: { ...workflow.metadata } };
+    return shared.workflow;
+  };
+  firstRuntime.approvalService.getDecisionForExecution = async () => {
+    throw Object.assign(new Error('approval decision read failed'), {
+      code: 'APPROVAL_STORE_READ_FAILED'
+    });
+  };
+
+  await firstRuntime.start();
+
+  const restartedRuntime = fixture(shared);
+  restartedRuntime.persistence = persistence;
+  await restartedRuntime.start();
+
+  assert.deepEqual({
+    cancellationRequested: execution.cancellationRequested,
+    cancellationReason: execution.cancellationReason,
+    workflowRecoveryStatus: shared.workflow.metadata.recovery?.status,
+    approvalRecoveryFailure: firstRuntime.approvalRecoveryFailure,
+    resumeCalls: shared.resumeCalls
+  }, {
+    cancellationRequested: true,
+    cancellationReason: 'approval_recovery_blocked:EXECUTION_BLOCK_WRITE_FAILED',
+    workflowRecoveryStatus: 'recovery_blocked',
+    approvalRecoveryFailure: 'EXECUTION_BLOCK_WRITE_FAILED',
+    resumeCalls: 0
+  });
+});

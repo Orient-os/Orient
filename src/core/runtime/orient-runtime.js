@@ -530,6 +530,7 @@ class OrientRuntime {
           continue;
         }
         candidates.set(executionId, {
+          ...(existing || {}),
           executionId,
           approvalId,
           workflow: existing?.workflow || null,

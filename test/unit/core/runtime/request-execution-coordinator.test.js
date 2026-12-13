@@ -1275,6 +1275,8 @@ test('resume rejects a checkpoint that does not match the persistence principal'
           sequence: 1,
           snapshot: {
             executionId: 'execution-principal-mismatch',
+            requestId: 'request-principal-mismatch',
+            goalId: 'goal-principal-mismatch',
             tenantId: 'tenant-a',
             userId: 'owner-a',
             workspaceId: 'workspace-a',

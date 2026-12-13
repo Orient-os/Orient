@@ -884,3 +884,15 @@ test('failed execution recovery-block write must cancel execution even when work
     resumeCalls: 0
   });
 });
+
+
+test('workflow with missing user identity cannot be resumed from a matching execution record', async () => {
+  const shared = state();
+  shared.approval.decision = { status: 'approved', actorId: 'owner-a' };
+  shared.workflow.userId = null;
+  const runtime = fixture(shared, 'local');
+
+  await runtime.start();
+
+  assert.equal(shared.resumeCalls, 0, 'workflow identity failure must survive execution candidate reconciliation');
+});

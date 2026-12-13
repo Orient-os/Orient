@@ -142,7 +142,7 @@ class SqliteWorkflowRepository {
     const clauses = [];
     const params = [];
     if (tenantId) { clauses.push('tenant_id = ?'); params.push(tenantId); }
-    if (userId) { clauses.push("json_extract(payload, '$.userId') = ?"); params.push(userId); }
+    if (userId) { clauses.push("COALESCE(json_extract(payload, '$.userId'), json_extract(payload, '$.metadata.userId')) = ?"); params.push(userId); }
     const sql = 'SELECT payload FROM workflows' + (clauses.length ? ' WHERE ' + clauses.join(' AND ') : '') + ' ORDER BY updated_at DESC';
     return this.db.query(sql, params).map(row => JSON.parse(row.payload));
   }

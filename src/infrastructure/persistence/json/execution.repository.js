@@ -404,7 +404,7 @@ class ExecutionRepository {
       if (tenantId && current.metadata?.tenantId !== tenantId && !(tenantId === 'local' && !current.metadata?.tenantId)) return null;
       if (userId && String(current.userId || current.metadata?.userId || '') !== String(userId)) return null;
 
-      if (['completed', 'failed', 'cancelled'].includes(current.status) {
+      if (['completed', 'failed', 'cancelled'].includes(current.status)) {
         return current;
       }
 

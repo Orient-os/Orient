@@ -499,7 +499,7 @@ test('failed recovery block metadata write falls back to durable cancellation an
   const inbox = await restarted.listPendingApprovals({ limit: 10 });
   assert.equal(inbox.length, 1);
   assert.equal(inbox[0].recoveryBlocked, true);
-  assert.equal(inbox[0].recoveryReason, 'APPROVAL_STORE_READ_FAILED');
+  assert.equal(inbox[0].recoveryReason, 'EXECUTION_STORAGE_WRITE_FAILED');
 });
 
 

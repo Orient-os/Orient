@@ -55,3 +55,15 @@ Approval recovery is a one-time startup pass. A later call to `start()` on an al
 A `recovery_blocked` execution is excluded from automatic recovery. The owner inbox exposes it as cancel-only; it must never be resumed automatically or treated as newly approved. If the metadata write itself fails, the runtime attempts a durable execution-cancellation request with the `approval_recovery_blocked:` reason prefix; that fallback is also excluded from recovery and surfaced in the owner inbox. The existing owner cancellation route records `cancel_requested` for a blocked execution and persists the cancellation request. A consumed approval is never supplied as a new authorization; only the existing idempotency and checkpoint reconciliation path may resolve an already-started operation.
 
 The checkpoint user identity is required for recovery. Missing identity is rejected and the candidate is blocked; it is not inferred as the local owner.
+
+
+## Workflow user-identity scope across persistence adapters
+
+User-scoped workflow reads and recovery writes use one compatibility rule in JSON, SQLite, and PostgreSQL:
+
+1. Use top-level `userId` when it is present.
+2. For legacy records where top-level `userId` is absent, fall back to `metadata.userId`.
+3. For a user-scoped write, every populated identity field on both the proposed snapshot and the existing snapshot must match the requested user. Missing or conflicting ownership is rejected; it is never inferred from tenant identity.
+4. Approval-workflow lookup, workflow enumeration, and workflow save apply the same scope. PostgreSQL uses the same `COALESCE(payload.userId, payload.metadata.userId)` expression used by the JSON and SQLite fallback behavior.
+
+A Runtime recovery candidate with missing or mismatched workflow, execution, or checkpoint identity is blocked at candidate construction. A foreign workflow is never mutated. When the execution belongs to the current Runtime user, its durable recovery metadata records the identity failure and the owner inbox exposes the reason.

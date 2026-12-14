@@ -159,8 +159,12 @@ class WorkflowRepository {
       if (existing && (existing.tenantId || 'local') !== effectiveTenantId) {
         throw new Error('Workflow tenant collision');
       }
-      if (userId && (String(item.userId || item.metadata?.userId || '') !== String(userId) ||
-          (existing && String(existing.userId || existing.metadata?.userId || '') !== String(userId)))) {
+      const itemUserIds = [item.userId, item.metadata?.userId]
+        .filter(value => value !== null && value !== undefined && value !== '');
+      const existingUserIds = [existing?.userId, existing?.metadata?.userId]
+        .filter(value => value !== null && value !== undefined && value !== '');
+      if (userId && (itemUserIds.length === 0 || itemUserIds.some(value => String(value) !== String(userId)) ||
+          (existing && (existingUserIds.length === 0 || existingUserIds.some(value => String(value) !== String(userId)))))) {
         throw Object.assign(new Error('Workflow user does not match the recovery scope'), { code: 'WORKFLOW_USER_ID_MISMATCH' });
       }
 

@@ -749,12 +749,12 @@ test('Postgres workflow save rejects a userId-scoped update to a foreign workflo
   const repo = new PostgresWorkflowRepository(db);
   await assert.rejects(
     () => repo.save({
-      ...foreign, state: 'COMPLETED',
+      ...foreign, userId: 'user-a', metadata: { userId: 'user-a' }, state: 'COMPLETED',
       toJSON() { return this; }
     }, 'tenant-a', { userId: 'user-a' }),
     error => error.code === 'WORKFLOW_USER_ID_MISMATCH'
   );
-  assert.equal(db.calls.length, 0, 'foreign ownership must be rejected before any SQL query');
+  assert.equal(db.calls.length, 1, 'existing ownership must be checked under the locked workflow row before any update');
 });
 
 test('Postgres workflow user filtering includes legacy metadata.userId when payload.userId is absent', async () => {
@@ -767,4 +767,21 @@ test('Postgres workflow user filtering includes legacy metadata.userId when payl
   const rows = await repo.findAll({ tenantId: 'tenant-a', userId: 'user-a' });
   assert.deepEqual(rows, [legacy]);
   assert.match(db.calls[0].text, /COALESCE\(payload->>'userId', payload->'metadata'->>'userId'\)/);
+});
+
+
+test('Postgres approval workflow lookup applies userId scope with the legacy metadata fallback', async () => {
+  const legacy = {
+    workflowId: 'workflow-legacy-approval', tenantId: 'tenant-a',
+    state: 'WAITING',
+    metadata: { userId: 'user-a', approvalBlocked: true, approvalExecutionId: 'execution-legacy' }
+  };
+  const db = fakeDb([{ rows: [{ payload: legacy }], rowCount: 1 }]);
+  const repo = new PostgresWorkflowRepository(db);
+  const found = await repo.findByApprovalExecutionId({
+    executionId: 'execution-legacy', tenantId: 'tenant-a', userId: 'user-a'
+  });
+  assert.deepEqual(found, legacy);
+  assert.match(db.calls[0].text, /COALESCE\(payload->>'userId', payload->'metadata'->>'userId'\)=\$3/);
+  assert.deepEqual(db.calls[0].values, ['execution-legacy', 'tenant-a', 'user-a']);
 });

@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const WorkflowRepository = require('../../../../src/infrastructure/persistence/json/workflow.repository');
+const WorkflowRepository = require('../../../../../src/infrastructure/persistence/json/workflow.repository');
 
 test('JSON workflow save rejects a userId-scoped update to a foreign workflow', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-json-workflow-user-scope-'));
@@ -16,8 +16,8 @@ test('JSON workflow save rejects a userId-scoped update to a foreign workflow', 
     }, 'tenant-a');
     assert.throws(
       () => repository.save({
-        workflowId: 'workflow-user-b', tenantId: 'tenant-a', userId: 'user-b',
-        state: 'COMPLETED', metadata: { userId: 'user-b' }
+        workflowId: 'workflow-user-b', tenantId: 'tenant-a', userId: 'user-a',
+        state: 'COMPLETED', metadata: { userId: 'user-a' }
       }, 'tenant-a', { userId: 'user-a' }),
       error => error.code === 'WORKFLOW_USER_ID_MISMATCH'
     );

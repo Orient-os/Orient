@@ -1101,14 +1101,16 @@ class PostgresWorkflowRepository {
     }
     if (persistencePrincipal) {
       const owner = assertPersistencePrincipal(persistencePrincipal);
-      if (owner.tenantId !== effectiveTenant || item.userId !== owner.ownerId) {
+      if (owner.tenantId !== effectiveTenant || itemUserIds.length === 0 ||
+          itemUserIds.some(value => String(value) !== String(owner.ownerId)) ||
+          (userId && String(userId) !== String(owner.ownerId))) {
         throw Object.assign(new Error('Workflow identity does not match the owner persistence principal'), {
           code: 'PERSISTENCE_PRINCIPAL_MISMATCH'
         });
       }
       return withPersistencePrincipal(this.db, owner, effectiveTenant, 'Workflow principal', async client => {
         const current = await client.query(
-          "SELECT workflow_id FROM workflows WHERE workflow_id=$1 AND tenant_id=$2 AND payload->>'userId'=$3 FOR UPDATE",
+          "SELECT workflow_id FROM workflows WHERE workflow_id=$1 AND tenant_id=$2 AND COALESCE(payload->>'userId', payload->'metadata'->>'userId')=$3 FOR UPDATE",
           [item.workflowId, effectiveTenant, owner.ownerId]
         );
         if (current.rowCount !== 1) {
@@ -1141,7 +1143,7 @@ class PostgresWorkflowRepository {
           });
         }
         const updated = await client.query(
-          "UPDATE workflows SET state=$4,updated_at=$5,payload=$6 WHERE workflow_id=$1 AND tenant_id=$2 AND payload->>'userId'=$3",
+          "UPDATE workflows SET state=$4,updated_at=$5,payload=$6 WHERE workflow_id=$1 AND tenant_id=$2 AND COALESCE(payload->>'userId', payload->'metadata'->>'userId')=$3",
           [item.workflowId, effectiveTenant, owner.ownerId, item.state, item.updatedAt || new Date().toISOString(), item]
         );
         if (updated.rowCount !== 1) {
@@ -1418,7 +1420,7 @@ class PostgresWorkflowRepository {
       }
       if (persistencePrincipal) {
         values.push(persistencePrincipal.ownerId);
-        where += " AND payload->>'userId'=" + '$' + values.length;
+        where += " AND COALESCE(payload->>'userId', payload->'metadata'->>'userId')=" + '$' + values.length;
       }
       const result = await client.query('SELECT payload FROM workflows WHERE ' + where + ' LIMIT 1', values);
       return result.rows.length ? result.rows[0].payload : null;

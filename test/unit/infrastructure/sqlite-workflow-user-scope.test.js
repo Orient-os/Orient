@@ -17,8 +17,8 @@ test('SQLite workflow save rejects a userId-scoped update to a foreign workflow'
     }, 'tenant-a');
     assert.throws(
       () => persistence.workflows.save({
-        workflowId: 'workflow-user-b', tenantId: 'tenant-a', userId: 'user-b',
-        state: 'COMPLETED', metadata: { userId: 'user-b', approvalBlocked: false }
+        workflowId: 'workflow-user-b', tenantId: 'tenant-a', userId: 'user-a',
+        state: 'COMPLETED', metadata: { userId: 'user-a', approvalBlocked: false }
       }, 'tenant-a', { userId: 'user-a' }),
       error => error.code === 'WORKFLOW_USER_ID_MISMATCH'
     );

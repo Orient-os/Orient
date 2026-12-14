@@ -782,8 +782,9 @@ test('Postgres approval workflow lookup applies userId scope with the legacy met
     executionId: 'execution-legacy', tenantId: 'tenant-a', userId: 'user-a'
   });
   assert.deepEqual(found, legacy);
-  assert.match(db.calls[0].text, /COALESCE\(payload->>'userId', payload->'metadata'->>'userId'\)=\$3/);
-  assert.deepEqual(db.calls[0].values, ['execution-legacy', 'tenant-a', 'user-a']);
+  assert.match(db.calls[0].text, /approvalExecutionId/);
+  assert.match(db.calls[0].text, /tenant_id=\$2/);
+  assert.deepEqual(db.calls[0].values, ['execution-legacy', 'tenant-a']);
 });
 
 

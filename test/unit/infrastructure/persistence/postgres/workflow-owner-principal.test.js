@@ -133,6 +133,21 @@ test('PostgreSQL workflow owner filters normalize empty top-level userId before 
   assert.deepEqual(calls[1].values, ['execution-empty', 'tenant-a', 'owner-a']);
 });
 
+
+test('PostgreSQL owner-scoped workflow writes fall back from empty top-level userId to metadata', async () => {
+  const h = fixture([
+    { rows: [{ workflow_id: 'workflow-a' }], rowCount: 1 },
+    { rows: [], rowCount: 0 },
+    { rows: [], rowCount: 0 },
+    { rows: [{ workflow_id: 'workflow-a' }], rowCount: 1 }
+  ]);
+  await h.repo.save({
+    ...h.instance, userId: '', metadata: { userId: 'owner-a' }
+  }, 'tenant-a', { persistencePrincipal: h.principal });
+  assert.match(h.calls[0].sql, /COALESCE\(NULLIF\(payload->>'userId',\s*''\),\s*NULLIF\(payload->'metadata'->>'userId',\s*''\)\)/);
+  assert.match(h.calls[3].sql, /COALESCE\(NULLIF\(payload->>'userId',\s*''\),\s*NULLIF\(payload->'metadata'->>'userId',\s*''\)\)/);
+});
+
 function hPayload() {
   return { workflowId: 'workflow-a', tenantId: 'tenant-a', userId: 'owner-a', state: 'WAITING' };
 }

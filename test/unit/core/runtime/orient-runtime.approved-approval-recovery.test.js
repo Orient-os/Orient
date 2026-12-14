@@ -1045,3 +1045,63 @@ test('unknown-identity workflow remains a blocked recovery candidate and never r
   assert.equal(shared.resumeCalls, 0, 'an execution linked to a workflow without verified ownership must not resume');
   assert.equal(runtime.approvalRecoveryFailure, 'APPROVAL_RESUME_WORKFLOW_USER_ID_MISSING');
 });
+
+
+test('recovery records an identity-mismatched workflow against its owned execution for the owner inbox', async () => {
+  const shared = state();
+  shared.workflow.userId = 'user-b';
+  shared.workflow.metadata.userId = 'user-b';
+  const runtime = fixture(shared, 'local');
+  const execution = {
+    executionId: 'execution-a', tenantId: 'tenant-a', userId: 'local',
+    status: 'running', metadata: { tenantId: 'tenant-a', userId: 'local' }
+  };
+  runtime.persistence.executions.findAll = async () => [execution];
+  runtime.persistence.executions.update = async (_id, patch) => {
+    Object.assign(execution, patch);
+    return execution;
+  };
+  runtime.persistence.checkpoints.findLatest = async () => ({
+    snapshot: {
+      executionId: 'execution-a', tenantId: 'tenant-a', userId: 'local',
+      metadata: { userId: 'local' },
+      events: [{ type: 'approval.challenge.persisted', data: { approvalId: 'approval-a' } }]
+    }
+  });
+  runtime.approvalService.listPending = async () => [];
+  await runtime.start();
+  assert.equal(shared.resumeCalls, 0, 'identity mismatch must block the candidate before resume');
+  assert.equal(execution.metadata.recovery?.status, 'recovery_blocked');
+  assert.equal(execution.metadata.recovery?.reason?.code, 'APPROVAL_RESUME_WORKFLOW_USER_ID_MISMATCH');
+  const inbox = await runtime.listPendingApprovals();
+  assert.equal(inbox[0]?.executionId, 'execution-a');
+  assert.equal(inbox[0]?.recoveryBlocked, true);
+  assert.equal(inbox[0]?.recoveryReason, 'APPROVAL_RESUME_WORKFLOW_USER_ID_MISMATCH');
+});
+
+test('expired approval cancellation carries the current runtime user scope', async () => {
+  const shared = state();
+  shared.workflow.userId = 'user-a';
+  shared.workflow.metadata.userId = 'user-a';
+  const runtime = fixture(shared, 'user-a');
+  let cancellation = null;
+  let expired = null;
+  runtime.persistence.executions.requestCancellation = async (id, reason, options) => {
+    cancellation = { id, reason, options };
+    return { executionId: id, cancellationRequested: true };
+  };
+  runtime.approvalService.getApprovedForExecution = async () => {
+    throw Object.assign(new Error('approval expired'), { code: 'APPROVAL_EXPIRED' });
+  };
+  runtime.workflowExecutionCoordinator.findApprovalBlockedWorkflow = async () => shared.workflow;
+  runtime.workflowExecutionCoordinator.expireApprovalWorkflow = async (...args) => {
+    expired = args;
+    return { workflowId: 'workflow-a' };
+  };
+  await runtime.start();
+  assert.deepEqual(cancellation, {
+    id: 'execution-a', reason: 'approval_expired',
+    options: { tenantId: 'tenant-a', userId: 'user-a' }
+  });
+  assert.deepEqual(expired, ['execution-a', 'approval-a']);
+});

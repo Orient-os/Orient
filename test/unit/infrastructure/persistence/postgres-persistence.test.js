@@ -743,7 +743,7 @@ test('Postgres workflow save rejects a userId-scoped update to a foreign workflo
   };
   const db = fakeDb([
     { rows: [{ payload: foreign }], rowCount: 1 },
-    { rows: [{ workflow_id: 'workflow-user-b' }], rowCount: 1 },
+    { rows: [], rowCount: 0 },
     { rows: [{ workflow_id: 'workflow-user-b' }], rowCount: 1 }
   ]);
   const repo = new PostgresWorkflowRepository(db);
@@ -754,7 +754,7 @@ test('Postgres workflow save rejects a userId-scoped update to a foreign workflo
     }, 'tenant-a', { userId: 'user-a' }),
     error => error.code === 'WORKFLOW_USER_ID_MISMATCH'
   );
-  assert.equal(db.calls.length, 1, 'foreign ownership must be rejected before any update query');
+  assert.equal(db.calls.length, 0, 'foreign ownership must be rejected before any SQL query');
 });
 
 test('Postgres workflow user filtering includes legacy metadata.userId when payload.userId is absent', async () => {

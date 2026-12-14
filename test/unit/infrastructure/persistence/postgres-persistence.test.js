@@ -785,3 +785,14 @@ test('Postgres approval workflow lookup applies userId scope with the legacy met
   assert.match(db.calls[0].text, /COALESCE\(payload->>'userId', payload->'metadata'->>'userId'\)=\$3/);
   assert.deepEqual(db.calls[0].values, ['execution-legacy', 'tenant-a', 'user-a']);
 });
+
+
+test('Postgres workflow enumeration includes unowned rows but excludes foreign users for recovery', async () => {
+  const owned = { workflowId: 'owned', userId: 'user-a', tenantId: 'tenant-a', metadata: { userId: 'user-a' } };
+  const unowned = { workflowId: 'unowned', tenantId: 'tenant-a', metadata: {} };
+  const db = fakeDb([{ rows: [{ payload: owned }, { payload: unowned }], rowCount: 2 }]);
+  const repo = new PostgresWorkflowRepository(db);
+  const rows = await repo.findAll({ tenantId: 'tenant-a', userId: 'user-a', includeUnowned: true });
+  assert.deepEqual(rows, [owned, unowned]);
+  assert.match(db.calls[0].text, /OR COALESCE\(payload->>'userId', payload->'metadata'->>'userId'\) IS NULL/);
+});

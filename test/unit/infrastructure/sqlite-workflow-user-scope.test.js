@@ -51,3 +51,21 @@ test('SQLite workflow finders consistently include legacy metadata.userId record
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+
+test('SQLite workflow enumeration includes unowned rows for fail-closed recovery without exposing foreign rows', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-sqlite-workflow-unowned-'));
+  const persistence = new SqlitePersistence({ filePath: path.join(directory, 'orient.db') });
+  try {
+    for (const item of [
+      { workflowId: 'owned', userId: 'user-a', metadata: { userId: 'user-a' } },
+      { workflowId: 'foreign', userId: 'user-b', metadata: { userId: 'user-b' } },
+      { workflowId: 'unowned', metadata: {} }
+    ]) persistence.workflows.save({ ...item, tenantId: 'tenant-a', state: 'WAITING' }, 'tenant-a');
+    const rows = persistence.workflows.findAll({ tenantId: 'tenant-a', userId: 'user-a', includeUnowned: true });
+    assert.deepEqual(rows.map(item => item.workflowId).sort(), ['owned', 'unowned']);
+  } finally {
+    persistence.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});

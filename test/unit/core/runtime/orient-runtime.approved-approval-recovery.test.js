@@ -14,13 +14,18 @@ function fixture(shared, userId = 'local') {
     tenantId: 'tenant-a',
     persistence: {
       executions: {
-        async findAll({ tenantId } = {}) {
-          return tenantId === 'tenant-a' ? [{
+        async findAll({ tenantId, userId: scopedUserId, includeUnowned = false } = {}) {
+          const executionUserIds = [userId, shared.execution.userId, shared.execution.metadata?.userId]
+            .filter(value => value !== null && value !== undefined && value !== '');
+          const matchesUser = !scopedUserId || executionUserIds.some(value => String(value) === String(scopedUserId));
+          const isUnowned = executionUserIds.length === 0;
+          return tenantId === 'tenant-a' && (matchesUser || (includeUnowned && isUnowned)) ? [{
             executionId: 'execution-a',
             tenantId: 'tenant-a',
-            userId,
+            userId: shared.execution.userId ?? userId,
+            workflowId: shared.workflow.workflowId,
             status: shared.execution.status,
-            metadata: { tenantId: 'tenant-a', userId }
+            metadata: { tenantId: 'tenant-a', userId: shared.execution.metadata?.userId ?? userId, workflowId: shared.workflow.workflowId }
           }] : [];
         }
       },
@@ -41,8 +46,13 @@ function fixture(shared, userId = 'local') {
     persistenceCapabilities: null,
     infrastructureCoordinator: { async start() { return { started: true, recovered: 0 }; } },
     workflowRepository: {
-      async findAll({ tenantId } = {}) {
-        return tenantId === 'tenant-a' && shared.workflow.metadata.approvalBlocked
+      async findAll({ tenantId, userId: scopedUserId, includeUnowned = false } = {}) {
+        const workflowUserIds = [shared.workflow.userId, shared.workflow.metadata?.userId]
+          .filter(value => value !== null && value !== undefined && value !== '');
+        const matchesUser = !scopedUserId || workflowUserIds.some(value => String(value) === String(scopedUserId));
+        const isUnowned = workflowUserIds.length === 0;
+        return tenantId === 'tenant-a' && shared.workflow.metadata.approvalBlocked &&
+          (matchesUser || (includeUnowned && isUnowned))
           ? [{ ...shared.workflow, metadata: { ...shared.workflow.metadata } }] : [];
       }
     },
@@ -1106,4 +1116,27 @@ test('expired approval cancellation carries the current runtime user scope', asy
     options: { tenantId: 'tenant-a', userId: 'user-a' }
   });
   assert.deepEqual(expired, ['execution-a', 'approval-a']);
+});
+
+
+test('startup requests unowned workflow records and blocks a linked execution when workflow identity is missing', async () => {
+  const shared = state();
+  shared.approval.decision = { status: 'approved', actorId: 'owner-a' };
+  shared.workflow.userId = null;
+  shared.workflow.metadata.userId = null;
+  const runtime = fixture(shared, 'local');
+  await runtime.start();
+  assert.equal(shared.resumeCalls, 0, 'a linked execution cannot resume when its workflow has no verified owner');
+  assert.equal(runtime.approvalRecoveryFailure, 'APPROVAL_RESUME_WORKFLOW_USER_ID_MISSING');
+});
+
+test('startup does not resume a user execution when its linked workflow is filtered as another user', async () => {
+  const shared = state();
+  shared.approval.decision = { status: 'approved', actorId: 'owner-a' };
+  shared.workflow.userId = 'user-b';
+  shared.workflow.metadata.userId = 'user-b';
+  const runtime = fixture(shared, 'user-a');
+  await runtime.start();
+  assert.equal(shared.resumeCalls, 0, 'a linked workflow outside the runtime user scope must block recovery');
+  assert.equal(runtime.approvalRecoveryFailure, 'APPROVAL_RESUME_WORKFLOW_NOT_IN_USER_SCOPE');
 });

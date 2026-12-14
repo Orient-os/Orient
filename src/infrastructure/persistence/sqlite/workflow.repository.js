@@ -26,7 +26,7 @@ class SqliteWorkflowRepository {
       throw Object.assign(new Error('Workflow user does not match the recovery scope'), { code: 'WORKFLOW_USER_ID_MISMATCH' });
     }
     const userClause = userId
-      ? " WHERE workflows.tenant_id=excluded.tenant_id AND COALESCE(json_extract(workflows.payload, '$.userId'), json_extract(workflows.payload, '$.metadata.userId')) = ?"
+      ? " WHERE workflows.tenant_id=excluded.tenant_id AND COALESCE(NULLIF(json_extract(workflows.payload, '$.userId'), ''), NULLIF(json_extract(workflows.payload, '$.metadata.userId'), '')) = ?"
       : '';
     const values = [item.workflowId, effectiveTenantId, item.state, item.updatedAt || new Date().toISOString(), JSON.stringify(item)];
     if (userId) values.push(userId);
@@ -171,7 +171,7 @@ class SqliteWorkflowRepository {
     const params = [];
     if (tenantId) { clauses.push('tenant_id = ?'); params.push(tenantId); }
     if (userId) {
-      const userExpression = "COALESCE(json_extract(payload, '$.userId'), json_extract(payload, '$.metadata.userId'))";
+      const userExpression = "COALESCE(NULLIF(json_extract(payload, '$.userId'), ''), NULLIF(json_extract(payload, '$.metadata.userId'), ''))";
       clauses.push(includeUnowned ? '(' + userExpression + ' = ? OR ' + userExpression + ' IS NULL)' : userExpression + ' = ?');
       params.push(userId);
     }

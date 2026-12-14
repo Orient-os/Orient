@@ -6,7 +6,7 @@ const { validateAcknowledgement, prepareAcknowledgement } = require('../workflow
 class SqliteWorkflowRepository {
   constructor(db) { this.db = db; }
 
-  save(instance, tenantId = null, { workerPrincipal = null } = {}) {
+  save(instance, tenantId = null, { workerPrincipal = null, userId = null } = {}) {
     if (workerPrincipal) {
       throw Object.assign(new Error('SQLite persistence cannot verify worker sessions and lease fencing for workflow writes'), {
         code: 'WORKER_DURABLE_FENCING_UNSUPPORTED', status: 503
@@ -17,11 +17,27 @@ class SqliteWorkflowRepository {
     if (tenantId && effectiveTenantId !== tenantId) throw new Error('Workflow tenant mismatch');
     const existing = this.findById(item.workflowId);
     if (existing && (existing.tenantId || 'local') !== effectiveTenantId) throw new Error('Workflow tenant collision');
-    this.db.run(
+    const itemUserIds = [item.userId, item.metadata?.userId]
+      .filter(value => value !== null && value !== undefined && value !== '');
+    const existingUserIds = [existing?.userId, existing?.metadata?.userId]
+      .filter(value => value !== null && value !== undefined && value !== '');
+    if (userId && (itemUserIds.length === 0 || itemUserIds.some(value => String(value) !== String(userId)) ||
+        (existing && (existingUserIds.length === 0 || existingUserIds.some(value => String(value) !== String(userId)))))) {
+      throw Object.assign(new Error('Workflow user does not match the recovery scope'), { code: 'WORKFLOW_USER_ID_MISMATCH' });
+    }
+    const userClause = userId
+      ? " WHERE workflows.tenant_id=excluded.tenant_id AND COALESCE(json_extract(workflows.payload, '$.userId'), json_extract(workflows.payload, '$.metadata.userId')) = ?"
+      : '';
+    const values = [item.workflowId, effectiveTenantId, item.state, item.updatedAt || new Date().toISOString(), JSON.stringify(item)];
+    if (userId) values.push(userId);
+    const result = this.db.run(
       'INSERT INTO workflows(workflow_id,tenant_id,state,updated_at,payload) VALUES (?, ?, ?, ?, ?) ' +
-      'ON CONFLICT(workflow_id) DO UPDATE SET tenant_id=excluded.tenant_id,state=excluded.state,updated_at=excluded.updated_at,payload=excluded.payload',
-      [item.workflowId, effectiveTenantId, item.state, item.updatedAt || new Date().toISOString(), JSON.stringify(item)]
+      'ON CONFLICT(workflow_id) DO UPDATE SET tenant_id=excluded.tenant_id,state=excluded.state,updated_at=excluded.updated_at,payload=excluded.payload' + userClause,
+      values
     );
+    if (userId && Number(result.changes) !== 1) {
+      throw Object.assign(new Error('Workflow user does not match the recovery scope'), { code: 'WORKFLOW_USER_ID_MISMATCH' });
+    }
     return item;
   }
 
@@ -84,14 +100,20 @@ class SqliteWorkflowRepository {
     return rows.length ? JSON.parse(rows[0].payload) : null;
   }
 
-  findByApprovalExecutionId({ executionId, tenantId = null } = {}) {
+  findByApprovalExecutionId({ executionId, tenantId = null, userId = null } = {}) {
     if (!executionId) return null;
-    const tenantClause = tenantId ? ' AND tenant_id=?' : '';
-    const values = tenantId ? [String(executionId), tenantId] : [String(executionId)];
+    const clauses = [
+      "json_extract(payload, '$.metadata.approvalBlocked')=1",
+      "json_extract(payload, '$.metadata.approvalExecutionId')=?"
+    ];
+    const values = [String(executionId)];
+    if (tenantId) { clauses.push('tenant_id=?'); values.push(tenantId); }
+    if (userId) {
+      clauses.push("COALESCE(json_extract(payload, '$.userId'), json_extract(payload, '$.metadata.userId'))=?");
+      values.push(userId);
+    }
     const rows = this.db.query(
-      'SELECT payload FROM workflows WHERE json_extract(payload, \'$.metadata.approvalBlocked\')=1' +
-      ' AND json_extract(payload, \'$.metadata.approvalExecutionId\')=?' +
-      tenantClause + ' ORDER BY updated_at DESC LIMIT 1;',
+      'SELECT payload FROM workflows WHERE ' + clauses.join(' AND ') + ' ORDER BY updated_at DESC LIMIT 1;',
       values
     );
     return rows.length ? JSON.parse(rows[0].payload) : null;

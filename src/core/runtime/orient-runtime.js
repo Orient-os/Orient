@@ -417,12 +417,28 @@ class OrientRuntime {
         const executionId = String(metadata.approvalExecutionId || '');
         const approvalId = String(metadata.approvalId || '');
         if (!executionId || !approvalId) continue;
-        const candidate = { executionId, approvalId, workflow };
         const workflowUserIds = [workflow.userId, metadata.userId]
           .filter(value => value !== null && value !== undefined && value !== '');
-        if (!this.userId || workflowUserIds.length === 0 ||
-            workflowUserIds.some(userId => String(userId) !== String(this.userId))) continue;
-        candidates.set(executionId, candidate);
+        const workflowIdentityError = !this.userId || workflowUserIds.length === 0
+          ? 'APPROVAL_RESUME_WORKFLOW_USER_ID_MISSING'
+          : workflowUserIds.some(userId => String(userId) !== String(this.userId))
+            ? 'APPROVAL_RESUME_WORKFLOW_USER_ID_MISMATCH'
+            : null;
+        if (workflowIdentityError) {
+          candidates.set(executionId, {
+            executionId,
+            approvalId,
+            workflow: null,
+            workflowIdentityFailure: { workflowId: workflow.workflowId || null, code: workflowIdentityError },
+            recoveryError: Object.assign(new Error('Approval workflow ownership could not be verified for this runtime user'), {
+              code: workflowIdentityError,
+              executionId
+            })
+          });
+          this.approvalRecoveryFailure = workflowIdentityError;
+          continue;
+        }
+        candidates.set(executionId, { executionId, approvalId, workflow });
       }
     }
 
@@ -440,7 +456,17 @@ class OrientRuntime {
           .filter(value => value !== null && value !== undefined && value !== '');
         if (!this.userId || executionUserIds.length === 0 ||
             executionUserIds.some(userId => String(userId) !== String(this.userId))) {
-          candidates.delete(executionId);
+          const existingCandidate = candidates.get(executionId);
+          const code = executionUserIds.length === 0
+            ? 'APPROVAL_RESUME_EXECUTION_USER_ID_MISSING'
+            : 'APPROVAL_RESUME_EXECUTION_USER_ID_MISMATCH';
+          if (existingCandidate) {
+            existingCandidate.recoveryError = Object.assign(new Error('Approval execution ownership could not be verified for this runtime user'), {
+              code, executionId
+            });
+            existingCandidate.execution = null;
+          }
+          this.approvalRecoveryFailure = code;
           continue;
         }
         const existingCandidate = candidates.get(executionId);
@@ -493,7 +519,17 @@ class OrientRuntime {
         ].filter(value => value !== null && value !== undefined && value !== '');
         if (userIds.length === 0 || !this.userId ||
             userIds.some(userId => String(userId) !== String(this.userId))) {
-          candidates.delete(executionId);
+          const code = userIds.length === 0
+            ? 'APPROVAL_RESUME_CHECKPOINT_USER_ID_MISSING'
+            : 'APPROVAL_RESUME_CHECKPOINT_USER_ID_MISMATCH';
+          if (existing) {
+            existing.recoveryError = Object.assign(new Error('Approval checkpoint ownership could not be verified for this runtime user'), {
+              code, executionId
+            });
+            existing.execution = execution;
+          } else {
+            this.approvalRecoveryFailure = code;
+          }
           continue;
         }
         if (!challenge) {
@@ -594,7 +630,8 @@ class OrientRuntime {
             });
           }
           await this.persistence.executions.requestCancellation(executionId, 'approval_expired', {
-            tenantId: this.tenantId
+            tenantId: this.tenantId,
+            userId: this.userId
           });
           if (currentWorkflow) {
             const expiredWorkflow = await this.workflowExecutionCoordinator.expireApprovalWorkflow(executionId, approvalId);
@@ -661,6 +698,7 @@ class OrientRuntime {
     const code = /^[A-Z0-9_]{1,100}$/.test(String(error?.code || ''))
       ? String(error.code)
       : 'APPROVAL_RESUME_RECOVERY_FAILED';
+    this.approvalRecoveryFailure = code;
     const recovery = {
       status: 'recovery_blocked',
       reason: { code },
@@ -1131,6 +1169,14 @@ class OrientRuntime {
     const blocked = typeof this.persistence?.executions?.findAll === 'function'
       ? await this.persistence.executions.findAll({ tenantId: this.tenantId, ...(persistencePrincipal ? { persistencePrincipal } : {}) })
       : [];
+    const ownerUserId = persistencePrincipal?.ownerId || this.userId;
+    const blockedWorkflows = typeof this.workflowRepository?.findAll === 'function'
+      ? await this.workflowRepository.findAll({
+          tenantId: this.tenantId,
+          ...(ownerUserId ? { userId: ownerUserId } : {}),
+          ...(persistencePrincipal ? { persistencePrincipal } : {})
+        })
+      : [];
     const blockedItems = (Array.isArray(blocked) ? blocked : [])
       .filter(execution => (
         execution?.metadata?.recovery?.status === 'recovery_blocked' ||
@@ -1146,9 +1192,23 @@ class OrientRuntime {
           'APPROVAL_RESUME_RECOVERY_FAILED',
         summary: null
       }));
+    const workflowBlockedItems = (Array.isArray(blockedWorkflows) ? blockedWorkflows : [])
+      .filter(workflow => workflow?.metadata?.recovery?.status === 'recovery_blocked')
+      .map(workflow => ({
+        executionId: String(workflow.metadata?.approvalExecutionId || workflow.metadata?.executionId || workflow.workflowId),
+        tool: 'غير محددة',
+        capability: 'recovery',
+        recoveryBlocked: true,
+        recoveryReason: workflow.metadata.recovery.reason?.code || 'APPROVAL_RESUME_RECOVERY_FAILED',
+        summary: null
+      }));
     const seen = new Set((Array.isArray(pending) ? pending : []).map(item => String(item.executionId || '')));
-    return [...(Array.isArray(pending) ? pending : []), ...blockedItems.filter(item => !seen.has(item.executionId))]
-      .slice(0, boundedLimit);
+    for (const item of blockedItems) seen.add(item.executionId);
+    return [
+      ...(Array.isArray(pending) ? pending : []),
+      ...blockedItems,
+      ...workflowBlockedItems.filter(item => !seen.has(item.executionId))
+    ].slice(0, boundedLimit);
   }
 
   async getExecutionEvents(executionId, { limit = 200, persistencePrincipal = null } = {}) {

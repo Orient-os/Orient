@@ -110,10 +110,10 @@ class PostgresExecutionRepository {
       let where = effectiveTenant ? 'WHERE tenant_id=$1' : '';
       if (persistencePrincipal) {
         values.push(persistencePrincipal.ownerId);
-        where += (where ? ' AND ' : 'WHERE ') + 'payload->>\'userId\'=$' + values.length;
+        where += (where ? ' AND ' : 'WHERE ') + "COALESCE(payload->>'userId', payload->'metadata'->>'userId')=$" + values.length;
       } else if (userId) {
         values.push(userId);
-        where += (where ? ' AND ' : 'WHERE ') + 'payload->>\'userId\'=$' + values.length;
+        where += (where ? ' AND ' : 'WHERE ') + "COALESCE(payload->>'userId', payload->'metadata'->>'userId')=$" + values.length;
       }
       const result = await client.query(
         'SELECT payload FROM executions ' + where + ' ORDER BY updated_at DESC',
@@ -1039,7 +1039,7 @@ class PostgresWorkflowRepository {
     return owner ? this.db.transactionWithPrincipal(owner, persist) : this.db.transaction(persist);
   }
 
-  async save(instance, tenantId = null, { workerPrincipal = null, persistencePrincipal = null } = {}) {
+  async save(instance, tenantId = null, { workerPrincipal = null, persistencePrincipal = null, userId = null } = {}) {
     const item = typeof instance.toJSON === 'function' ? instance.toJSON() : { ...instance };
     const effectiveTenant = tenantOrLocal(item.tenantId);
     assertTenant(effectiveTenant, tenantId, 'Workflow');
@@ -1047,6 +1047,11 @@ class PostgresWorkflowRepository {
       throw Object.assign(new Error('Workflow writes must use either worker lease authority or owner authority, not both'), {
         code: 'WORKFLOW_AUTHORITY_AMBIGUOUS'
       });
+    }
+    const itemUserIds = [item.userId, item.metadata?.userId]
+      .filter(value => value !== null && value !== undefined && value !== '');
+    if (userId && (itemUserIds.length === 0 || itemUserIds.some(value => String(value) !== String(userId)))) {
+      throw Object.assign(new Error('Workflow user does not match the recovery scope'), { code: 'WORKFLOW_USER_ID_MISMATCH' });
     }
     const fencingToken = Number(item.metadata?.fencingToken || 0);
     if (fencingToken > 0) {
@@ -1159,9 +1164,17 @@ class PostgresWorkflowRepository {
     }
     return this.db.transaction(async client => {
       let current = await client.query(
-        'SELECT workflow_id FROM workflows WHERE workflow_id=$1 AND tenant_id=$2 FOR UPDATE',
+        'SELECT payload FROM workflows WHERE workflow_id=$1 AND tenant_id=$2 FOR UPDATE',
         [item.workflowId, effectiveTenant]
       );
+      if (current.rowCount === 1 && userId) {
+        const existingPayload = current.rows[0].payload || {};
+        const existingUserIds = [existingPayload.userId, existingPayload.metadata?.userId]
+          .filter(value => value !== null && value !== undefined && value !== '');
+        if (existingUserIds.length === 0 || existingUserIds.some(value => String(value) !== String(userId))) {
+          throw Object.assign(new Error('Workflow user does not match the recovery scope'), { code: 'WORKFLOW_USER_ID_MISMATCH' });
+        }
+      }
       if (current.rowCount !== 1) {
         const inserted = await client.query(
           `INSERT INTO workflows(workflow_id,tenant_id,state,updated_at,payload)
@@ -1188,9 +1201,14 @@ class PostgresWorkflowRepository {
           code: 'WORKFLOW_LEASE_HELD'
         });
       }
+      const userClause = userId
+        ? " AND COALESCE(payload->>'userId', payload->'metadata'->>'userId')=$6"
+        : '';
+      const updateValues = [item.workflowId, effectiveTenant, item.state, item.updatedAt || new Date().toISOString(), item];
+      if (userId) updateValues.push(userId);
       const updated = await client.query(
-        'UPDATE workflows SET state=$3,updated_at=$4,payload=$5 WHERE workflow_id=$1 AND tenant_id=$2',
-        [item.workflowId, effectiveTenant, item.state, item.updatedAt || new Date().toISOString(), item]
+        'UPDATE workflows SET state=$3,updated_at=$4,payload=$5 WHERE workflow_id=$1 AND tenant_id=$2' + userClause,
+        updateValues
       );
       if (updated.rowCount !== 1) {
         throw Object.assign(new Error('Unleased workflow write did not update its target row'), {
@@ -1405,7 +1423,7 @@ class PostgresWorkflowRepository {
     });
   }
 
-  async findByApprovalExecutionId({ executionId, tenantId = null, persistencePrincipal = null } = {}) {
+  async findByApprovalExecutionId({ executionId, tenantId = null, userId = null, persistencePrincipal = null } = {}) {
     if (!executionId) return null;
     const values = [String(executionId)];
     const effectiveTenant = tenantId ? tenantOrLocal(tenantId) : (persistencePrincipal?.tenantId || null);
@@ -1414,9 +1432,10 @@ class PostgresWorkflowRepository {
       values.push(effectiveTenant);
       tenantClause = ' AND tenant_id=' + '$' + values.length;
     }
-    if (persistencePrincipal) {
-      values.push(persistencePrincipal.ownerId);
-      tenantClause += " AND payload->>'userId'=" + '$' + values.length;
+    const scopedUserId = persistencePrincipal?.ownerId || userId || null;
+    if (scopedUserId) {
+      values.push(scopedUserId);
+      tenantClause += " AND COALESCE(payload->>'userId', payload->'metadata'->>'userId')=" + '$' + values.length;
     }
     return withPersistencePrincipal(this.db, persistencePrincipal, effectiveTenant, 'Workflow principal', async client => {
       const result = await client.query(
@@ -1438,12 +1457,10 @@ class PostgresWorkflowRepository {
         values.push(effectiveTenant);
         where = 'WHERE tenant_id=' + '$' + values.length;
       }
-      if (persistencePrincipal) {
-        values.push(persistencePrincipal.ownerId);
-        where += (where ? ' AND ' : 'WHERE ') + "payload->>'userId'=" + '$' + values.length;
-      } else if (userId) {
-        values.push(userId);
-        where += (where ? ' AND ' : 'WHERE ') + "payload->>'userId'=" + '$' + values.length;
+      const scopedUserId = persistencePrincipal?.ownerId || userId || null;
+      if (scopedUserId) {
+        values.push(scopedUserId);
+        where += (where ? ' AND ' : 'WHERE ') + "COALESCE(payload->>'userId', payload->'metadata'->>'userId')=" + '$' + values.length;
       }
       const result = await client.query('SELECT payload FROM workflows ' + where + ' ORDER BY updated_at DESC', values);
       return result.rows.map(row => row.payload);

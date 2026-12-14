@@ -105,19 +105,47 @@ class WorkflowExecutionCoordinator {
   async findApprovalBlockedWorkflow(executionId, persistencePrincipal = null) {
     if (!executionId || typeof this.workflowRepository?.findAll !== 'function') return null;
     const payload = typeof this.workflowRepository.findByApprovalExecutionId === 'function'
-      ? await this.workflowRepository.findByApprovalExecutionId({ executionId: String(executionId), tenantId: this.tenantId, ...(persistencePrincipal ? { persistencePrincipal } : {}) })
-      : (await this.workflowRepository.findAll({ tenantId: this.tenantId, ...(persistencePrincipal ? { persistencePrincipal } : {}) })).find(record =>
+      ? await this.workflowRepository.findByApprovalExecutionId({
+          executionId: String(executionId),
+          tenantId: this.tenantId,
+          ...(this.userId ? { userId: this.userId } : {}),
+          ...(persistencePrincipal ? { persistencePrincipal } : {})
+        })
+      : (await this.workflowRepository.findAll({
+          tenantId: this.tenantId,
+          ...(this.userId ? { userId: this.userId } : {}),
+          ...(persistencePrincipal ? { persistencePrincipal } : {})
+        })).find(record =>
           record?.tenantId === this.tenantId &&
           record?.metadata?.approvalBlocked === true &&
           String(record.metadata.approvalExecutionId || '') === String(executionId)
         );
-    return payload ? WorkflowInstance.fromJSON(payload) : null;
+    if (!payload) return null;
+    const workflowUserIds = [payload.userId, payload.metadata?.userId]
+      .filter(value => value !== null && value !== undefined && value !== '');
+    if (this.userId && (workflowUserIds.length === 0 ||
+        workflowUserIds.some(userId => String(userId) !== String(this.userId)))) {
+      throw Object.assign(new Error('Approval workflow ownership does not match the runtime user'), {
+        code: workflowUserIds.length === 0 ? 'WORKFLOW_USER_ID_MISSING' : 'WORKFLOW_USER_ID_MISMATCH',
+        workflowId: payload.workflowId
+      });
+    }
+    return WorkflowInstance.fromJSON(payload);
   }
 
   async persistApprovalWorkflow(instance, fromState = instance.state, persistencePrincipal = null) {
     if (typeof this.workflowRepository?.save !== 'function') {
       throw Object.assign(new Error('Durable workflow storage is required to reconcile approval'), {
         code: 'WORKFLOW_STORAGE_REQUIRED'
+      });
+    }
+    const workflowUserIds = [instance.userId, instance.metadata?.userId]
+      .filter(value => value !== null && value !== undefined && value !== '');
+    if (this.userId && (workflowUserIds.length === 0 ||
+        workflowUserIds.some(userId => String(userId) !== String(this.userId)))) {
+      throw Object.assign(new Error('Approval workflow ownership does not match the runtime user'), {
+        code: workflowUserIds.length === 0 ? 'WORKFLOW_USER_ID_MISSING' : 'WORKFLOW_USER_ID_MISMATCH',
+        workflowId: instance.workflowId
       });
     }
     // The workflow worker releases its lease while awaiting human approval.
@@ -128,10 +156,14 @@ class WorkflowExecutionCoordinator {
     }
     if (this.missionEventSink) {
       await this.missionEventSink.recordSnapshot(instance, 'approval_resolution', {
+        ...(this.userId ? { userId: this.userId } : {}),
         ...(persistencePrincipal ? { persistencePrincipal } : {})
       });
     } else {
-      await this.workflowRepository.save(instance, this.tenantId, persistencePrincipal ? { persistencePrincipal } : {});
+      await this.workflowRepository.save(instance, this.tenantId, {
+        ...(this.userId ? { userId: this.userId } : {}),
+        ...(persistencePrincipal ? { persistencePrincipal } : {})
+      });
     }
     return instance.toJSON();
   }

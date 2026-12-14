@@ -235,10 +235,11 @@ class WorkflowRepository {
     ) || null;
   }
 
-  findByApprovalExecutionId({ executionId, tenantId = null } = {}) {
+  findByApprovalExecutionId({ executionId, tenantId = null, userId = null } = {}) {
     if (!executionId) return null;
     return this.read().find(item =>
       (!tenantId || item.tenantId === tenantId) &&
+      (!userId || String(item.userId || item.metadata?.userId || '') === String(userId)) &&
       item.metadata?.approvalBlocked === true &&
       String(item.metadata.approvalExecutionId || '') === String(executionId)
     ) || null;

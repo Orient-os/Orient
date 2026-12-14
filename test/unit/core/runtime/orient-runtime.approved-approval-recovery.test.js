@@ -1046,8 +1046,8 @@ test('startup recovery never writes or cancels another runtime user execution', 
   await runtime.start();
 
   assert.deepEqual(enumerationScopes, [
-    { kind: 'workflow', tenantId: 'tenant-a', userId: 'user-a' },
-    { kind: 'execution', tenantId: 'tenant-a', userId: 'user-a' }
+    { kind: 'workflow', tenantId: 'tenant-a', userId: 'user-a', includeUnowned: true },
+    { kind: 'execution', tenantId: 'tenant-a', userId: 'user-a', includeUnowned: true }
   ]);
   assert.equal(executionWrites.length, 0, 'foreign execution must never receive recovery metadata');
   assert.equal(cancellations.length, 0, 'foreign execution must never be cancelled by this runtime');

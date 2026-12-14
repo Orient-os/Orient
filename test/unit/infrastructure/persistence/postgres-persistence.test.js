@@ -782,9 +782,9 @@ test('Postgres approval workflow lookup applies userId scope with the legacy met
     executionId: 'execution-legacy', tenantId: 'tenant-a', userId: 'user-a'
   });
   assert.deepEqual(found, legacy);
-  assert.match(db.calls[0].text, /approvalExecutionId/);
+  assert.match(db.calls[0].text, /COALESCE\(payload->>'userId', payload->'metadata'->>'userId'\)/);
   assert.match(db.calls[0].text, /tenant_id=\$2/);
-  assert.deepEqual(db.calls[0].values, ['execution-legacy', 'tenant-a']);
+  assert.deepEqual(db.calls[0].values, ['execution-legacy', 'tenant-a', 'user-a']);
 });
 
 
@@ -816,11 +816,12 @@ test('Postgres approval workflow lookup redacts a foreign workflow while reporti
     workflowId: 'workflow-user-b', tenantId: 'tenant-a', userId: 'user-b',
     state: 'WAITING', metadata: { userId: 'user-b', approvalBlocked: true, approvalExecutionId: 'execution-user-b' }
   };
-  const db = fakeDb([{ rows: [{ payload: foreign }], rowCount: 1 }]);
+  const db = fakeDb([{ rows: [{ payload: null, identity_failure_code: 'WORKFLOW_USER_ID_MISMATCH' }], rowCount: 1 }]);
   const repo = new PostgresWorkflowRepository(db);
   const result = await repo.findByApprovalExecutionId({
     executionId: 'execution-user-b', tenantId: 'tenant-a', userId: 'user-a'
   });
   assert.deepEqual(result, { identityFailureCode: 'WORKFLOW_USER_ID_MISMATCH' });
   assert.equal(JSON.stringify(result).includes('user-b'), false);
+  assert.match(db.calls[0].text, /CASE WHEN/);
 });

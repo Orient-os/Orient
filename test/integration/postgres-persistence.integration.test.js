@@ -1752,9 +1752,9 @@ test('PostgreSQL workflow repository enforces owner isolation for reads and writ
     assert.equal((await persistence.workflows.findByApprovalExecutionId({
       executionId: workflowId, tenantId, persistencePrincipal: ownerA
     })).workflowId, workflowId);
-    assert.equal(await persistence.workflows.findByApprovalExecutionId({
+    assert.deepEqual(await persistence.workflows.findByApprovalExecutionId({
       executionId: workflowId, tenantId, persistencePrincipal: ownerB
-    }), null);
+    }), { identityFailureCode: 'WORKFLOW_USER_ID_MISMATCH' });
 
     await assert.rejects(
       persistence.workflows.save({ ...instance, userId: 'owner-b' }, tenantId, { persistencePrincipal: ownerB }),

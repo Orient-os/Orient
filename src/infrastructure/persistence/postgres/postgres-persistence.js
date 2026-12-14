@@ -1440,23 +1440,29 @@ class PostgresWorkflowRepository {
     }
     const scopedUserId = persistencePrincipal?.ownerId || userId || null;
     return withPersistencePrincipal(this.db, persistencePrincipal, effectiveTenant, 'Workflow principal', async client => {
+      const userExpression = "COALESCE(payload->>'userId', payload->'metadata'->>'userId')";
+      const identityFailureExpression = scopedUserId
+        ? `CASE
+            WHEN ${userExpression} IS NULL THEN 'WORKFLOW_USER_ID_MISSING'
+            WHEN payload->>'userId' IS NOT NULL AND payload->>'userId' <> $${values.length + 1} THEN 'WORKFLOW_USER_ID_MISMATCH'
+            WHEN payload->'metadata'->>'userId' IS NOT NULL AND payload->'metadata'->>'userId' <> $${values.length + 1} THEN 'WORKFLOW_USER_ID_MISMATCH'
+            ELSE NULL
+          END`
+        : 'NULL::text';
+      const payloadExpression = scopedUserId
+        ? `CASE WHEN (${identityFailureExpression}) IS NULL THEN payload ELSE NULL END`
+        : 'payload';
+      if (scopedUserId) values.push(scopedUserId);
       const result = await client.query(
-        "SELECT payload FROM workflows WHERE payload->'metadata'->>'approvalBlocked'='true' " +
-        "AND payload->'metadata'->>'approvalExecutionId'=$1" + tenantClause +
-        ' ORDER BY updated_at DESC LIMIT 1',
+        `SELECT ${payloadExpression} AS payload, ${identityFailureExpression} AS identity_failure_code
+         FROM workflows WHERE payload->'metadata'->>'approvalBlocked'='true'
+         AND payload->'metadata'->>'approvalExecutionId'=$1${tenantClause}
+         ORDER BY updated_at DESC LIMIT 1`,
         values
       );
       if (!result.rows.length) return null;
-      const item = result.rows[0].payload;
-      if (!scopedUserId) return item;
-      const userIds = [item.userId, item.metadata?.userId]
-        .filter(value => value !== null && value !== undefined && value !== '');
-      const identityFailureCode = userIds.length === 0
-        ? 'WORKFLOW_USER_ID_MISSING'
-        : userIds.some(value => String(value) !== String(scopedUserId))
-          ? 'WORKFLOW_USER_ID_MISMATCH'
-          : null;
-      return identityFailureCode ? { identityFailureCode } : item;
+      const row = result.rows[0];
+      return row.identity_failure_code ? { identityFailureCode: row.identity_failure_code } : row.payload;
     });
   }
 

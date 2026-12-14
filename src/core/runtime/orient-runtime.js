@@ -1235,10 +1235,14 @@ class OrientRuntime {
     }
     const boundedLimit = Number.isInteger(limit) ? Math.max(1, Math.min(limit, 100)) : 100;
     const pending = await this.approvalService.listPending({ tenantId: this.tenantId, limit: boundedLimit, ...(persistencePrincipal ? { persistencePrincipal } : {}) });
-    const blocked = typeof this.persistence?.executions?.findAll === 'function'
-      ? await this.persistence.executions.findAll({ tenantId: this.tenantId, ...(persistencePrincipal ? { persistencePrincipal } : {}) })
-      : [];
     const ownerUserId = persistencePrincipal?.ownerId || this.userId;
+    const blocked = typeof this.persistence?.executions?.findAll === 'function'
+      ? await this.persistence.executions.findAll({
+          tenantId: this.tenantId,
+          ...(ownerUserId ? { userId: ownerUserId } : {}),
+          ...(persistencePrincipal ? { persistencePrincipal } : {})
+        })
+      : [];
     const blockedWorkflows = typeof this.workflowRepository?.findAll === 'function'
       ? await this.workflowRepository.findAll({
           tenantId: this.tenantId,

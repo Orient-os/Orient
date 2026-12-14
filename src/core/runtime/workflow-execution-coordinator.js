@@ -121,6 +121,11 @@ class WorkflowExecutionCoordinator {
           String(record.metadata.approvalExecutionId || '') === String(executionId)
         );
     if (!payload) return null;
+    if (payload.identityFailureCode) {
+      throw Object.assign(new Error('Approval workflow ownership does not match the runtime user'), {
+        code: payload.identityFailureCode
+      });
+    }
     const workflowUserIds = [payload.userId, payload.metadata?.userId]
       .filter(value => value !== null && value !== undefined && value !== '');
     if (this.userId && (workflowUserIds.length === 0 ||
@@ -130,7 +135,9 @@ class WorkflowExecutionCoordinator {
         workflowId: payload.workflowId
       });
     }
-    return WorkflowInstance.fromJSON(payload);
+    const instance = WorkflowInstance.fromJSON(payload);
+    if (!payload.userId && payload.metadata?.userId) instance.userId = payload.metadata.userId;
+    return instance;
   }
 
   async persistApprovalWorkflow(instance, fromState = instance.state, persistencePrincipal = null) {

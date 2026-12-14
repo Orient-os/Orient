@@ -108,15 +108,21 @@ class SqliteWorkflowRepository {
     ];
     const values = [String(executionId)];
     if (tenantId) { clauses.push('tenant_id=?'); values.push(tenantId); }
-    if (userId) {
-      clauses.push("COALESCE(json_extract(payload, '$.userId'), json_extract(payload, '$.metadata.userId'))=?");
-      values.push(userId);
-    }
     const rows = this.db.query(
       'SELECT payload FROM workflows WHERE ' + clauses.join(' AND ') + ' ORDER BY updated_at DESC LIMIT 1;',
       values
     );
-    return rows.length ? JSON.parse(rows[0].payload) : null;
+    if (!rows.length) return null;
+    const item = JSON.parse(rows[0].payload);
+    if (!userId) return item;
+    const userIds = [item.userId, item.metadata?.userId]
+      .filter(value => value !== null && value !== undefined && value !== '');
+    const identityFailureCode = userIds.length === 0
+      ? 'WORKFLOW_USER_ID_MISSING'
+      : userIds.some(value => String(value) !== String(userId))
+        ? 'WORKFLOW_USER_ID_MISMATCH'
+        : null;
+    return identityFailureCode ? { identityFailureCode } : item;
   }
 
   findPendingPublications({ tenantId = null, limit = 100 } = {}) {

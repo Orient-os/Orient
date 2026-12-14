@@ -526,6 +526,35 @@ class OrientRuntime {
           }
         }
         let existing = candidates.get(executionId);
+        if (challenge && typeof this.workflowRepository?.findByApprovalExecutionId === 'function') {
+          const linkedWorkflow = await this.workflowRepository.findByApprovalExecutionId({
+            executionId, tenantId: this.tenantId, userId: this.userId
+          });
+          if (linkedWorkflow?.identityFailureCode) {
+            const code = linkedWorkflow.identityFailureCode === 'WORKFLOW_USER_ID_MISSING'
+              ? 'APPROVAL_RESUME_WORKFLOW_USER_ID_MISSING'
+              : 'APPROVAL_RESUME_WORKFLOW_USER_ID_MISMATCH';
+            existing = {
+              ...(existing || {}),
+              executionId,
+              approvalId: challenge.data.approvalId,
+              workflow: null,
+              workflowIdentityFailure: { code },
+              recoveryError: Object.assign(new Error('Linked approval workflow ownership could not be verified'), {
+                code, executionId
+              })
+            };
+            candidates.set(executionId, existing);
+            this.approvalRecoveryFailure = code;
+          } else if (linkedWorkflow) {
+            if (existing?.workflowIdentityFailure?.code === 'APPROVAL_RESUME_WORKFLOW_NOT_IN_USER_SCOPE') {
+              existing.recoveryError = null;
+              existing.workflowIdentityFailure = null;
+            }
+            existing = { ...(existing || {}), executionId, workflow: linkedWorkflow };
+            candidates.set(executionId, existing);
+          }
+        }
         const checkpointWorkflowId = String(
           execution.workflowId || execution.metadata?.workflowId ||
           snapshot?.workflowId || snapshot?.metadata?.workflowId || ''
@@ -574,7 +603,7 @@ class OrientRuntime {
 
         const approvalId = challenge.data.approvalId;
         if (existing) existing.execution = execution;
-        if (existing && existing.approvalId !== approvalId) {
+        if (existing?.approvalId && existing.approvalId !== approvalId) {
           existing.recoveryError = Object.assign(new Error('Workflow and execution checkpoints disagree about the active approval challenge'), {
             code: 'APPROVAL_RESUME_CHALLENGE_MISMATCH',
             executionId
@@ -1173,7 +1202,11 @@ class OrientRuntime {
             await this.persistence.executions.requestCancellation(
               options.executionId,
               'approval_expired',
-              { tenantId: options.tenantId || this.tenantId, ...(options.persistencePrincipal ? { persistencePrincipal: options.persistencePrincipal } : {}) }
+              {
+                tenantId: options.tenantId || this.tenantId,
+                userId: this.userId,
+                ...(options.persistencePrincipal ? { persistencePrincipal: options.persistencePrincipal } : {})
+              }
             );
           }
           await this.workflowExecutionCoordinator.expireApprovalWorkflow(

@@ -241,12 +241,20 @@ class WorkflowRepository {
 
   findByApprovalExecutionId({ executionId, tenantId = null, userId = null } = {}) {
     if (!executionId) return null;
-    return this.read().find(item =>
-      (!tenantId || item.tenantId === tenantId) &&
-      (!userId || String(item.userId || item.metadata?.userId || '') === String(userId)) &&
-      item.metadata?.approvalBlocked === true &&
-      String(item.metadata.approvalExecutionId || '') === String(executionId)
-    ) || null;
+    const item = this.read().find(record =>
+      (!tenantId || record.tenantId === tenantId) &&
+      record.metadata?.approvalBlocked === true &&
+      String(record.metadata.approvalExecutionId || '') === String(executionId)
+    );
+    if (!item || !userId) return item || null;
+    const userIds = [item.userId, item.metadata?.userId]
+      .filter(value => value !== null && value !== undefined && value !== '');
+    const identityFailureCode = userIds.length === 0
+      ? 'WORKFLOW_USER_ID_MISSING'
+      : userIds.some(value => String(value) !== String(userId))
+        ? 'WORKFLOW_USER_ID_MISMATCH'
+        : null;
+    return identityFailureCode ? { identityFailureCode } : item;
   }
 
   findAll({ tenantId = null, userId = null, includeUnowned = false } = {}) {

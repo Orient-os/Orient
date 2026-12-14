@@ -1439,10 +1439,6 @@ class PostgresWorkflowRepository {
       tenantClause = ' AND tenant_id=' + '$' + values.length;
     }
     const scopedUserId = persistencePrincipal?.ownerId || userId || null;
-    if (scopedUserId) {
-      values.push(scopedUserId);
-      tenantClause += " AND COALESCE(payload->>'userId', payload->'metadata'->>'userId')=" + '$' + values.length;
-    }
     return withPersistencePrincipal(this.db, persistencePrincipal, effectiveTenant, 'Workflow principal', async client => {
       const result = await client.query(
         "SELECT payload FROM workflows WHERE payload->'metadata'->>'approvalBlocked'='true' " +
@@ -1450,7 +1446,17 @@ class PostgresWorkflowRepository {
         ' ORDER BY updated_at DESC LIMIT 1',
         values
       );
-      return result.rows.length ? result.rows[0].payload : null;
+      if (!result.rows.length) return null;
+      const item = result.rows[0].payload;
+      if (!scopedUserId) return item;
+      const userIds = [item.userId, item.metadata?.userId]
+        .filter(value => value !== null && value !== undefined && value !== '');
+      const identityFailureCode = userIds.length === 0
+        ? 'WORKFLOW_USER_ID_MISSING'
+        : userIds.some(value => String(value) !== String(scopedUserId))
+          ? 'WORKFLOW_USER_ID_MISMATCH'
+          : null;
+      return identityFailureCode ? { identityFailureCode } : item;
     });
   }
 

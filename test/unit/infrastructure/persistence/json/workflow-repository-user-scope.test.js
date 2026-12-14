@@ -72,6 +72,42 @@ test('JSON workflow enumeration includes unowned rows for fail-closed recovery w
 });
 
 
+
+test('JSON workflow identity treats an empty top-level userId as missing and falls back to metadata', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-json-workflow-empty-user-'));
+  try {
+    const repository = new WorkflowRepository(path.join(root, 'workflows.json'));
+    for (const item of [
+      { workflowId: 'empty-top-level', userId: '', metadata: { userId: 'user-a', approvalBlocked: true, approvalExecutionId: 'execution-empty' } },
+      { workflowId: 'null-top-level', userId: null, metadata: { userId: 'user-a', approvalBlocked: true, approvalExecutionId: 'execution-null' } },
+      { workflowId: 'missing-top-level', metadata: { userId: 'user-a', approvalBlocked: true, approvalExecutionId: 'execution-missing' } },
+      { workflowId: 'conflicting', userId: 'user-b', metadata: { userId: 'user-a', approvalBlocked: true, approvalExecutionId: 'execution-conflict' } },
+      { workflowId: 'both-empty', userId: '', metadata: { userId: '', approvalBlocked: true, approvalExecutionId: 'execution-unowned' } },
+      { workflowId: 'both-missing', metadata: { approvalBlocked: true, approvalExecutionId: 'execution-unowned-missing' } }
+    ]) repository.save({ ...item, tenantId: 'tenant-a', state: 'WAITING' }, 'tenant-a');
+
+    assert.deepEqual(
+      repository.findAll({ tenantId: 'tenant-a', userId: 'user-a' }).map(item => item.workflowId).sort(),
+      ['empty-top-level', 'missing-top-level', 'null-top-level']
+    );
+    assert.deepEqual(
+      repository.findAll({ tenantId: 'tenant-a', userId: 'user-a', includeUnowned: true }).map(item => item.workflowId).sort(),
+      ['both-empty', 'both-missing', 'empty-top-level', 'missing-top-level', 'null-top-level']
+    );
+    assert.equal(repository.findByApprovalExecutionId({
+      executionId: 'execution-empty', tenantId: 'tenant-a', userId: 'user-a'
+    })?.workflowId, 'empty-top-level');
+    assert.deepEqual(repository.findByApprovalExecutionId({
+      executionId: 'execution-empty', tenantId: 'tenant-a', userId: 'user-b'
+    }), { identityFailureCode: 'WORKFLOW_USER_ID_MISMATCH' });
+    assert.deepEqual(repository.findByApprovalExecutionId({
+      executionId: 'execution-unowned', tenantId: 'tenant-a', userId: 'user-a'
+    }), { identityFailureCode: 'WORKFLOW_USER_ID_MISSING' });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('JSON execution userId-scoped update refuses an unowned execution', () => {
   const ExecutionRepository = require('../../../../../src/infrastructure/persistence/json/execution.repository');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-json-execution-user-scope-'));

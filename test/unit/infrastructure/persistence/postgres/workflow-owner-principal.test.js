@@ -102,6 +102,37 @@ test('owner principal cannot write a workflow for a different owner or tenant', 
   assert.equal(h.transactions, 0);
 });
 
+
+test('PostgreSQL workflow owner filters normalize empty top-level userId before legacy fallback', async () => {
+  const calls = [];
+  const payload = {
+    workflowId: 'workflow-legacy-empty', tenantId: 'tenant-a', userId: '',
+    state: 'WAITING', metadata: { userId: 'owner-a', approvalBlocked: true, approvalExecutionId: 'execution-empty' }
+  };
+  const db = {
+    async query(sql, values = []) {
+      calls.push({ sql, values });
+      if (sql.includes('approvalExecutionId')) {
+        return { rows: [{ payload, identity_failure_code: null }], rowCount: 1 };
+      }
+      return { rows: [{ payload }], rowCount: 1 };
+    }
+  };
+  const repo = new PostgresWorkflowRepository(db);
+
+  const rows = await repo.findAll({ tenantId: 'tenant-a', userId: 'owner-a' });
+  assert.deepEqual(rows, [payload]);
+  assert.match(calls[0].sql, /COALESCE\(NULLIF\(payload->>'userId',\s*''\),\s*NULLIF\(payload->'metadata'->>'userId',\s*''\)\)/);
+  assert.deepEqual(calls[0].values, ['tenant-a', 'owner-a']);
+
+  const found = await repo.findByApprovalExecutionId({
+    executionId: 'execution-empty', tenantId: 'tenant-a', userId: 'owner-a'
+  });
+  assert.deepEqual(found, payload);
+  assert.match(calls[1].sql, /COALESCE\(NULLIF\(payload->>'userId',\s*''\),\s*NULLIF\(payload->'metadata'->>'userId',\s*''\)\)/);
+  assert.deepEqual(calls[1].values, ['execution-empty', 'tenant-a', 'owner-a']);
+});
+
 function hPayload() {
   return { workflowId: 'workflow-a', tenantId: 'tenant-a', userId: 'owner-a', state: 'WAITING' };
 }

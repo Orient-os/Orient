@@ -825,3 +825,27 @@ test('Postgres approval workflow lookup redacts a foreign workflow while reporti
   assert.equal(JSON.stringify(result).includes('user-b'), false);
   assert.match(db.calls[0].text, /CASE WHEN/);
 });
+
+
+test('Postgres cancellation fallback stores the write failure separately from the original recovery reason', async () => {
+  const updated = {
+    executionId: 'execution-a', userId: 'user-a', status: 'running',
+    cancellationRequested: true,
+    cancellationReason: 'approval_recovery_blocked:APPROVAL_STORE_READ_FAILED',
+    metadata: { tenantId: 'tenant-a', userId: 'user-a', approvalRecoveryWriteFailureCode: 'EXECUTION_WRITE_FAILED' }
+  };
+  const db = fakeDb([{ rows: [{ payload: updated }], rowCount: 1 }]);
+  const repo = new PostgresExecutionRepository(db);
+  const result = await repo.requestCancellation(
+    'execution-a',
+    'approval_recovery_blocked:APPROVAL_STORE_READ_FAILED',
+    { tenantId: 'tenant-a', userId: 'user-a', recoveryWriteFailureCode: 'EXECUTION_WRITE_FAILED' }
+  );
+  assert.equal(result.metadata.approvalRecoveryWriteFailureCode, 'EXECUTION_WRITE_FAILED');
+  assert.match(db.calls[0].text, /approvalRecoveryWriteFailureCode/);
+  assert.deepEqual(db.calls[0].values.slice(0, 3), [
+    'execution-a', 'tenant-a', 'approval_recovery_blocked:APPROVAL_STORE_READ_FAILED'
+  ]);
+  assert.equal(db.calls[0].values[4], 'EXECUTION_WRITE_FAILED');
+  assert.equal(db.calls[0].values[5], 'user-a');
+});

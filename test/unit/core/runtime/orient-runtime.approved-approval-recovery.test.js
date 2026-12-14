@@ -482,9 +482,13 @@ test('failed recovery block metadata write falls back to durable cancellation an
     executions: {
       async findAll() { return [{ ...execution, metadata: { ...execution.metadata } }]; },
       async update() { throw Object.assign(new Error('execution metadata write failed'), { code: 'EXECUTION_STORAGE_WRITE_FAILED' }); },
-      async requestCancellation(_id, reason) {
+      async requestCancellation(_id, reason, { recoveryWriteFailureCode } = {}) {
         execution.cancellationRequested = true;
         execution.cancellationReason = reason;
+        execution.metadata = {
+          ...execution.metadata,
+          ...(recoveryWriteFailureCode ? { approvalRecoveryWriteFailureCode: recoveryWriteFailureCode } : {})
+        };
         return { ...execution, metadata: { ...execution.metadata } };
       }
     },
@@ -508,7 +512,7 @@ test('failed recovery block metadata write falls back to durable cancellation an
 
   await assert.doesNotReject(runtime.start());
   assert.equal(execution.cancellationRequested, true);
-  assert.match(execution.cancellationReason, /^approval_recovery_blocked:EXECUTION_STORAGE_WRITE_FAILED$/);
+  assert.match(execution.cancellationReason, /^approval_recovery_blocked:APPROVAL_STORE_READ_FAILED$/);
 
   const restarted = fixture(shared);
   restarted.persistence = persistence;
@@ -519,7 +523,8 @@ test('failed recovery block metadata write falls back to durable cancellation an
   const inbox = await restarted.listPendingApprovals({ limit: 10 });
   assert.equal(inbox.length, 1);
   assert.equal(inbox[0].recoveryBlocked, true);
-  assert.equal(inbox[0].recoveryReason, 'EXECUTION_STORAGE_WRITE_FAILED');
+  assert.equal(inbox[0].recoveryReason, 'APPROVAL_STORE_READ_FAILED');
+  assert.equal(inbox[0].recoveryWriteFailureCode, 'EXECUTION_STORAGE_WRITE_FAILED');
 });
 
 
@@ -848,14 +853,16 @@ test('failed execution recovery-block write must cancel execution even when work
           code: 'EXECUTION_BLOCK_WRITE_FAILED'
         });
       },
-      async requestCancellation(executionId, reason, { tenantId } = {}) {
+      async requestCancellation(executionId, reason, { tenantId, recoveryWriteFailureCode } = {}) {
         assert.equal(executionId, 'execution-a');
-        assert.equal(reason, 'approval_recovery_blocked:EXECUTION_BLOCK_WRITE_FAILED');
+        assert.equal(reason, 'approval_recovery_blocked:APPROVAL_STORE_READ_FAILED');
         assert.equal(tenantId, 'tenant-a');
+        assert.equal(recoveryWriteFailureCode, 'EXECUTION_BLOCK_WRITE_FAILED');
         execution = {
           ...execution,
           cancellationRequested: true,
-          cancellationReason: reason
+          cancellationReason: reason,
+          metadata: { ...execution.metadata, approvalRecoveryWriteFailureCode: recoveryWriteFailureCode }
         };
         return execution;
       }
@@ -900,7 +907,7 @@ test('failed execution recovery-block write must cancel execution even when work
     resumeCalls: shared.resumeCalls
   }, {
     cancellationRequested: true,
-    cancellationReason: 'approval_recovery_blocked:EXECUTION_BLOCK_WRITE_FAILED',
+    cancellationReason: 'approval_recovery_blocked:APPROVAL_STORE_READ_FAILED',
     workflowRecoveryStatus: 'recovery_blocked',
     approvalRecoveryFailure: 'EXECUTION_BLOCK_WRITE_FAILED',
     resumeCalls: 0

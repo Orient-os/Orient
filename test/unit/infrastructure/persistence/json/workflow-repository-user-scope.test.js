@@ -80,3 +80,25 @@ test('JSON execution userId-scoped update refuses an unowned execution', () => {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+
+test('JSON cancellation fallback preserves the recovery reason and stores write failure separately', () => {
+  const ExecutionRepository = require('../../../../../src/infrastructure/persistence/json/execution.repository');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-json-recovery-cancel-'));
+  try {
+    const repository = new ExecutionRepository(path.join(root, 'executions.json'));
+    repository.insert({
+      executionId: 'execution-a', userId: 'user-a', status: 'running',
+      metadata: { tenantId: 'tenant-a', userId: 'user-a' }
+    }, { tenantId: 'tenant-a' });
+    const updated = repository.requestCancellation(
+      'execution-a',
+      'approval_recovery_blocked:APPROVAL_STORE_READ_FAILED',
+      { tenantId: 'tenant-a', userId: 'user-a', recoveryWriteFailureCode: 'EXECUTION_WRITE_FAILED' }
+    );
+    assert.equal(updated.cancellationReason, 'approval_recovery_blocked:APPROVAL_STORE_READ_FAILED');
+    assert.equal(updated.metadata.approvalRecoveryWriteFailureCode, 'EXECUTION_WRITE_FAILED');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

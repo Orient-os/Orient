@@ -1156,6 +1156,7 @@ test('startup does not resume a user execution when its linked workflow is filte
 test('owner approval inbox exposes recovery failures that could not be persisted to an owned record', async () => {
   const shared = state();
   const runtime = fixture(shared, 'local');
+  runtime.approvalService = { listPending: async () => [] };
   runtime.approvalRecoveryFailure = 'APPROVAL_RESUME_WORKFLOW_USER_ID_MISSING';
   runtime.persistence.executions.findAll = async () => [];
   runtime.workflowRepository.findAll = async () => [];

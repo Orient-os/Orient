@@ -749,10 +749,16 @@ class OrientRuntime {
       recovered += 1;
       } catch (recoveryError) {
         try {
-          await this.#markApprovalRecoveryBlocked(candidate, recoveryError);
+          const outcome = await this.#markApprovalRecoveryBlocked(candidate, recoveryError);
+          if (!outcome.persisted || outcome.writeFailureCode) {
+            this.approvalRecoveryFailure = outcome.writeFailureCode ||
+              candidate.workflowIdentityFailure?.code || candidate.recoveryError?.code ||
+              'APPROVAL_RECOVERY_BLOCK_PERSIST_FAILED';
+          }
         } catch (markError) {
-          this.approvalRecoveryFailure = candidate.workflowIdentityFailure?.code ||
-            candidate.recoveryError?.code || markError?.code || 'APPROVAL_RECOVERY_BLOCK_PERSIST_FAILED';
+          this.approvalRecoveryFailure = markError?.code ||
+            candidate.workflowIdentityFailure?.code || candidate.recoveryError?.code ||
+            'APPROVAL_RECOVERY_BLOCK_PERSIST_FAILED';
         }
       }
     }
@@ -763,7 +769,6 @@ class OrientRuntime {
     const code = /^[A-Z0-9_]{1,100}$/.test(String(error?.code || ''))
       ? String(error.code)
       : 'APPROVAL_RESUME_RECOVERY_FAILED';
-    this.approvalRecoveryFailure = code;
     const recovery = {
       status: 'recovery_blocked',
       reason: { code },
@@ -796,7 +801,6 @@ class OrientRuntime {
         }
       } catch (error) {
         executionWriteError = error;
-        this.approvalRecoveryFailure = error?.code || 'APPROVAL_RECOVERY_EXECUTION_WRITE_FAILED';
       }
     }
     let workflowWriteError = null;
@@ -811,7 +815,7 @@ class OrientRuntime {
         workflowWriteError = error;
       }
     }
-    const cancellationCode = executionWriteError?.code || code;
+    const cancellationCode = code;
     if (executionWriteError && executionId && typeof this.persistence?.executions?.requestCancellation === 'function') {
       const cancellation = await this.persistence.executions.requestCancellation(
         executionId,
@@ -834,7 +838,10 @@ class OrientRuntime {
       persisted = Boolean(cancellation?.cancellationRequested);
     }
     if (workflowWriteError) throw workflowWriteError;
-    return persisted;
+    return {
+      persisted,
+      writeFailureCode: executionWriteError?.code || null
+    };
   }
 
   persistEvents(context, persistencePrincipal = null) {
@@ -1277,10 +1284,26 @@ class OrientRuntime {
       }));
     const seen = new Set((Array.isArray(pending) ? pending : []).map(item => String(item.executionId || '')));
     for (const item of blockedItems) seen.add(item.executionId);
+    const visibleRecoveryReasons = new Set([
+      ...blockedItems.map(item => item.recoveryReason),
+      ...workflowBlockedItems.map(item => item.recoveryReason)
+    ]);
+    const recoveryDiagnostic = this.approvalRecoveryFailure &&
+      !visibleRecoveryReasons.has(this.approvalRecoveryFailure)
+      ? [{
+          executionId: 'runtime-recovery-diagnostic',
+          tool: 'استعادة الموافقات',
+          capability: 'recovery',
+          recoveryBlocked: true,
+          recoveryReason: this.approvalRecoveryFailure,
+          summary: null
+        }]
+      : [];
     return [
       ...(Array.isArray(pending) ? pending : []),
       ...blockedItems,
-      ...workflowBlockedItems.filter(item => !seen.has(item.executionId))
+      ...workflowBlockedItems.filter(item => !seen.has(item.executionId)),
+      ...recoveryDiagnostic
     ].slice(0, boundedLimit);
   }
 

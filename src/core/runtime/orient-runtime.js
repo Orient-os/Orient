@@ -630,8 +630,7 @@ class OrientRuntime {
             });
           }
           await this.persistence.executions.requestCancellation(executionId, 'approval_expired', {
-            tenantId: this.tenantId,
-            userId: this.userId
+            tenantId: this.tenantId
           });
           if (currentWorkflow) {
             const expiredWorkflow = await this.workflowExecutionCoordinator.expireApprovalWorkflow(executionId, approvalId);

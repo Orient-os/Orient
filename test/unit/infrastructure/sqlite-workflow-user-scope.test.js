@@ -28,3 +28,26 @@ test('SQLite workflow save rejects a userId-scoped update to a foreign workflow'
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+
+test('SQLite workflow finders consistently include legacy metadata.userId records', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-sqlite-workflow-legacy-user-'));
+  const persistence = new SqlitePersistence({ filePath: path.join(directory, 'orient.db') });
+  try {
+    persistence.workflows.save({
+      workflowId: 'workflow-legacy-user', tenantId: 'tenant-a', state: 'WAITING',
+      metadata: { userId: 'user-a', approvalBlocked: true, approvalExecutionId: 'execution-legacy' }
+    }, 'tenant-a');
+    assert.equal(persistence.workflows.findAll({ tenantId: 'tenant-a', userId: 'user-a' }).length, 1);
+    assert.equal(persistence.workflows.findAll({ tenantId: 'tenant-a', userId: 'user-b' }).length, 0);
+    assert.equal(persistence.workflows.findByApprovalExecutionId({
+      executionId: 'execution-legacy', tenantId: 'tenant-a', userId: 'user-a'
+    })?.workflowId, 'workflow-legacy-user');
+    assert.equal(persistence.workflows.findByApprovalExecutionId({
+      executionId: 'execution-legacy', tenantId: 'tenant-a', userId: 'user-b'
+    }), null);
+  } finally {
+    persistence.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});

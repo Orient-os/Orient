@@ -1164,7 +1164,9 @@ class PostgresWorkflowRepository {
     }
     return this.db.transaction(async client => {
       let current = await client.query(
-        'SELECT payload FROM workflows WHERE workflow_id=$1 AND tenant_id=$2 FOR UPDATE',
+        userId
+          ? 'SELECT payload FROM workflows WHERE workflow_id=$1 AND tenant_id=$2 FOR UPDATE'
+          : 'SELECT workflow_id FROM workflows WHERE workflow_id=$1 AND tenant_id=$2 FOR UPDATE',
         [item.workflowId, effectiveTenant]
       );
       if (current.rowCount === 1 && userId) {

@@ -600,7 +600,7 @@ test('Postgres principal-scoped reads derive a non-local tenant and reject an ex
 
   await executions.findAll({ persistencePrincipal: principal });
   assert.deepEqual(db.calls[0].values, ['tenant-a', 'owner-a']);
-  assert.match(db.calls[0].text, /WHERE tenant_id=\$1 AND payload->>'userId'=\$2/);
+  assert.match(db.calls[0].text, /WHERE tenant_id=\$1 AND COALESCE\(payload->>'userId', payload->'metadata'->>'userId'\)=\$2/);
 
   await assert.rejects(
     executions.findById('exec-other', { tenantId: 'tenant-b', persistencePrincipal: principal }),

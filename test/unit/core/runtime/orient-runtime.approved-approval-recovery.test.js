@@ -600,7 +600,8 @@ test('workflow recovery blocks when its execution checkpoint belongs to a differ
   await assert.doesNotReject(runtime.start());
 
   assert.equal(shared.resumeCalls, 0, 'a workflow must not resume when its checkpoint identity conflicts');
-  assert.equal(shared.workflow.metadata.recovery?.status, undefined, 'foreign workflow state must remain untouched');
+  assert.equal(shared.workflow.metadata.recovery?.status, 'recovery_blocked');
+  assert.equal(shared.workflow.metadata.recovery?.reason?.code, 'APPROVAL_RESUME_EXECUTION_USER_ID_MISMATCH');
 });
 
 
@@ -1081,6 +1082,7 @@ test('recovery records an identity-mismatched workflow against its owned executi
 
 test('expired approval cancellation carries the current runtime user scope', async () => {
   const shared = state();
+  shared.approval.decision = { status: 'approved', actorId: 'owner-a' };
   shared.workflow.userId = 'user-a';
   shared.workflow.metadata.userId = 'user-a';
   const runtime = fixture(shared, 'user-a');

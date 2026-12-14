@@ -67,3 +67,5 @@ User-scoped workflow reads and recovery writes use one compatibility rule in JSO
 4. Approval-workflow lookup, workflow enumeration, and workflow save apply the same scope. PostgreSQL uses the same `COALESCE(payload.userId, payload.metadata.userId)` expression used by the JSON and SQLite fallback behavior.
 
 A Runtime recovery candidate with missing or mismatched workflow, execution, or checkpoint identity is blocked at candidate construction. A foreign workflow is never mutated. When the execution belongs to the current Runtime user, its durable recovery metadata records the identity failure and the owner inbox exposes the reason.
+
+Recovery enumeration includes records owned by the current user and records with no user identity, but never records explicitly owned by another user. Unowned records are included only so recovery can fail closed and report an identity failure; they are not treated as owned. Execution records linked to a workflow that is not visible in the current user scope are blocked rather than resumed as standalone executions.

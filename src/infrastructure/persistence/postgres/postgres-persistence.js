@@ -86,14 +86,15 @@ async function withPersistencePrincipal(db, persistencePrincipal, tenantId, labe
 class PostgresExecutionRepository {
   constructor(db) { this.db = db; }
 
-  async findById(executionId, { tenantId = null, persistencePrincipal = null } = {}) {
+  async findById(executionId, { tenantId = null, userId = null, persistencePrincipal = null } = {}) {
     const effectiveTenant = resolveTenantId(tenantId, persistencePrincipal);
     return withPersistencePrincipal(this.db, persistencePrincipal, effectiveTenant, 'Execution principal', async client => {
       const values = effectiveTenant ? [executionId, effectiveTenant] : [executionId];
       let where = effectiveTenant ? 'AND tenant_id=$2' : '';
-      if (persistencePrincipal) {
-        values.push(persistencePrincipal.ownerId);
-        where += ' AND payload->>\'userId\'=$' + values.length;
+      const scopedUserId = persistencePrincipal?.ownerId || userId || null;
+      if (scopedUserId) {
+        values.push(scopedUserId);
+        where += " AND COALESCE(payload->>'userId', payload->'metadata'->>'userId')=$" + values.length;
       }
       const result = await client.query(
         `SELECT payload FROM executions WHERE execution_id=$1 ${where} LIMIT 1`,
@@ -103,17 +104,18 @@ class PostgresExecutionRepository {
     });
   }
 
-  async findAll({ tenantId = null, userId = null, persistencePrincipal = null } = {}) {
+  async findAll({ tenantId = null, userId = null, includeUnowned = false, persistencePrincipal = null } = {}) {
     const effectiveTenant = resolveTenantId(tenantId, persistencePrincipal);
     return withPersistencePrincipal(this.db, persistencePrincipal, effectiveTenant, 'Execution principal', async client => {
       const values = effectiveTenant ? [effectiveTenant] : [];
       let where = effectiveTenant ? 'WHERE tenant_id=$1' : '';
-      if (persistencePrincipal) {
-        values.push(persistencePrincipal.ownerId);
-        where += (where ? ' AND ' : 'WHERE ') + "COALESCE(payload->>'userId', payload->'metadata'->>'userId')=$" + values.length;
-      } else if (userId) {
-        values.push(userId);
-        where += (where ? ' AND ' : 'WHERE ') + "COALESCE(payload->>'userId', payload->'metadata'->>'userId')=$" + values.length;
+      const scopedUserId = persistencePrincipal?.ownerId || userId || null;
+      if (scopedUserId) {
+        values.push(scopedUserId);
+        const userExpression = "COALESCE(payload->>'userId', payload->'metadata'->>'userId')";
+        const includeUnknown = includeUnowned && !persistencePrincipal;
+        where += (where ? ' AND ' : 'WHERE ') +
+          (includeUnknown ? '(' + userExpression + '=$' + values.length + ' OR ' + userExpression + ' IS NULL)' : userExpression + '=$' + values.length);
       }
       const result = await client.query(
         'SELECT payload FROM executions ' + where + ' ORDER BY updated_at DESC',
@@ -204,7 +206,7 @@ class PostgresExecutionRepository {
     }
     return withPersistencePrincipal(this.db, persistencePrincipal, effectiveTenant, 'Execution principal', async client => {
       const scopedUserId = persistencePrincipal?.ownerId || userId || null;
-      const ownerClause = scopedUserId ? " AND payload->>'userId'=$3" : '';
+      const ownerClause = scopedUserId ? " AND COALESCE(payload->>'userId', payload->'metadata'->>'userId')=$3" : '';
       const values = scopedUserId ? [executionId, effectiveTenant, scopedUserId] : [executionId, effectiveTenant];
       const selected = await client.query(
         'SELECT payload FROM executions WHERE execution_id=$1 AND tenant_id=$2' + ownerClause + ' LIMIT 1',
@@ -230,7 +232,7 @@ class PostgresExecutionRepository {
         updatedAt: new Date().toISOString()
       };
       const updateValues = [executionId, effectiveTenant, updated, updated.updatedAt, patch.status || ''];
-      const updateOwnerClause = scopedUserId ? ' AND payload->>\'userId\'=$6' : '';
+      const updateOwnerClause = scopedUserId ? " AND COALESCE(payload->>'userId', payload->'metadata'->>'userId')=$6" : '';
       if (scopedUserId) updateValues.push(scopedUserId);
       const result = await client.query(
         `UPDATE executions
@@ -269,7 +271,7 @@ class PostgresExecutionRepository {
     const updatedAt = new Date().toISOString();
     return withPersistencePrincipal(this.db, persistencePrincipal, effectiveTenant, 'Execution principal', async client => {
       const scopedUserId = persistencePrincipal?.ownerId || userId || null;
-      const ownerClause = scopedUserId ? " AND payload->>'userId'=$5" : '';
+      const ownerClause = scopedUserId ? " AND COALESCE(payload->>'userId', payload->'metadata'->>'userId')=$5" : '';
       const values = [
         executionId,
         effectiveTenant,
@@ -293,7 +295,7 @@ class PostgresExecutionRepository {
       if (result.rows.length) return result.rows[0].payload;
       const latest = await client.query(
         'SELECT payload FROM executions WHERE execution_id=$1 AND tenant_id=$2' +
-        (scopedUserId ? " AND payload->>'userId'=$3" : '') + ' LIMIT 1',
+        (scopedUserId ? " AND COALESCE(payload->>'userId', payload->'metadata'->>'userId')=$3" : '') + ' LIMIT 1',
         scopedUserId ? [executionId, effectiveTenant, scopedUserId] : [executionId, effectiveTenant]
       );
       return latest.rows.length ? latest.rows[0].payload : null;
@@ -1452,7 +1454,7 @@ class PostgresWorkflowRepository {
     });
   }
 
-  async findAll({ tenantId = null, userId = null, persistencePrincipal = null } = {}) {
+  async findAll({ tenantId = null, userId = null, includeUnowned = false, persistencePrincipal = null } = {}) {
     const effectiveTenant = tenantId ? tenantOrLocal(tenantId) : (persistencePrincipal?.tenantId || null);
     return withPersistencePrincipal(this.db, persistencePrincipal, effectiveTenant, 'Workflow principal', async client => {
       const values = [];
@@ -1464,7 +1466,10 @@ class PostgresWorkflowRepository {
       const scopedUserId = persistencePrincipal?.ownerId || userId || null;
       if (scopedUserId) {
         values.push(scopedUserId);
-        where += (where ? ' AND ' : 'WHERE ') + "COALESCE(payload->>'userId', payload->'metadata'->>'userId')=" + '$' + values.length;
+        const userExpression = "COALESCE(payload->>'userId', payload->'metadata'->>'userId')";
+        const includeUnknown = includeUnowned && !persistencePrincipal;
+        where += (where ? ' AND ' : 'WHERE ') +
+          (includeUnknown ? '(' + userExpression + '=$' + values.length + ' OR ' + userExpression + ' IS NULL)' : userExpression + '=$' + values.length);
       }
       const result = await client.query('SELECT payload FROM workflows ' + where + ' ORDER BY updated_at DESC', values);
       return result.rows.map(row => row.payload);

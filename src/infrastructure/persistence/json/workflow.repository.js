@@ -249,9 +249,15 @@ class WorkflowRepository {
     ) || null;
   }
 
-  findAll({ tenantId = null, userId = null } = {}) {
-    return this.read().filter(item => (!tenantId || item.tenantId === tenantId) &&
-      (!userId || String(item.userId || item.metadata?.userId || '') === String(userId)));
+  findAll({ tenantId = null, userId = null, includeUnowned = false } = {}) {
+    return this.read().filter(item => {
+      if (tenantId && item.tenantId !== tenantId) return false;
+      if (!userId) return true;
+      const userIds = [item.userId, item.metadata?.userId]
+        .filter(value => value !== null && value !== undefined && value !== '');
+      return userIds.some(value => String(value) === String(userId)) ||
+        (includeUnowned && userIds.length === 0);
+    });
   }
 
   findPendingPublications({ tenantId = null, limit = 100 } = {}) {

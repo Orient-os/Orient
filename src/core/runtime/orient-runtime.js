@@ -404,7 +404,9 @@ class OrientRuntime {
 
     const candidates = new Map();
     if (canReadWorkflows) {
-      const workflows = await this.workflowRepository.findAll({ tenantId: this.tenantId, userId: this.userId });
+      const workflows = await this.workflowRepository.findAll({
+        tenantId: this.tenantId, userId: this.userId, includeUnowned: true
+      });
       if (!Array.isArray(workflows)) {
         throw Object.assign(new Error('Workflow recovery requires an enumerable durable workflow repository'), {
           code: 'APPROVAL_RESUME_WORKFLOW_ENUMERATION_UNAVAILABLE'
@@ -443,7 +445,9 @@ class OrientRuntime {
     }
 
     if (canReadExecutions) {
-      const executions = await this.persistence.executions.findAll({ tenantId: this.tenantId, userId: this.userId });
+      const executions = await this.persistence.executions.findAll({
+        tenantId: this.tenantId, userId: this.userId, includeUnowned: true
+      });
       if (!Array.isArray(executions)) {
         throw Object.assign(new Error('Execution recovery requires an enumerable durable execution repository'), {
           code: 'APPROVAL_RESUME_EXECUTION_ENUMERATION_UNAVAILABLE'
@@ -469,7 +473,20 @@ class OrientRuntime {
           this.approvalRecoveryFailure = code;
           continue;
         }
-        const existingCandidate = candidates.get(executionId);
+        let existingCandidate = candidates.get(executionId);
+        const linkedWorkflowId = String(execution.workflowId || execution.metadata?.workflowId || '');
+        if (!existingCandidate && linkedWorkflowId) {
+          const code = 'APPROVAL_RESUME_WORKFLOW_NOT_IN_USER_SCOPE';
+          existingCandidate = {
+            executionId, approvalId: null, workflow: null,
+            workflowIdentityFailure: { workflowId: linkedWorkflowId, code },
+            recoveryError: Object.assign(new Error('Linked approval workflow is not visible in the current runtime user scope'), {
+              code, executionId, workflowId: linkedWorkflowId
+            })
+          };
+          candidates.set(executionId, existingCandidate);
+          this.approvalRecoveryFailure = code;
+        }
         const executionRecoveryBlocked = execution.metadata?.recovery?.status === 'recovery_blocked' ||
           String(execution.cancellationReason || '').startsWith('approval_recovery_blocked:');
         if (execution.cancellationRequested === true || executionRecoveryBlocked) {
@@ -492,7 +509,7 @@ class OrientRuntime {
           const existing = candidates.get(executionId);
           if (existing) {
             existing.execution = execution;
-            existing.recoveryError = checkpointError;
+            if (!existing.recoveryError) existing.recoveryError = checkpointError;
           } else if (execution.metadata?.pendingStepInputs && Object.keys(execution.metadata.pendingStepInputs).length) {
             candidates.set(executionId, { executionId, approvalId: null, workflow: null, execution, recoveryError: checkpointError });
           }
@@ -508,7 +525,23 @@ class OrientRuntime {
             break;
           }
         }
-        const existing = candidates.get(executionId);
+        let existing = candidates.get(executionId);
+        const checkpointWorkflowId = String(
+          execution.workflowId || execution.metadata?.workflowId ||
+          snapshot?.workflowId || snapshot?.metadata?.workflowId || ''
+        );
+        if (!existing && checkpointWorkflowId) {
+          const code = 'APPROVAL_RESUME_WORKFLOW_NOT_IN_USER_SCOPE';
+          existing = {
+            executionId, approvalId: null, workflow: null,
+            workflowIdentityFailure: { workflowId: checkpointWorkflowId, code },
+            recoveryError: Object.assign(new Error('Linked approval workflow is not visible in the current runtime user scope'), {
+              code, executionId, workflowId: checkpointWorkflowId
+            })
+          };
+          candidates.set(executionId, existing);
+          this.approvalRecoveryFailure = code;
+        }
         const userIds = [
           snapshot?.userId,
           snapshot?.metadata?.userId,
@@ -523,9 +556,11 @@ class OrientRuntime {
             ? 'APPROVAL_RESUME_CHECKPOINT_USER_ID_MISSING'
             : 'APPROVAL_RESUME_CHECKPOINT_USER_ID_MISMATCH';
           if (existing) {
-            existing.recoveryError = Object.assign(new Error('Approval checkpoint ownership could not be verified for this runtime user'), {
-              code, executionId
-            });
+            if (!existing.recoveryError) {
+              existing.recoveryError = Object.assign(new Error('Approval checkpoint ownership could not be verified for this runtime user'), {
+                code, executionId
+              });
+            }
             existing.execution = execution;
           } else {
             this.approvalRecoveryFailure = code;
@@ -687,7 +722,8 @@ class OrientRuntime {
         try {
           await this.#markApprovalRecoveryBlocked(candidate, recoveryError);
         } catch (markError) {
-          this.approvalRecoveryFailure = markError?.code || 'APPROVAL_RECOVERY_BLOCK_PERSIST_FAILED';
+          this.approvalRecoveryFailure = candidate.workflowIdentityFailure?.code ||
+            candidate.recoveryError?.code || markError?.code || 'APPROVAL_RECOVERY_BLOCK_PERSIST_FAILED';
         }
       }
     }

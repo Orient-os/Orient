@@ -284,10 +284,16 @@ class ExecutionRepository {
     }
   }
 
-  findAll({ tenantId = null, userId = null } = {}) {
+  findAll({ tenantId = null, userId = null, includeUnowned = false } = {}) {
     return this.readRaw().map(execution => this.normalize(execution))
-      .filter(execution => (!tenantId || execution.metadata?.tenantId === tenantId || (tenantId === 'local' && !execution.metadata?.tenantId)) &&
-        (!userId || String(execution.userId || execution.metadata?.userId || '') === String(userId)));
+      .filter(execution => {
+        if (tenantId && execution.metadata?.tenantId !== tenantId && !(tenantId === 'local' && !execution.metadata?.tenantId)) return false;
+        if (!userId) return true;
+        const userIds = [execution.userId, execution.metadata?.userId]
+          .filter(value => value !== null && value !== undefined && value !== '');
+        return userIds.some(value => String(value) === String(userId)) ||
+          (includeUnowned && userIds.length === 0);
+      });
   }
 
   findById(executionId, { tenantId = null, userId = null } = {}) {

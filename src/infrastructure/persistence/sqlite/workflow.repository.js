@@ -160,11 +160,15 @@ class SqliteWorkflowRepository {
     return receipt;
   }
 
-  findAll({ tenantId = null, userId = null } = {}) {
+  findAll({ tenantId = null, userId = null, includeUnowned = false } = {}) {
     const clauses = [];
     const params = [];
     if (tenantId) { clauses.push('tenant_id = ?'); params.push(tenantId); }
-    if (userId) { clauses.push("COALESCE(json_extract(payload, '$.userId'), json_extract(payload, '$.metadata.userId')) = ?"); params.push(userId); }
+    if (userId) {
+      const userExpression = "COALESCE(json_extract(payload, '$.userId'), json_extract(payload, '$.metadata.userId'))";
+      clauses.push(includeUnowned ? '(' + userExpression + ' = ? OR ' + userExpression + ' IS NULL)' : userExpression + ' = ?');
+      params.push(userId);
+    }
     const sql = 'SELECT payload FROM workflows' + (clauses.length ? ' WHERE ' + clauses.join(' AND ') : '') + ' ORDER BY updated_at DESC';
     return this.db.query(sql, params).map(row => JSON.parse(row.payload));
   }

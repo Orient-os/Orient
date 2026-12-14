@@ -808,3 +808,18 @@ test('Postgres execution userId-scoped update refuses an unowned execution', asy
   assert.equal(db.calls.length, 1);
   assert.match(db.calls[0].text, /COALESCE\(payload->>'userId', payload->'metadata'->>'userId'\)=\$3/);
 });
+
+
+test('Postgres approval workflow lookup redacts a foreign workflow while reporting identity mismatch', async () => {
+  const foreign = {
+    workflowId: 'workflow-user-b', tenantId: 'tenant-a', userId: 'user-b',
+    state: 'WAITING', metadata: { userId: 'user-b', approvalBlocked: true, approvalExecutionId: 'execution-user-b' }
+  };
+  const db = fakeDb([{ rows: [{ payload: foreign }], rowCount: 1 }]);
+  const repo = new PostgresWorkflowRepository(db);
+  const result = await repo.findByApprovalExecutionId({
+    executionId: 'execution-user-b', tenantId: 'tenant-a', userId: 'user-a'
+  });
+  assert.deepEqual(result, { identityFailureCode: 'WORKFLOW_USER_ID_MISMATCH' });
+  assert.equal(JSON.stringify(result).includes('user-b'), false);
+});

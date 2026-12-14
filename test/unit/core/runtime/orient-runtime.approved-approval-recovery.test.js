@@ -46,6 +46,17 @@ function fixture(shared, userId = 'local') {
     persistenceCapabilities: null,
     infrastructureCoordinator: { async start() { return { started: true, recovered: 0 }; } },
     workflowRepository: {
+      async findByApprovalExecutionId({ executionId, tenantId, userId: scopedUserId } = {}) {
+        if (tenantId !== 'tenant-a' || executionId !== shared.workflow.metadata.approvalExecutionId ||
+            shared.workflow.metadata.approvalBlocked !== true) return null;
+        const ids = [shared.workflow.userId, shared.workflow.metadata?.userId]
+          .filter(value => value !== null && value !== undefined && value !== '');
+        if (scopedUserId && ids.length === 0) return { identityFailureCode: 'WORKFLOW_USER_ID_MISSING' };
+        if (scopedUserId && ids.some(value => String(value) !== String(scopedUserId))) {
+          return { identityFailureCode: 'WORKFLOW_USER_ID_MISMATCH' };
+        }
+        return { ...shared.workflow, metadata: { ...shared.workflow.metadata } };
+      },
       async findAll({ tenantId, userId: scopedUserId, includeUnowned = false } = {}) {
         const workflowUserIds = [shared.workflow.userId, shared.workflow.metadata?.userId]
           .filter(value => value !== null && value !== undefined && value !== '');
@@ -1138,5 +1149,5 @@ test('startup does not resume a user execution when its linked workflow is filte
   const runtime = fixture(shared, 'user-a');
   await runtime.start();
   assert.equal(shared.resumeCalls, 0, 'a linked workflow outside the runtime user scope must block recovery');
-  assert.equal(runtime.approvalRecoveryFailure, 'APPROVAL_RESUME_WORKFLOW_NOT_IN_USER_SCOPE');
+  assert.equal(runtime.approvalRecoveryFailure, 'APPROVAL_RESUME_WORKFLOW_USER_ID_MISMATCH');
 });

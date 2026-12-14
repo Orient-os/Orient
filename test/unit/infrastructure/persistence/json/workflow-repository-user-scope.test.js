@@ -40,9 +40,9 @@ test('JSON workflow finders consistently include legacy metadata.userId records'
     assert.equal(repository.findByApprovalExecutionId({
       executionId: 'execution-legacy', tenantId: 'tenant-a', userId: 'user-a'
     })?.workflowId, 'workflow-legacy-user');
-    assert.equal(repository.findByApprovalExecutionId({
+    assert.deepEqual(repository.findByApprovalExecutionId({
       executionId: 'execution-legacy', tenantId: 'tenant-a', userId: 'user-b'
-    }), null);
+    }), { identityFailureCode: 'WORKFLOW_USER_ID_MISMATCH' });
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

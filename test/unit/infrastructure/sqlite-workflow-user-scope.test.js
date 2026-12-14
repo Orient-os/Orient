@@ -43,9 +43,9 @@ test('SQLite workflow finders consistently include legacy metadata.userId record
     assert.equal(persistence.workflows.findByApprovalExecutionId({
       executionId: 'execution-legacy', tenantId: 'tenant-a', userId: 'user-a'
     })?.workflowId, 'workflow-legacy-user');
-    assert.equal(persistence.workflows.findByApprovalExecutionId({
+    assert.deepEqual(persistence.workflows.findByApprovalExecutionId({
       executionId: 'execution-legacy', tenantId: 'tenant-a', userId: 'user-b'
-    }), null);
+    }), { identityFailureCode: 'WORKFLOW_USER_ID_MISMATCH' });
   } finally {
     persistence.close();
     fs.rmSync(directory, { recursive: true, force: true });

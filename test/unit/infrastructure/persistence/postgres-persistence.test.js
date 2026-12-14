@@ -734,3 +734,37 @@ test('Postgres execution identity cannot be rebound by updates', async () => {
   );
   assert.equal(db.calls.length, 1);
 });
+
+
+test('Postgres workflow save rejects a userId-scoped update to a foreign workflow', async () => {
+  const foreign = {
+    workflowId: 'workflow-user-b', tenantId: 'tenant-a', userId: 'user-b',
+    state: 'WAITING', metadata: { userId: 'user-b' }
+  };
+  const db = fakeDb([
+    { rows: [{ payload: foreign }], rowCount: 1 },
+    { rows: [{ workflow_id: 'workflow-user-b' }], rowCount: 1 },
+    { rows: [{ workflow_id: 'workflow-user-b' }], rowCount: 1 }
+  ]);
+  const repo = new PostgresWorkflowRepository(db);
+  await assert.rejects(
+    () => repo.save({
+      ...foreign, state: 'COMPLETED',
+      toJSON() { return this; }
+    }, 'tenant-a', { userId: 'user-a' }),
+    error => error.code === 'WORKFLOW_USER_ID_MISMATCH'
+  );
+  assert.equal(db.calls.length, 1, 'foreign ownership must be rejected before any update query');
+});
+
+test('Postgres workflow user filtering includes legacy metadata.userId when payload.userId is absent', async () => {
+  const legacy = {
+    workflowId: 'workflow-legacy-user', tenantId: 'tenant-a',
+    state: 'WAITING', metadata: { userId: 'user-a' }
+  };
+  const db = fakeDb([{ rows: [{ payload: legacy }], rowCount: 1 }]);
+  const repo = new PostgresWorkflowRepository(db);
+  const rows = await repo.findAll({ tenantId: 'tenant-a', userId: 'user-a' });
+  assert.deepEqual(rows, [legacy]);
+  assert.match(db.calls[0].text, /COALESCE\(payload->>'userId', payload->'metadata'->>'userId'\)/);
+});

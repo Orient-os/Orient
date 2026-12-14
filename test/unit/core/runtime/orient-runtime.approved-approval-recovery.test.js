@@ -1033,3 +1033,15 @@ test('startup recovery never writes or cancels another runtime user execution', 
   assert.equal(foreignExecution.cancellationRequested, false);
   assert.equal(foreignWorkflow.metadata.recovery, undefined);
 });
+
+
+test('unknown-identity workflow remains a blocked recovery candidate and never resumes its matching execution', async () => {
+  const shared = state();
+  shared.approval.decision = { status: 'approved', actorId: 'owner-a' };
+  shared.workflow.userId = null;
+  shared.workflow.metadata.userId = null;
+  const runtime = fixture(shared, 'local');
+  await runtime.start();
+  assert.equal(shared.resumeCalls, 0, 'an execution linked to a workflow without verified ownership must not resume');
+  assert.equal(runtime.approvalRecoveryFailure, 'APPROVAL_RESUME_WORKFLOW_USER_ID_MISSING');
+});

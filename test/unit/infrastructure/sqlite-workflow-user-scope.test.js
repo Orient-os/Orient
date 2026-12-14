@@ -77,6 +77,50 @@ test('SQLite workflow enumeration includes unowned rows for fail-closed recovery
 });
 
 
+
+test('SQLite workflow identity treats an empty top-level userId as missing and falls back to metadata', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-sqlite-workflow-empty-user-'));
+  const persistence = new SqlitePersistence({ filePath: path.join(directory, 'orient.db') });
+  try {
+    for (const item of [
+      { workflowId: 'empty-top-level', userId: '', metadata: { userId: 'user-a', approvalBlocked: true, approvalExecutionId: 'execution-empty' } },
+      { workflowId: 'null-top-level', userId: null, metadata: { userId: 'user-a', approvalBlocked: true, approvalExecutionId: 'execution-null' } },
+      { workflowId: 'missing-top-level', metadata: { userId: 'user-a', approvalBlocked: true, approvalExecutionId: 'execution-missing' } },
+      { workflowId: 'conflicting', userId: 'user-b', metadata: { userId: 'user-a', approvalBlocked: true, approvalExecutionId: 'execution-conflict' } },
+      { workflowId: 'both-empty', userId: '', metadata: { userId: '', approvalBlocked: true, approvalExecutionId: 'execution-unowned' } },
+      { workflowId: 'both-missing', metadata: { approvalBlocked: true, approvalExecutionId: 'execution-unowned-missing' } }
+    ]) persistence.workflows.save({ ...item, tenantId: 'tenant-a', state: 'WAITING' }, 'tenant-a');
+
+    assert.deepEqual(
+      persistence.workflows.findAll({ tenantId: 'tenant-a', userId: 'user-a' }).map(item => item.workflowId).sort(),
+      ['empty-top-level', 'missing-top-level', 'null-top-level']
+    );
+    assert.deepEqual(
+      persistence.workflows.findAll({ tenantId: 'tenant-a', userId: 'user-a', includeUnowned: true }).map(item => item.workflowId).sort(),
+      ['both-empty', 'both-missing', 'empty-top-level', 'missing-top-level', 'null-top-level']
+    );
+    assert.equal(persistence.workflows.findByApprovalExecutionId({
+      executionId: 'execution-empty', tenantId: 'tenant-a', userId: 'user-a'
+    })?.workflowId, 'empty-top-level');
+    assert.deepEqual(persistence.workflows.findByApprovalExecutionId({
+      executionId: 'execution-empty', tenantId: 'tenant-a', userId: 'user-b'
+    }), { identityFailureCode: 'WORKFLOW_USER_ID_MISMATCH' });
+    assert.deepEqual(persistence.workflows.findByApprovalExecutionId({
+      executionId: 'execution-unowned', tenantId: 'tenant-a', userId: 'user-a'
+    }), { identityFailureCode: 'WORKFLOW_USER_ID_MISSING' });
+
+    const updated = persistence.workflows.save({
+      workflowId: 'empty-top-level', userId: '', tenantId: 'tenant-a', state: 'COMPLETED',
+      metadata: { userId: 'user-a', approvalBlocked: false, approvalExecutionId: 'execution-empty' },
+      checkpoint: { revision: 1 }
+    }, 'tenant-a', { userId: 'user-a' });
+    assert.equal(updated.state, 'COMPLETED');
+  } finally {
+    persistence.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('SQLite execution userId-scoped update refuses an unowned execution', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-sqlite-execution-user-scope-'));
   const persistence = new SqlitePersistence({ filePath: path.join(directory, 'orient.db') });

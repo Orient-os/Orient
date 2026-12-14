@@ -820,7 +820,11 @@ class OrientRuntime {
       const cancellation = await this.persistence.executions.requestCancellation(
         executionId,
         'approval_recovery_blocked:' + cancellationCode,
-        { tenantId: this.tenantId, userId: this.userId }
+        {
+          tenantId: this.tenantId,
+          userId: this.userId,
+          recoveryWriteFailureCode: executionWriteError?.code || null
+        }
       );
       if (!cancellation?.cancellationRequested) {
         throw Object.assign(new Error('Execution recovery block could not be persisted through cancellation fallback'), {
@@ -1270,6 +1274,7 @@ class OrientRuntime {
         recoveryReason: execution.metadata?.recovery?.reason?.code ||
           String(execution.cancellationReason || '').slice('approval_recovery_blocked:'.length) ||
           'APPROVAL_RESUME_RECOVERY_FAILED',
+        recoveryWriteFailureCode: execution.metadata?.approvalRecoveryWriteFailureCode || null,
         summary: null
       }));
     const workflowBlockedItems = (Array.isArray(blockedWorkflows) ? blockedWorkflows : [])

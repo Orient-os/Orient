@@ -265,26 +265,36 @@ class PostgresExecutionRepository {
     });
   }
 
-  async requestCancellation(executionId, reason = 'Execution cancellation requested', { tenantId = null, userId = null, persistencePrincipal = null } = {}) {
+  async requestCancellation(executionId, reason = 'Execution cancellation requested', {
+    tenantId = null, userId = null, persistencePrincipal = null, recoveryWriteFailureCode = null
+  } = {}) {
     if (!executionId) throw new TypeError('executionId is required');
     const effectiveTenant = tenantOrLocal(tenantId);
     const updatedAt = new Date().toISOString();
     return withPersistencePrincipal(this.db, persistencePrincipal, effectiveTenant, 'Execution principal', async client => {
       const scopedUserId = persistencePrincipal?.ownerId || userId || null;
-      const ownerClause = scopedUserId ? " AND COALESCE(payload->>'userId', payload->'metadata'->>'userId')=$5" : '';
       const values = [
         executionId,
         effectiveTenant,
         String(reason || 'Execution cancellation requested'),
         updatedAt
       ];
-      if (scopedUserId) values.push(scopedUserId);
+      let payloadExpression = `jsonb_set(
+        jsonb_set(payload, '{cancellationRequested}', 'true'::jsonb, true),
+        '{cancellationReason}', to_jsonb($3::text), true
+      )`;
+      if (recoveryWriteFailureCode) {
+        values.push(String(recoveryWriteFailureCode));
+        payloadExpression = `jsonb_set(${payloadExpression}, '{metadata,approvalRecoveryWriteFailureCode}', to_jsonb($5::text), true)`;
+      }
+      let ownerClause = '';
+      if (scopedUserId) {
+        values.push(scopedUserId);
+        ownerClause = " AND COALESCE(payload->>'userId', payload->'metadata'->>'userId')=$" + values.length;
+      }
       const result = await client.query(
         `UPDATE executions
-         SET payload = jsonb_set(
-           jsonb_set(payload, '{cancellationRequested}', 'true'::jsonb, true),
-           '{cancellationReason}', to_jsonb($3::text), true
-         ),
+         SET payload = ${payloadExpression},
          updated_at = $4
          WHERE execution_id=$1
            AND tenant_id=$2${ownerClause}

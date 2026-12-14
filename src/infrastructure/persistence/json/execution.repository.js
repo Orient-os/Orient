@@ -398,7 +398,9 @@ class ExecutionRepository {
     });
   }
 
-  requestCancellation(executionId, reason = 'Execution cancellation requested', { tenantId = null, userId = null } = {}) {
+  requestCancellation(executionId, reason = 'Execution cancellation requested', {
+    tenantId = null, userId = null, recoveryWriteFailureCode = null
+  } = {}) {
     if (!executionId) throw new TypeError('executionId is required');
 
     return this.withLock(() => {
@@ -408,7 +410,10 @@ class ExecutionRepository {
 
       const current = this.normalize(executions[index]);
       if (tenantId && current.metadata?.tenantId !== tenantId && !(tenantId === 'local' && !current.metadata?.tenantId)) return null;
-      if (userId && String(current.userId || current.metadata?.userId || '') !== String(userId)) return null;
+      const currentUserIds = [current.userId, current.metadata?.userId]
+        .filter(value => value !== null && value !== undefined && value !== '');
+      if (userId && (currentUserIds.length === 0 ||
+          currentUserIds.some(value => String(value) !== String(userId)))) return null;
 
       if (['completed', 'failed', 'cancelled'].includes(current.status)) {
         return current;
@@ -418,6 +423,9 @@ class ExecutionRepository {
         ...current,
         cancellationRequested: true,
         cancellationReason: String(reason || 'Execution cancellation requested'),
+        metadata: recoveryWriteFailureCode
+          ? { ...(current.metadata || {}), approvalRecoveryWriteFailureCode: String(recoveryWriteFailureCode) }
+          : current.metadata,
         updatedAt: new Date().toISOString()
       });
       executions[index] = updated;

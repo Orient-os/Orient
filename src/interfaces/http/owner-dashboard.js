@@ -100,7 +100,8 @@
           'التنفيذ: ' + String(approval.executionId || ''),
           'الخطوة: ' + String(approval.step || ''),
           'تنتهي: ' + String(approval.expiresAt || ''),
-          ...(approval.recoveryBlocked ? ['سبب إيقاف الاسترداد: ' + String(approval.recoveryReason || 'غير محدد')] : [])
+          ...(approval.recoveryBlocked ? ['سبب إيقاف الاسترداد: ' + String(approval.recoveryReason || 'غير محدد')] : []),
+          ...(approval.recoveryWriteFailureCode ? ['فشل حفظ حالة الاسترداد: ' + String(approval.recoveryWriteFailureCode)] : [])
         ].join(' · ');
         card.append(heading, details);
         const summary = approval.summary;

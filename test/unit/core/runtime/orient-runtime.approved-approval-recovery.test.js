@@ -1151,3 +1151,36 @@ test('startup does not resume a user execution when its linked workflow is filte
   assert.equal(shared.resumeCalls, 0, 'a linked workflow outside the runtime user scope must block recovery');
   assert.equal(runtime.approvalRecoveryFailure, 'APPROVAL_RESUME_WORKFLOW_USER_ID_MISMATCH');
 });
+
+
+test('owner approval inbox exposes recovery failures that could not be persisted to an owned record', async () => {
+  const shared = state();
+  const runtime = fixture(shared, 'local');
+  runtime.approvalRecoveryFailure = 'APPROVAL_RESUME_WORKFLOW_USER_ID_MISSING';
+  runtime.persistence.executions.findAll = async () => [];
+  runtime.workflowRepository.findAll = async () => [];
+  const items = await runtime.listPendingApprovals();
+  assert.equal(items.length, 1);
+  assert.equal(items[0].executionId, 'runtime-recovery-diagnostic');
+  assert.equal(items[0].recoveryBlocked, true);
+  assert.equal(items[0].recoveryReason, 'APPROVAL_RESUME_WORKFLOW_USER_ID_MISSING');
+});
+
+test('recovery cancellation preserves the original identity failure code when the metadata write fails', async () => {
+  const shared = state();
+  shared.workflow.userId = null;
+  shared.workflow.metadata.userId = null;
+  const runtime = fixture(shared, 'local');
+  let cancellation = null;
+  runtime.persistence.executions.update = async () => {
+    throw Object.assign(new Error('execution metadata write failed'), { code: 'EXECUTION_WRITE_FAILED' });
+  };
+  runtime.persistence.executions.requestCancellation = async (id, reason, options) => {
+    cancellation = { id, reason, options };
+    return { executionId: id, cancellationRequested: true };
+  };
+  await runtime.start();
+  assert.equal(cancellation?.reason, 'approval_recovery_blocked:APPROVAL_RESUME_WORKFLOW_USER_ID_MISSING');
+  assert.equal(cancellation?.options?.userId, 'local');
+  assert.equal(runtime.approvalRecoveryFailure, 'EXECUTION_WRITE_FAILED');
+});

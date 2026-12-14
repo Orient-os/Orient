@@ -766,7 +766,7 @@ test('Postgres workflow user filtering includes legacy metadata.userId when payl
   const repo = new PostgresWorkflowRepository(db);
   const rows = await repo.findAll({ tenantId: 'tenant-a', userId: 'user-a' });
   assert.deepEqual(rows, [legacy]);
-  assert.match(db.calls[0].text, /COALESCE\(payload->>'userId', payload->'metadata'->>'userId'\)/);
+  assert.match(db.calls[0].text, /COALESCE\(NULLIF\(payload->>'userId', ''\), NULLIF\(payload->'metadata'->>'userId', ''\)\)/);
 });
 
 
@@ -782,7 +782,7 @@ test('Postgres approval workflow lookup applies userId scope with the legacy met
     executionId: 'execution-legacy', tenantId: 'tenant-a', userId: 'user-a'
   });
   assert.deepEqual(found, legacy);
-  assert.match(db.calls[0].text, /COALESCE\(payload->>'userId', payload->'metadata'->>'userId'\)/);
+  assert.match(db.calls[0].text, /COALESCE\(NULLIF\(payload->>'userId', ''\), NULLIF\(payload->'metadata'->>'userId', ''\)\)/);
   assert.match(db.calls[0].text, /tenant_id=\$2/);
   assert.deepEqual(db.calls[0].values, ['execution-legacy', 'tenant-a', 'user-a']);
 });
@@ -796,7 +796,7 @@ test('Postgres workflow enumeration includes unowned rows but excludes foreign u
   const repo = new PostgresWorkflowRepository(db);
   const rows = await repo.findAll({ tenantId: 'tenant-a', userId: 'user-a', includeUnowned: true });
   assert.deepEqual(rows, [owned, legacy, unowned]);
-  assert.match(db.calls[0].text, /OR COALESCE\(payload->>'userId', payload->'metadata'->>'userId'\) IS NULL/);
+  assert.match(db.calls[0].text, /OR COALESCE\(NULLIF\(payload->>'userId', ''\), NULLIF\(payload->'metadata'->>'userId', ''\)\) IS NULL/);
 });
 
 

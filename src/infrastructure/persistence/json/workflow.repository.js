@@ -261,10 +261,10 @@ class WorkflowRepository {
     return this.read().filter(item => {
       if (tenantId && item.tenantId !== tenantId) return false;
       if (!userId) return true;
-      const userIds = [item.userId, item.metadata?.userId]
-        .filter(value => value !== null && value !== undefined && value !== '');
-      return userIds.some(value => String(value) === String(userId)) ||
-        (includeUnowned && userIds.length === 0);
+      const resolvedUserId = item.userId ?? item.metadata?.userId;
+      return resolvedUserId === null || resolvedUserId === undefined
+        ? includeUnowned
+        : String(resolvedUserId) === String(userId);
     });
   }
 

@@ -289,10 +289,10 @@ class ExecutionRepository {
       .filter(execution => {
         if (tenantId && execution.metadata?.tenantId !== tenantId && !(tenantId === 'local' && !execution.metadata?.tenantId)) return false;
         if (!userId) return true;
-        const userIds = [execution.userId, execution.metadata?.userId]
-          .filter(value => value !== null && value !== undefined && value !== '');
-        return userIds.some(value => String(value) === String(userId)) ||
-          (includeUnowned && userIds.length === 0);
+        const resolvedUserId = execution.userId ?? execution.metadata?.userId;
+        return resolvedUserId === null || resolvedUserId === undefined
+          ? includeUnowned
+          : String(resolvedUserId) === String(userId);
       });
   }
 
@@ -361,7 +361,10 @@ class ExecutionRepository {
       assertExecutionIdentityUnchanged(current, patch);
 
       if (tenantId && current.metadata?.tenantId !== tenantId && !(tenantId === 'local' && !current.metadata?.tenantId)) return null;
-      if (userId && String(current.userId || current.metadata?.userId || '') !== String(userId)) return null;
+      const currentUserIds = [current.userId, current.metadata?.userId]
+        .filter(value => value !== null && value !== undefined && value !== '');
+      if (userId && (currentUserIds.length === 0 ||
+          currentUserIds.some(value => String(value) !== String(userId)))) return null;
       if (tenantId && patch.metadata?.tenantId && patch.metadata.tenantId !== tenantId) throw new Error('Execution tenant mismatch');
 
       // The lock makes this read/decision/write one atomic terminal transition.

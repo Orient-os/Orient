@@ -80,8 +80,8 @@ class SqliteExecutionRepository {
     if (tenantId && item.metadata?.tenantId !== tenantId && !(tenantId === 'local' && !item.metadata?.tenantId)) return null;
     const userIds = [item.userId, item.metadata?.userId]
       .filter(value => value !== null && value !== undefined && value !== '');
-    if (userId && !userIds.some(value => String(value) === String(userId)) &&
-        !(includeUnowned && userIds.length === 0)) return null;
+    if (userId && userIds.length === 0 && !includeUnowned) return null;
+    if (userId && userIds.some(value => String(value) !== String(userId))) return null;
     return item;
   }
 
@@ -91,10 +91,10 @@ class SqliteExecutionRepository {
       .filter(item => {
         if (tenantId && item.metadata?.tenantId !== tenantId && !(tenantId === 'local' && !item.metadata?.tenantId)) return false;
         if (!userId) return true;
-        const userIds = [item.userId, item.metadata?.userId]
-          .filter(value => value !== null && value !== undefined && value !== '');
-        return userIds.some(value => String(value) === String(userId)) ||
-          (includeUnowned && userIds.length === 0);
+        const resolvedUserId = item.userId ?? item.metadata?.userId;
+        return resolvedUserId === null || resolvedUserId === undefined
+          ? includeUnowned
+          : String(resolvedUserId) === String(userId);
       });
   }
   findPage({ tenantId = null, limit = 50, offset = 0 } = {}) {

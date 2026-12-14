@@ -214,6 +214,10 @@ class PostgresExecutionRepository {
       );
       if (!selected.rows.length) return null;
       const current = selected.rows[0].payload;
+      const currentUserIds = [current.userId, current.metadata?.userId]
+        .filter(value => value !== null && value !== undefined && value !== '');
+      if (scopedUserId && (currentUserIds.length === 0 ||
+          currentUserIds.some(value => String(value) !== String(scopedUserId)))) return null;
       assertExecutionIdentityUnchanged(current, patch);
       if (TERMINAL_EXECUTION_STATUSES.includes(current.status)) {
         const requested = { ...current, ...patch, id: current.id, executionId: current.executionId };
@@ -290,7 +294,9 @@ class PostgresExecutionRepository {
       let ownerClause = '';
       if (scopedUserId) {
         values.push(scopedUserId);
-        ownerClause = " AND COALESCE(payload->>'userId', payload->'metadata'->>'userId')=$" + values.length;
+        ownerClause = " AND COALESCE(payload->>'userId', payload->'metadata'->>'userId')=$" + values.length +
+          " AND (payload->>'userId' IS NULL OR payload->>'userId'=$" + values.length + ")" +
+          " AND (payload->'metadata'->>'userId' IS NULL OR payload->'metadata'->>'userId'=$" + values.length + ")";
       }
       const result = await client.query(
         `UPDATE executions

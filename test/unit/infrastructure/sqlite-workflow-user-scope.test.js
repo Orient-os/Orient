@@ -122,3 +122,29 @@ test('SQLite execution cancellation is user-scoped and preserves secondary recov
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+
+test('SQLite execution enumeration uses top-level userId before legacy metadata userId', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-sqlite-execution-identity-precedence-'));
+  const persistence = new SqlitePersistence({ filePath: path.join(directory, 'orient.db') });
+  try {
+    persistence.executions.insert({
+      executionId: 'conflicting', userId: 'user-b', status: 'running',
+      metadata: { tenantId: 'tenant-a', userId: 'user-a' }
+    }, { tenantId: 'tenant-a' });
+    assert.deepEqual(
+      persistence.executions.findAll({ tenantId: 'tenant-a', userId: 'user-a' }).map(item => item.executionId),
+      []
+    );
+    assert.deepEqual(
+      persistence.executions.findAll({ tenantId: 'tenant-a', userId: 'user-b' }).map(item => item.executionId),
+      ['conflicting']
+    );
+    assert.equal(persistence.executions.findById('conflicting', {
+      tenantId: 'tenant-a', userId: 'user-a'
+    }), null);
+  } finally {
+    persistence.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});

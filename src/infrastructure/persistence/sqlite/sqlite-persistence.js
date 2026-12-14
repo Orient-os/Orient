@@ -174,6 +174,26 @@ class SqliteExecutionRepository {
     return null;
   }
 
+  requestCancellation(executionId, reason = 'Execution cancellation requested', {
+    tenantId = null, userId = null, persistencePrincipal = null, recoveryWriteFailureCode = null
+  } = {}) {
+    const scopedUserId = persistencePrincipal?.ownerId || userId || null;
+    const current = this.findById(executionId, { tenantId, userId: scopedUserId });
+    if (!current) return null;
+    if (TERMINAL_EXECUTION_STATUSES.includes(current.status)) return current;
+    const metadata = recoveryWriteFailureCode
+      ? {
+          ...(current.metadata || {}),
+          approvalRecoveryWriteFailureCode: String(recoveryWriteFailureCode)
+        }
+      : current.metadata;
+    return this.update(executionId, {
+      cancellationRequested: true,
+      cancellationReason: String(reason || 'Execution cancellation requested'),
+      ...(metadata ? { metadata } : {})
+    }, { tenantId, userId: scopedUserId });
+  }
+
   deleteById(executionId, { tenantId = null } = {}) {
     const before = this.findById(executionId, { tenantId });
     if (!before) return false;

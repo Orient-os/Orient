@@ -86,3 +86,34 @@ test('SQLite execution userId-scoped update refuses an unowned execution', () =>
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+
+test('SQLite execution cancellation is user-scoped and preserves secondary recovery write failure', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-sqlite-execution-cancel-'));
+  const persistence = new SqlitePersistence({ filePath: path.join(directory, 'orient.db') });
+  try {
+    persistence.executions.insert({
+      executionId: 'execution-owned', userId: 'user-a', status: 'running',
+      metadata: { tenantId: 'tenant-a', userId: 'user-a' }
+    }, { tenantId: 'tenant-a' });
+    persistence.executions.insert({
+      executionId: 'execution-foreign', userId: 'user-b', status: 'running',
+      metadata: { tenantId: 'tenant-a', userId: 'user-b' }
+    }, { tenantId: 'tenant-a' });
+    assert.equal(persistence.executions.requestCancellation(
+      'execution-foreign', 'approval_expired', { tenantId: 'tenant-a', userId: 'user-a' }
+    ), null);
+    assert.equal(persistence.executions.findById('execution-foreign', { tenantId: 'tenant-a' }).cancellationRequested, undefined);
+    const updated = persistence.executions.requestCancellation(
+      'execution-owned',
+      'approval_recovery_blocked:APPROVAL_STORE_READ_FAILED',
+      { tenantId: 'tenant-a', userId: 'user-a', recoveryWriteFailureCode: 'EXECUTION_WRITE_FAILED' }
+    );
+    assert.equal(updated.cancellationRequested, true);
+    assert.equal(updated.cancellationReason, 'approval_recovery_blocked:APPROVAL_STORE_READ_FAILED');
+    assert.equal(updated.metadata.approvalRecoveryWriteFailureCode, 'EXECUTION_WRITE_FAILED');
+  } finally {
+    persistence.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});

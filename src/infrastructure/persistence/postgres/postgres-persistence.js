@@ -1022,6 +1022,13 @@ class PostgresCheckpointRepository {
   }
 }
 
+function resolveWorkflowOwnerId(item) {
+  const topLevelUserId = item?.userId;
+  return topLevelUserId !== null && topLevelUserId !== undefined && topLevelUserId !== ''
+    ? topLevelUserId
+    : item?.metadata?.userId;
+}
+
 class PostgresWorkflowRepository {
   constructor(db, workerRegistry = null) { this.db = db; this.workerRegistry = workerRegistry; }
 
@@ -1033,7 +1040,7 @@ class PostgresWorkflowRepository {
     const item = typeof instance.toJSON === 'function' ? instance.toJSON() : { ...instance };
     const effectiveTenant = tenantOrLocal(item.tenantId);
     const owner = persistencePrincipal ? assertPersistencePrincipal(persistencePrincipal) : null;
-    if (owner && (owner.tenantId !== effectiveTenant || item.userId !== owner.ownerId)) {
+    if (owner && (owner.tenantId !== effectiveTenant || resolveWorkflowOwnerId(item) !== owner.ownerId)) {
       throw Object.assign(new Error('Workflow identity does not match the owner persistence principal'), { code: 'PERSISTENCE_PRINCIPAL_MISMATCH' });
     }
     const persist = async client => {
@@ -1128,7 +1135,7 @@ class PostgresWorkflowRepository {
       }
       return withPersistencePrincipal(this.db, owner, effectiveTenant, 'Workflow principal', async client => {
         const current = await client.query(
-          "SELECT workflow_id FROM workflows WHERE workflow_id=$1 AND tenant_id=$2 AND COALESCE(payload->>'userId', payload->'metadata'->>'userId')=$3 FOR UPDATE",
+          "SELECT workflow_id FROM workflows WHERE workflow_id=$1 AND tenant_id=$2 AND COALESCE(NULLIF(payload->>'userId', ''), NULLIF(payload->'metadata'->>'userId', ''))=$3 FOR UPDATE",
           [item.workflowId, effectiveTenant, owner.ownerId]
         );
         if (current.rowCount !== 1) {
@@ -1161,7 +1168,7 @@ class PostgresWorkflowRepository {
           });
         }
         const updated = await client.query(
-          "UPDATE workflows SET state=$4,updated_at=$5,payload=$6 WHERE workflow_id=$1 AND tenant_id=$2 AND COALESCE(payload->>'userId', payload->'metadata'->>'userId')=$3",
+          "UPDATE workflows SET state=$4,updated_at=$5,payload=$6 WHERE workflow_id=$1 AND tenant_id=$2 AND COALESCE(NULLIF(payload->>'userId', ''), NULLIF(payload->'metadata'->>'userId', ''))=$3",
           [item.workflowId, effectiveTenant, owner.ownerId, item.state, item.updatedAt || new Date().toISOString(), item]
         );
         if (updated.rowCount !== 1) {
@@ -1224,7 +1231,7 @@ class PostgresWorkflowRepository {
         });
       }
       const userClause = userId
-        ? " AND COALESCE(payload->>'userId', payload->'metadata'->>'userId')=$6"
+        ? " AND COALESCE(NULLIF(payload->>'userId', ''), NULLIF(payload->'metadata'->>'userId', ''))=$6"
         : '';
       const updateValues = [item.workflowId, effectiveTenant, item.state, item.updatedAt || new Date().toISOString(), item];
       if (userId) updateValues.push(userId);
@@ -1438,7 +1445,7 @@ class PostgresWorkflowRepository {
       }
       if (persistencePrincipal) {
         values.push(persistencePrincipal.ownerId);
-        where += " AND COALESCE(payload->>'userId', payload->'metadata'->>'userId')=" + '$' + values.length;
+        where += " AND COALESCE(NULLIF(payload->>'userId', ''), NULLIF(payload->'metadata'->>'userId', ''))=" + '$' + values.length;
       }
       const result = await client.query('SELECT payload FROM workflows WHERE ' + where + ' LIMIT 1', values);
       return result.rows.length ? result.rows[0].payload : null;
@@ -1456,12 +1463,12 @@ class PostgresWorkflowRepository {
     }
     const scopedUserId = persistencePrincipal?.ownerId || userId || null;
     return withPersistencePrincipal(this.db, persistencePrincipal, effectiveTenant, 'Workflow principal', async client => {
-      const userExpression = "COALESCE(payload->>'userId', payload->'metadata'->>'userId')";
+      const userExpression = "COALESCE(NULLIF(payload->>'userId', ''), NULLIF(payload->'metadata'->>'userId', ''))";
       const identityFailureExpression = scopedUserId
         ? `CASE
             WHEN ${userExpression} IS NULL THEN 'WORKFLOW_USER_ID_MISSING'
-            WHEN payload->>'userId' IS NOT NULL AND payload->>'userId' <> $${values.length + 1} THEN 'WORKFLOW_USER_ID_MISMATCH'
-            WHEN payload->'metadata'->>'userId' IS NOT NULL AND payload->'metadata'->>'userId' <> $${values.length + 1} THEN 'WORKFLOW_USER_ID_MISMATCH'
+            WHEN NULLIF(payload->>'userId', '') IS NOT NULL AND payload->>'userId' <> $${values.length + 1} THEN 'WORKFLOW_USER_ID_MISMATCH'
+            WHEN NULLIF(payload->'metadata'->>'userId', '') IS NOT NULL AND payload->'metadata'->>'userId' <> $${values.length + 1} THEN 'WORKFLOW_USER_ID_MISMATCH'
             ELSE NULL
           END`
         : 'NULL::text';
@@ -1494,7 +1501,7 @@ class PostgresWorkflowRepository {
       const scopedUserId = persistencePrincipal?.ownerId || userId || null;
       if (scopedUserId) {
         values.push(scopedUserId);
-        const userExpression = "COALESCE(payload->>'userId', payload->'metadata'->>'userId')";
+        const userExpression = "COALESCE(NULLIF(payload->>'userId', ''), NULLIF(payload->'metadata'->>'userId', ''))";
         const includeUnknown = includeUnowned && !persistencePrincipal;
         where += (where ? ' AND ' : 'WHERE ') +
           (includeUnknown ? '(' + userExpression + '=$' + values.length + ' OR ' + userExpression + ' IS NULL)' : userExpression + '=$' + values.length);

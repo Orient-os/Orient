@@ -61,10 +61,15 @@ test('SQLite workflow enumeration includes unowned rows for fail-closed recovery
       { workflowId: 'owned', userId: 'user-a', metadata: { userId: 'user-a' } },
       { workflowId: 'foreign', userId: 'user-b', metadata: { userId: 'user-b' } },
       { workflowId: 'legacy-metadata-owner', metadata: { userId: 'user-a' } },
+      { workflowId: 'conflicting-identity', userId: 'user-b', metadata: { userId: 'user-a' } },
       { workflowId: 'unowned', metadata: {} }
     ]) persistence.workflows.save({ ...item, tenantId: 'tenant-a', state: 'WAITING' }, 'tenant-a');
     const rows = persistence.workflows.findAll({ tenantId: 'tenant-a', userId: 'user-a', includeUnowned: true });
     assert.deepEqual(rows.map(item => item.workflowId).sort(), ['legacy-metadata-owner', 'owned', 'unowned']);
+    assert.deepEqual(
+      persistence.workflows.findAll({ tenantId: 'tenant-a', userId: 'user-b' }).map(item => item.workflowId).sort(),
+      ['conflicting-identity', 'foreign']
+    );
   } finally {
     persistence.close();
     fs.rmSync(directory, { recursive: true, force: true });

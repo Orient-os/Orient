@@ -57,10 +57,15 @@ test('JSON workflow enumeration includes unowned rows for fail-closed recovery w
       { workflowId: 'owned', userId: 'user-a', metadata: { userId: 'user-a' } },
       { workflowId: 'foreign', userId: 'user-b', metadata: { userId: 'user-b' } },
       { workflowId: 'legacy-metadata-owner', metadata: { userId: 'user-a' } },
+      { workflowId: 'conflicting-identity', userId: 'user-b', metadata: { userId: 'user-a' } },
       { workflowId: 'unowned', metadata: {} }
     ]) repository.save({ ...item, tenantId: 'tenant-a', state: 'WAITING' }, 'tenant-a');
     const rows = repository.findAll({ tenantId: 'tenant-a', userId: 'user-a', includeUnowned: true });
     assert.deepEqual(rows.map(item => item.workflowId).sort(), ['legacy-metadata-owner', 'owned', 'unowned']);
+    assert.deepEqual(
+      repository.findAll({ tenantId: 'tenant-a', userId: 'user-b' }).map(item => item.workflowId).sort(),
+      ['conflicting-identity', 'foreign']
+    );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

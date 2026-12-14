@@ -64,3 +64,19 @@ test('JSON workflow enumeration includes unowned rows for fail-closed recovery w
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+
+test('JSON execution userId-scoped update refuses an unowned execution', () => {
+  const ExecutionRepository = require('../../../../../src/infrastructure/persistence/json/execution.repository');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-json-execution-user-scope-'));
+  try {
+    const repository = new ExecutionRepository(path.join(root, 'executions.json'));
+    repository.insert({ executionId: 'unowned', status: 'running', metadata: { tenantId: 'tenant-a' } }, { tenantId: 'tenant-a' });
+    assert.equal(repository.update('unowned', { metadata: { tenantId: 'tenant-a', recovery: { status: 'recovery_blocked' } } }, {
+      tenantId: 'tenant-a', userId: 'user-a'
+    }), null);
+    assert.equal(repository.findById('unowned', { tenantId: 'tenant-a' }).metadata.recovery, undefined);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -38,7 +38,7 @@ test('owner-scoped workflow creation is bound to the trusted principal and tenan
   const h = fixture([{ rows: [], rowCount: 0 }, { rows: [{ workflow_id: 'workflow-a' }], rowCount: 1 }]);
   await h.repo.save(h.instance, 'tenant-a', { persistencePrincipal: h.principal });
   assert.equal(h.transactions, 1);
-  assert.match(h.calls[0].sql, /payload->>'userId'=\$3/);
+  assert.match(h.calls[0].sql, /COALESCE(payload->>'userId', payload->'metadata'->>'userId')=\$3/);
   assert.match(h.calls[1].sql, /INSERT INTO workflows/);
   assert.deepEqual(h.calls[1].values.slice(0, 2), ['workflow-a', 'tenant-a']);
 });
@@ -51,10 +51,10 @@ test('owner-scoped workflow update rejects active worker leases and writes by ow
     { rows: [{ workflow_id: 'workflow-a' }], rowCount: 1 }
   ]);
   await h.repo.save(h.instance, 'tenant-a', { persistencePrincipal: h.principal });
-  assert.match(h.calls[0].sql, /payload->>'userId'/);
+  assert.match(h.calls[0].sql, /COALESCE(payload->>'userId', payload->'metadata'->>'userId')/);
   assert.match(h.calls[1].sql, /workflow_dispatch_claims/);
   assert.match(h.calls[2].sql, /workflow_leases/);
-  assert.match(h.calls[3].sql, /payload->>'userId'/);
+  assert.match(h.calls[3].sql, /COALESCE(payload->>'userId', payload->'metadata'->>'userId')/);
   assert.deepEqual(h.calls[3].values.slice(0, 3), ['workflow-a', 'tenant-a', 'owner-a']);
 });
 
@@ -79,7 +79,7 @@ test('owner-scoped workflow save does not overwrite a workflow owned by another 
     error => error.code === 'WORKFLOW_NOT_FOUND'
   );
   assert.equal(h.calls.length, 2);
-  assert.match(h.calls[0].sql, /payload->>'userId'/);
+  assert.match(h.calls[0].sql, /COALESCE(payload->>'userId', payload->'metadata'->>'userId')/);
   assert.match(h.calls[1].sql, /ON CONFLICT\(workflow_id\) DO NOTHING/);
 });
 
@@ -88,7 +88,7 @@ test('owner-scoped workflow reads apply the owner predicate inside a principal t
   const result = await h.repo.findById('workflow-a', 'tenant-a', { persistencePrincipal: h.principal });
   assert.equal(result.userId, 'owner-a');
   assert.equal(h.transactions, 1);
-  assert.match(h.calls[0].sql, /payload->>'userId'/);
+  assert.match(h.calls[0].sql, /COALESCE(payload->>'userId', payload->'metadata'->>'userId')/);
   assert.deepEqual(h.calls[0].values, ['workflow-a', 'tenant-a', 'owner-a']);
 });
 

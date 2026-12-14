@@ -24,7 +24,7 @@ function createHarness() {
       }
       if (sql.includes('FROM executions') && sql.includes('payload')) {
         const owner = values.find(value => value === 'owner-a' || value === 'owner-b');
-        if (sql.includes("payload->>'userId'=$")) {
+        if (sql.includes("payload->>'userId'=$") || sql.includes("COALESCE(payload->>'userId', payload->'metadata'->>'userId')=$")) {
           return {
             rows: owner === 'owner-a'
               ? [{ payload: { executionId: 'exec-a', userId: 'owner-a' } }]
@@ -72,7 +72,7 @@ test('execution status lookup is scoped to the authenticated owner in a principa
   assert.equal(visible.userId, 'owner-a');
   assert.equal(hidden, null);
   assert.equal(harness.transactionCount, 2);
-  assert.ok(harness.calls.every(call => call.sql.includes("payload->>'userId'")));
+  assert.ok(harness.calls.every(call => call.sql.includes("payload->>'userId'") || call.sql.includes("COALESCE(payload->>'userId', payload->'metadata'->>'userId')")));
 });
 
 test('execution pagination scopes both count and page to the authenticated owner', async () => {

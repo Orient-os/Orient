@@ -796,3 +796,15 @@ test('Postgres workflow enumeration includes unowned rows but excludes foreign u
   assert.deepEqual(rows, [owned, unowned]);
   assert.match(db.calls[0].text, /OR COALESCE\(payload->>'userId', payload->'metadata'->>'userId'\) IS NULL/);
 });
+
+
+test('Postgres execution userId-scoped update refuses an unowned execution', async () => {
+  const db = fakeDb([{ rows: [], rowCount: 0 }]);
+  const repo = new PostgresExecutionRepository(db);
+  const updated = await repo.update('unowned', {
+    metadata: { tenantId: 'tenant-a', recovery: { status: 'recovery_blocked' } }
+  }, { tenantId: 'tenant-a', userId: 'user-a' });
+  assert.equal(updated, null);
+  assert.equal(db.calls.length, 1);
+  assert.match(db.calls[0].text, /COALESCE\(payload->>'userId', payload->'metadata'->>'userId'\)=\$3/);
+});

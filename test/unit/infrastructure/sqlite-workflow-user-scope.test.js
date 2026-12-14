@@ -69,3 +69,19 @@ test('SQLite workflow enumeration includes unowned rows for fail-closed recovery
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+
+test('SQLite execution userId-scoped update refuses an unowned execution', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-sqlite-execution-user-scope-'));
+  const persistence = new SqlitePersistence({ filePath: path.join(directory, 'orient.db') });
+  try {
+    persistence.executions.insert({ executionId: 'unowned', status: 'running', metadata: { tenantId: 'tenant-a' } }, { tenantId: 'tenant-a' });
+    assert.equal(persistence.executions.update('unowned', {
+      metadata: { tenantId: 'tenant-a', recovery: { status: 'recovery_blocked' } }
+    }, { tenantId: 'tenant-a', userId: 'user-a' }), null);
+    assert.equal(persistence.executions.findById('unowned', { tenantId: 'tenant-a' }).metadata.recovery, undefined);
+  } finally {
+    persistence.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});

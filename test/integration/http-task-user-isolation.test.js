@@ -193,6 +193,12 @@ for (const adapter of availableAdapters) {
       assert.equal(listOwner.body.page.total, 1);
     });
 
+    await t.test('owner reads the owner task detail through the real route', async () => {
+      const detail = await getJson(origin, '/api/v1/tasks/exec-owner', owner.Cookie);
+      assert.equal(detail.status, 200);
+      assert.equal(detail.body.task.id, 'exec-owner');
+    });
+
     await t.test('task detail denies another user task and never leaks it', async () => {
       const ownA = await getJson(origin, '/api/v1/tasks/exec-user-a', userA.Cookie);
       assert.equal(ownA.status, 200);
@@ -231,6 +237,12 @@ for (const adapter of availableAdapters) {
 
       const foreignBA = await getJson(origin, '/api/v1/tasks/exec-user-a/events', userB.Cookie);
       assert.equal(foreignBA.status, 404);
+    });
+
+    await t.test('owner reads only the owner task events through the real route', async () => {
+      const events = await getJson(origin, '/api/v1/tasks/exec-owner/events', owner.Cookie);
+      assert.equal(events.status, 200);
+      assert.deepEqual(events.body.items.map(item => item.id), ['event-owner-1']);
     });
 
     await t.test('user sessions stay denied on owner-only and mutating routes', async () => {

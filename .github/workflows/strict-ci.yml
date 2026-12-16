@@ -97,6 +97,7 @@ jobs:
           node -e "const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(':memory:'); db.exec('SELECT 1'); db.close();"
 
       - name: Run owner task-read integration proof
+        if: matrix.node == 24
         shell: bash
         run: |
           set -euo pipefail

@@ -45,6 +45,7 @@ function terminalConflict(currentStatus, requestedStatus) {
 }
 const { isDeepStrictEqual } = require('node:util');
 const { assertExecutionIdentityUnchanged, preserveExecutionIdentity } = require('../execution-identity');
+const { resolvePersistenceRequestScope } = require('../principal-scope');
 const SqliteDatabase = require('./sqlite-database');
 const { SqliteWorkflowRepository, SqliteWorkflowLeaseRepository } = require('./workflow.repository');
 const { SqliteMemoryRepository, SqliteMemoryAuditRepository } = require('./memory.repository');
@@ -73,40 +74,56 @@ class SqliteExecutionRepository {
     };
   }
 
-  findById(executionId, { tenantId = null, userId = null, includeUnowned = false } = {}) {
+  findById(executionId, { tenantId = null, userId = null, includeUnowned = false, persistencePrincipal = null } = {}) {
+    const scope = resolvePersistenceRequestScope({ tenantId, persistencePrincipal });
+    const effectiveTenant = scope.tenantId;
+    const scopedUserId = scope.ownerId || userId || null;
+    const includeUnknown = includeUnowned && !persistencePrincipal;
     const rows = this.db.query('SELECT payload FROM executions WHERE execution_id = ? LIMIT 1', [executionId]);
     if (!rows.length) return null;
     const item = JSON.parse(rows[0].payload);
-    if (tenantId && item.metadata?.tenantId !== tenantId && !(tenantId === 'local' && !item.metadata?.tenantId)) return null;
+    if (effectiveTenant && item.metadata?.tenantId !== effectiveTenant && !(effectiveTenant === 'local' && !item.metadata?.tenantId)) return null;
     const userIds = [item.userId, item.metadata?.userId]
       .filter(value => value !== null && value !== undefined && value !== '');
-    if (userId && userIds.length === 0 && !includeUnowned) return null;
-    if (userId && userIds.some(value => String(value) !== String(userId))) return null;
+    if (scopedUserId && userIds.length === 0 && !includeUnknown) return null;
+    if (scopedUserId && userIds.some(value => String(value) !== String(scopedUserId))) return null;
     return item;
   }
 
-  findAll({ tenantId = null, userId = null, includeUnowned = false } = {}) {
+  findAll({ tenantId = null, userId = null, includeUnowned = false, persistencePrincipal = null } = {}) {
+    const scope = resolvePersistenceRequestScope({ tenantId, persistencePrincipal });
+    const effectiveTenant = scope.tenantId;
+    const scopedUserId = scope.ownerId || userId || null;
+    const includeUnknown = includeUnowned && !persistencePrincipal;
     return this.db.query('SELECT payload FROM executions ORDER BY updated_at DESC;')
       .map(row => JSON.parse(row.payload))
       .filter(item => {
-        if (tenantId && item.metadata?.tenantId !== tenantId && !(tenantId === 'local' && !item.metadata?.tenantId)) return false;
-        if (!userId) return true;
+        if (effectiveTenant && item.metadata?.tenantId !== effectiveTenant && !(effectiveTenant === 'local' && !item.metadata?.tenantId)) return false;
+        if (!scopedUserId) return true;
         const resolvedUserId = item.userId ?? item.metadata?.userId;
         return resolvedUserId === null || resolvedUserId === undefined
-          ? includeUnowned
-          : String(resolvedUserId) === String(userId);
+          ? includeUnknown
+          : String(resolvedUserId) === String(scopedUserId);
       });
   }
-  findPage({ tenantId = null, limit = 50, offset = 0 } = {}) {
+  findPage({ tenantId = null, limit = 50, offset = 0, userId = null, persistencePrincipal = null } = {}) {
+    const scope = resolvePersistenceRequestScope({ tenantId, persistencePrincipal });
+    const effectiveTenant = scope.tenantId;
+    const scopedUserId = scope.ownerId || userId || null;
     const boundedLimit = Number.isInteger(limit) ? Math.max(1, Math.min(limit, 100)) : 50;
     const boundedOffset = Number.isInteger(offset) ? Math.max(0, Math.min(offset, 10000)) : 0;
     let where = '';
     const params = [];
-    if (tenantId) {
-      where = tenantId === 'local'
+    if (effectiveTenant) {
+      where = effectiveTenant === 'local'
         ? " WHERE (json_extract(payload, '$.metadata.tenantId') = ? OR json_extract(payload, '$.metadata.tenantId') IS NULL)"
         : " WHERE json_extract(payload, '$.metadata.tenantId') = ?";
-      params.push(tenantId);
+      params.push(effectiveTenant);
+    }
+    if (scopedUserId) {
+      where += (where ? ' AND ' : ' WHERE ') +
+        "COALESCE(json_extract(payload, '$.userId'), json_extract(payload, '$.metadata.userId')) = ?";
+      params.push(scopedUserId);
     }
     const total = Number(this.db.query('SELECT COUNT(*) AS total FROM executions' + where, params)[0]?.total || 0);
     const rows = this.db.query('SELECT payload FROM executions' + where + ' ORDER BY updated_at DESC, execution_id DESC LIMIT ? OFFSET ?', [...params, boundedLimit, boundedOffset]);
@@ -313,10 +330,16 @@ class SqliteEventRepository {
       : this.db.query('SELECT payload FROM events ORDER BY timestamp ASC,event_id ASC');
     return rows.map(row => JSON.parse(row.payload));
   }
-  findByExecutionId(id, { tenantId = null, limit = null } = {}) {
+  findByExecutionId(id, { tenantId = null, limit = null, persistencePrincipal = null } = {}) {
+    const scope = resolvePersistenceRequestScope({ tenantId, persistencePrincipal });
+    const effectiveTenant = scope.tenantId;
     let where = ' WHERE execution_id = ?';
     const params = [id];
-    if (tenantId) { where += ' AND tenant_id = ?'; params.push(tenantId); }
+    if (effectiveTenant) { where += ' AND tenant_id = ?'; params.push(effectiveTenant); }
+    if (scope.ownerId) {
+      where += " AND EXISTS (SELECT 1 FROM executions x WHERE x.execution_id = ? AND COALESCE(json_extract(x.payload, '$.userId'), json_extract(x.payload, '$.metadata.userId')) = ?)";
+      params.push(id, scope.ownerId);
+    }
     if (Number.isInteger(limit) && limit > 0) {
       const boundedLimit = Math.min(limit, 200);
       return this.db.query('SELECT payload FROM events' + where + ' ORDER BY timestamp DESC,event_id DESC LIMIT ?', [...params, boundedLimit])

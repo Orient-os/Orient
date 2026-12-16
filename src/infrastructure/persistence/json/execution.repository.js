@@ -3,6 +3,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { isDeepStrictEqual } = require('node:util');
 const { assertExecutionIdentityUnchanged, preserveExecutionIdentity } = require('../execution-identity');
+const { resolvePersistenceRequestScope } = require('../principal-scope');
 
 const TERMINAL_EXECUTION_STATUSES = new Set(['completed', 'failed', 'cancelled']);
 
@@ -284,20 +285,24 @@ class ExecutionRepository {
     }
   }
 
-  findAll({ tenantId = null, userId = null, includeUnowned = false } = {}) {
+  findAll({ tenantId = null, userId = null, includeUnowned = false, persistencePrincipal = null } = {}) {
+    const scope = resolvePersistenceRequestScope({ tenantId, persistencePrincipal });
+    const effectiveTenant = scope.tenantId;
+    const scopedUserId = scope.ownerId || userId || null;
+    const includeUnknown = includeUnowned && !persistencePrincipal;
     return this.readRaw().map(execution => this.normalize(execution))
       .filter(execution => {
-        if (tenantId && execution.metadata?.tenantId !== tenantId && !(tenantId === 'local' && !execution.metadata?.tenantId)) return false;
-        if (!userId) return true;
+        if (effectiveTenant && execution.metadata?.tenantId !== effectiveTenant && !(effectiveTenant === 'local' && !execution.metadata?.tenantId)) return false;
+        if (!scopedUserId) return true;
         const resolvedUserId = execution.userId ?? execution.metadata?.userId;
         return resolvedUserId === null || resolvedUserId === undefined
-          ? includeUnowned
-          : String(resolvedUserId) === String(userId);
+          ? includeUnknown
+          : String(resolvedUserId) === String(scopedUserId);
       });
   }
 
-  findById(executionId, { tenantId = null, userId = null } = {}) {
-    return this.findAll({ tenantId, userId }).find(
+  findById(executionId, { tenantId = null, userId = null, includeUnowned = false, persistencePrincipal = null } = {}) {
+    return this.findAll({ tenantId, userId, includeUnowned, persistencePrincipal }).find(
       execution => execution.executionId === executionId || execution.id === executionId
     ) || null;
   }

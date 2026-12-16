@@ -3,6 +3,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { isDeepStrictEqual } = require('node:util');
 const ensurePrivateStorageDirectory = require('../../filesystem/private-storage-directory');
+const { resolvePersistenceRequestScope } = require('../principal-scope');
 
 const MAX_EVENT_FILE_BYTES = 64 * 1024 * 1024;
 const PRIVATE_FILE_MODE = 0o600;
@@ -292,9 +293,33 @@ class EventRepository {
     return this.read().filter(event => !tenantId || event.data?.tenantId === tenantId || (tenantId === 'local' && !event.data?.tenantId));
   }
 
-  findByExecutionId(executionId, { tenantId = null } = {}) {
+  findByExecutionId(executionId, { tenantId = null, limit = null, persistencePrincipal = null } = {}) {
     if (!executionId) return [];
-    return this.findAll({ tenantId }).filter(event => event.executionId === executionId);
+    const scope = resolvePersistenceRequestScope({ tenantId, persistencePrincipal });
+    const events = this.findAll({ tenantId: scope.tenantId })
+      .filter(event => event.executionId === executionId);
+    if (!scope.ownerId) return events;
+    if (this.resolveExecutionOwner(executionId, scope.tenantId) !== String(scope.ownerId)) return [];
+    return events;
+  }
+
+  resolveExecutionOwner(executionId, tenantId) {
+    let executions;
+    try {
+      const raw = fs.readFileSync(path.join(this.directory, 'executions.json'), 'utf8');
+      executions = raw.trim() ? JSON.parse(raw) : [];
+    } catch {
+      return null;
+    }
+    if (!Array.isArray(executions)) return null;
+    const execution = executions.find(item =>
+      item && (item.executionId === executionId || item.id === executionId)
+    );
+    if (!execution) return null;
+    if (tenantId && execution.metadata?.tenantId !== tenantId &&
+        !(tenantId === 'local' && !execution.metadata?.tenantId)) return null;
+    const ownerId = execution.userId ?? execution.metadata?.userId;
+    return ownerId === null || ownerId === undefined ? null : String(ownerId);
   }
 
   findByGoalId(goalId, { tenantId = null } = {}) {

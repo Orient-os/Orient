@@ -10,7 +10,7 @@ For local first-run setup, load the bootstrap value from a protected local secre
 read -rsp "ORIENT bootstrap password (10 digits): " ORIENT_OWNER_BOOTSTRAP_PASSWORD
 printf '\n'
 export ORIENT_OWNER_BOOTSTRAP_PASSWORD
-export ORIENT_OWNER_EMAIL="elsaadani40@gmail.com"
+export ORIENT_OWNER_EMAIL="owner@example.com"
 npm start
 ```
 

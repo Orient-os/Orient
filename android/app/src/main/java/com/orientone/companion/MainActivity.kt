@@ -55,7 +55,7 @@ private fun OrientCompanionApp() {
     val scope = rememberCoroutineScope()
 
     var portText by remember { mutableStateOf("8080") }
-    var ownerEmail by remember { mutableStateOf("elsaadani40@gmail.com") }
+    var ownerEmail by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
     var confirmNewPassword by remember { mutableStateOf("") }

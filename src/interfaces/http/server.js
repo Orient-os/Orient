@@ -193,14 +193,23 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
         : null;
       // Issue persistence identity from trusted server configuration and
       // authenticated server-side sessions only. Client body/query/header identity
-      // fields are never read. User principals are context-only for now: the
-      // operational Runtime gate below continues to require an owner session.
+      // fields are never read. User principals only reach authenticated
+      // caller-scoped v1 task reads; all other operational Runtime routes
+      // continue to require an owner session.
       const ownerPersistencePrincipal = ownerSession
         ? createPersistencePrincipal({
             tenantId, userId: ownerId, role: 'owner', sessionId: ownerSession.sessionId
           })
         : null;
       req.persistencePrincipal = ownerPersistencePrincipal || userPersistencePrincipal;
+
+      // Caller-scoped v1 task reads may be served for an authenticated user session;
+      // every other operational route below still requires an owner session.
+      const isV1TaskReadRequest = req.method === 'GET' && (
+        requestUrl.pathname === '/api/v1/tasks' ||
+        /^\/api\/v1\/tasks\/[A-Za-z0-9_-]{1,200}(?:\/events)?$/.test(requestUrl.pathname)
+      );
+      const userTaskReadSession = isV1TaskReadRequest && !ownerSession ? userSession : null;
 
       if (req.method === 'GET' &&
           (requestUrl.pathname === '/workbench' || requestUrl.pathname === '/workbench.js' || requestUrl.pathname === '/chat' || requestUrl.pathname === '/chat.js')) {
@@ -652,14 +661,14 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
           sendJson(res, 503, { ok: false, code: 'OWNER_AUTH_NOT_CONFIGURED', message: 'لم يتم إعداد مصادقة المالك.' });
           return;
         }
-        if (!ownerSession) {
+        if (!ownerSession && !userTaskReadSession) {
           authenticationOutcome = 'unauthenticated';
           sendJson(res, 401, { ok: false, code: 'OWNER_AUTH_REQUIRED', message: 'يلزم تسجيل دخول المالك.' }, {
             'Set-Cookie': 'orient_owner_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0' + (req.socket?.encrypted ? '; Secure' : '')
           });
           return;
         }
-        if (typeof ownerAuth.status === 'function' && ownerAuth.status().passwordChangeRequired) {
+        if (ownerSession && typeof ownerAuth.status === 'function' && ownerAuth.status().passwordChangeRequired) {
           authenticationOutcome = 'owner_password_change_required';
           sendJson(res, 403, { ok: false, code: 'OWNER_PASSWORD_CHANGE_REQUIRED', message: 'يجب تغيير كلمة مرور المالك قبل تنفيذ أي عملية.' });
           return;
@@ -672,6 +681,12 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
         authenticationOutcome = 'authenticated';
       }
 
+      const taskReadPersistencePrincipal = ownerSession
+        ? ownerPersistencePrincipal
+        : userTaskReadSession
+          ? userPersistencePrincipal
+          : null;
+
       if (req.method === 'POST' && requestUrl.pathname === '/api/v1/tasks') {
         const rawBody = await readBody(req, 8192);
         await agentRoutes.createTask(req, res, rawBody, {
@@ -683,7 +698,7 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
       // Unified v1 task reads deliberately reuse the existing AgentService/runtime
       // and sit after the shared owner-session and origin protections above.
       if (req.method === 'GET' && requestUrl.pathname === '/api/v1/tasks') {
-        await agentRoutes.tasks(req, res, ownerPersistencePrincipal);
+        await agentRoutes.tasks(req, res, taskReadPersistencePrincipal);
         return;
       }
 
@@ -702,12 +717,12 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
         ? v1TaskEventsId
         : null;
       if (req.method === 'GET' && v1TaskEventsMatch) {
-        await agentRoutes.taskEvents(req, res, v1TaskEventsMatch, ownerPersistencePrincipal);
+        await agentRoutes.taskEvents(req, res, v1TaskEventsMatch, taskReadPersistencePrincipal);
         return;
       }
 
       if (req.method === 'GET' && v1TaskMatch) {
-        await agentRoutes.task(req, res, v1TaskMatch[1], ownerPersistencePrincipal);
+        await agentRoutes.task(req, res, v1TaskMatch[1], taskReadPersistencePrincipal);
         return;
       }
 

@@ -158,6 +158,13 @@ async function getJson(origin, pathname, cookie) {
   return { status: response.status, body };
 }
 
+async function getRaw(origin, pathname, cookie) {
+  const response = await fetch(origin + pathname, {
+    headers: cookie ? { Cookie: cookie } : {}
+  });
+  return { status: response.status, body: await response.text() };
+}
+
 const availableAdapters = typeof fs.constants.O_NOFOLLOW === 'number'
   ? ['sqlite', 'json']
   : ['sqlite'];
@@ -200,6 +207,14 @@ for (const adapter of availableAdapters) {
 
       const foreignBA = await getJson(origin, '/api/v1/tasks/exec-user-a', userB.Cookie);
       assert.equal(foreignBA.status, 404);
+    });
+
+    await t.test('foreign task detail has the exact same response body as a missing task', async () => {
+      const foreign = await getRaw(origin, '/api/v1/tasks/exec-user-b', userA.Cookie);
+      const missing = await getRaw(origin, '/api/v1/tasks/does-not-exist', userA.Cookie);
+      assert.equal(foreign.status, 404);
+      assert.equal(missing.status, 404);
+      assert.equal(foreign.body, missing.body);
     });
 
     await t.test('task events deny another user task and return only caller events', async () => {

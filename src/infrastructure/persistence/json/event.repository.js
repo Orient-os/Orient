@@ -36,6 +36,12 @@ function validatePrivateEventFile(stats) {
 
 function fail(message, code) { const error = new Error(message); error.code = code; throw error; }
 
+function hasConflictingUserIdentity(item) {
+  const userIds = [item?.userId, item?.metadata?.userId]
+    .filter(value => value !== null && value !== undefined && value !== '');
+  return userIds.length > 1 && userIds.some(value => String(value) !== String(userIds[0]));
+}
+
 function readBoundedFile(fd, maxBytes) {
   const buffer = Buffer.allocUnsafe(maxBytes + 1);
   let total = 0;
@@ -318,6 +324,7 @@ class EventRepository {
     if (!execution) return null;
     if (tenantId && execution.metadata?.tenantId !== tenantId &&
         !(tenantId === 'local' && !execution.metadata?.tenantId)) return null;
+    if (hasConflictingUserIdentity(execution)) return null;
     const ownerId = execution.userId ?? execution.metadata?.userId;
     return ownerId === null || ownerId === undefined ? null : String(ownerId);
   }

@@ -49,6 +49,12 @@ function terminalConflict(currentStatus, requestedStatus) {
   return error;
 }
 
+function hasConflictingUserIdentity(item) {
+  const userIds = [item?.userId, item?.metadata?.userId]
+    .filter(value => value !== null && value !== undefined && value !== '');
+  return userIds.length > 1 && userIds.some(value => String(value) !== String(userIds[0]));
+}
+
 class ExecutionRepository {
   constructor(filePath, { lockTimeoutMs = 30_000 } = {}) {
     if (!filePath) {
@@ -290,7 +296,9 @@ class ExecutionRepository {
     const effectiveTenant = scope.tenantId;
     const scopedUserId = scope.ownerId || userId || null;
     const includeUnknown = includeUnowned && !persistencePrincipal;
-    return this.readRaw().map(execution => this.normalize(execution))
+    return this.readRaw()
+      .filter(execution => !hasConflictingUserIdentity(execution))
+      .map(execution => this.normalize(execution))
       .filter(execution => {
         if (effectiveTenant && execution.metadata?.tenantId !== effectiveTenant && !(effectiveTenant === 'local' && !execution.metadata?.tenantId)) return false;
         if (!scopedUserId) return true;

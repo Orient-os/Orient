@@ -43,6 +43,12 @@ function terminalConflict(currentStatus, requestedStatus) {
   error.status = 409;
   return error;
 }
+
+function hasConflictingUserIdentity(item) {
+  const userIds = [item?.userId, item?.metadata?.userId]
+    .filter(value => value !== null && value !== undefined && value !== '');
+  return userIds.length > 1 && userIds.some(value => String(value) !== String(userIds[0]));
+}
 const { isDeepStrictEqual } = require('node:util');
 const { assertExecutionIdentityUnchanged, preserveExecutionIdentity } = require('../execution-identity');
 const { resolvePersistenceRequestScope } = require('../principal-scope');
@@ -82,6 +88,7 @@ class SqliteExecutionRepository {
     const rows = this.db.query('SELECT payload FROM executions WHERE execution_id = ? LIMIT 1', [executionId]);
     if (!rows.length) return null;
     const item = JSON.parse(rows[0].payload);
+    if (hasConflictingUserIdentity(item)) return null;
     if (effectiveTenant && item.metadata?.tenantId !== effectiveTenant && !(effectiveTenant === 'local' && !item.metadata?.tenantId)) return null;
     const userIds = [item.userId, item.metadata?.userId]
       .filter(value => value !== null && value !== undefined && value !== '');
@@ -98,6 +105,7 @@ class SqliteExecutionRepository {
     return this.db.query('SELECT payload FROM executions ORDER BY updated_at DESC;')
       .map(row => JSON.parse(row.payload))
       .filter(item => {
+        if (hasConflictingUserIdentity(item)) return false;
         if (effectiveTenant && item.metadata?.tenantId !== effectiveTenant && !(effectiveTenant === 'local' && !item.metadata?.tenantId)) return false;
         if (!scopedUserId) return true;
         const resolvedUserId = item.userId ?? item.metadata?.userId;
@@ -114,14 +122,19 @@ class SqliteExecutionRepository {
     const boundedOffset = Number.isInteger(offset) ? Math.max(0, Math.min(offset, 10000)) : 0;
     let where = '';
     const params = [];
+    const identityConflictClause =
+      " NOT (NULLIF(json_extract(payload, '$.userId'), '') IS NOT NULL" +
+      " AND NULLIF(json_extract(payload, '$.metadata.userId'), '') IS NOT NULL" +
+      " AND NULLIF(json_extract(payload, '$.userId'), '') <> NULLIF(json_extract(payload, '$.metadata.userId'), ''))";
+    where = ' WHERE' + identityConflictClause;
     if (effectiveTenant) {
       where = effectiveTenant === 'local'
-        ? " WHERE (json_extract(payload, '$.metadata.tenantId') = ? OR json_extract(payload, '$.metadata.tenantId') IS NULL)"
-        : " WHERE json_extract(payload, '$.metadata.tenantId') = ?";
+        ? where + " AND (json_extract(payload, '$.metadata.tenantId') = ? OR json_extract(payload, '$.metadata.tenantId') IS NULL)"
+        : where + " AND json_extract(payload, '$.metadata.tenantId') = ?";
       params.push(effectiveTenant);
     }
     if (scopedUserId) {
-      where += (where ? ' AND ' : ' WHERE ') +
+      where += ' AND ' +
         "COALESCE(json_extract(payload, '$.userId'), json_extract(payload, '$.metadata.userId')) = ?";
       params.push(scopedUserId);
     }
@@ -337,8 +350,14 @@ class SqliteEventRepository {
     const params = [id];
     if (effectiveTenant) { where += ' AND tenant_id = ?'; params.push(effectiveTenant); }
     if (scope.ownerId) {
-      where += " AND EXISTS (SELECT 1 FROM executions x WHERE x.execution_id = ? AND COALESCE(json_extract(x.payload, '$.userId'), json_extract(x.payload, '$.metadata.userId')) = ?)";
-      params.push(id, scope.ownerId);
+      where += " AND EXISTS (SELECT 1 FROM executions x WHERE x.execution_id = ?" +
+        " AND (json_extract(x.payload, '$.metadata.tenantId') = ?" +
+        " OR (? = 'local' AND json_extract(x.payload, '$.metadata.tenantId') IS NULL))" +
+        " AND NOT (NULLIF(json_extract(x.payload, '$.userId'), '') IS NOT NULL" +
+        " AND NULLIF(json_extract(x.payload, '$.metadata.userId'), '') IS NOT NULL" +
+        " AND NULLIF(json_extract(x.payload, '$.userId'), '') <> NULLIF(json_extract(x.payload, '$.metadata.userId'), ''))" +
+        " AND COALESCE(json_extract(x.payload, '$.userId'), json_extract(x.payload, '$.metadata.userId')) = ?)";
+      params.push(id, effectiveTenant, effectiveTenant, scope.ownerId);
     }
     if (Number.isInteger(limit) && limit > 0) {
       const boundedLimit = Math.min(limit, 200);

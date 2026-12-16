@@ -403,3 +403,86 @@ test('authenticated user sessions can read only their own task summaries', async
     { tenantId: 'local', userId: 'owner', role: 'owner', sessionId: 'owner-session' }
   ]);
 });
+
+test('user sessions are confined to caller-scoped v1 task reads', async t => {
+  const calls = [];
+  const server = createServer({
+    memoryRoutes: { home() {}, add() {}, delete() {} },
+    agentRoutes: {
+      async tasks(_req, res, principal) {
+        calls.push({ route: 'tasks', principal });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ apiVersion: 'v1', items: [] }));
+      },
+      async task(_req, res, id, principal) {
+        calls.push({ route: 'task', id, principal });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ apiVersion: 'v1', task: { id } }));
+      },
+      async taskEvents(_req, res, id, principal) {
+        calls.push({ route: 'taskEvents', id, principal });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ apiVersion: 'v1', items: [] }));
+      },
+      async createTask() {
+        calls.push({ route: 'createTask' });
+      }
+    },
+    ownerAuth: {
+      enabled: true,
+      authenticate() {
+        return null;
+      }
+    },
+    userSessionResolver(req) {
+      const cookie = req.headers.cookie || '';
+      const match = cookie.match(/(?:^|;\s*)orient_user_session=user-a(?:;|$)/);
+      if (!match) return null;
+      return { userId: 'user-a', sessionId: 'session-user-a' };
+    }
+  });
+
+  t.after(async () => {
+    if (server.listening) {
+      await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
+  });
+
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const userHeaders = { Cookie: 'orient_user_session=user-a' };
+
+  for (const path of ['/api/v1/tasks', '/api/v1/tasks/exec-1', '/api/v1/tasks/exec-1/events']) {
+    const response = await fetch(`${origin}${path}`, { headers: userHeaders });
+    assert.equal(response.status, 200, path);
+  }
+  assert.deepEqual(calls, [
+    { route: 'tasks', principal: { tenantId: 'local', userId: 'user-a', role: 'user', sessionId: 'session-user-a' } },
+    { route: 'task', id: 'exec-1', principal: { tenantId: 'local', userId: 'user-a', role: 'user', sessionId: 'session-user-a' } },
+    { route: 'taskEvents', id: 'exec-1', principal: { tenantId: 'local', userId: 'user-a', role: 'user', sessionId: 'session-user-a' } }
+  ]);
+
+  const denied = [
+    { path: '/owner', method: 'GET' },
+    { path: '/api/v1/executions/exec-1', method: 'GET' },
+    { path: '/memory', method: 'GET' },
+    { path: '/api/v1/tasks/exec-1/approvals/approval-1', method: 'GET' },
+    { path: '/api/v1/tasks', method: 'POST', body: '{"goal":"x"}', headers: { 'Content-Type': 'application/json', Origin: origin } },
+    { path: '/api/v1/tasks/exec-1', method: 'DELETE', headers: { Origin: origin } }
+  ];
+  for (const entry of denied) {
+    const response = await fetch(`${origin}${entry.path}`, {
+      method: entry.method,
+      headers: { ...userHeaders, ...(entry.headers || {}) },
+      ...(entry.body ? { body: entry.body } : {})
+    });
+    assert.equal(response.status, 401, `${entry.method} ${entry.path}`);
+    assert.equal((await response.json()).code, 'OWNER_AUTH_REQUIRED', `${entry.method} ${entry.path}`);
+  }
+  assert.equal(calls.length, 3);
+
+  const unauthenticated = await fetch(`${origin}/api/v1/tasks`);
+  assert.equal(unauthenticated.status, 401);
+  assert.equal((await unauthenticated.json()).code, 'OWNER_AUTH_REQUIRED');
+});

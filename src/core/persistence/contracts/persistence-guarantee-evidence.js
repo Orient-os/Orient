@@ -130,6 +130,18 @@ const CAPABILITY_EVIDENCE = Object.freeze({
         file: 'test/unit/infrastructure/persistence/json/execution-repository.cancellation.test.js',
         testName: 'execution cancellation is durable, tenant-scoped, and idempotent'
       })])
+    }),
+    'execution.atomicCommit': Object.freeze({
+      'execution.aggregate.atomicity': Object.freeze([
+        Object.freeze({
+          file: 'test/unit/core/runtime/execution-persistence-coordinator.test.js',
+          testName: 'JSON adapter reads no partial aggregate after checkpoint commit failure'
+        }),
+        Object.freeze({
+          file: 'test/unit/infrastructure/persistence/json/json-persistence.aggregate-recovery.test.js',
+          testName: 'prepared aggregate journal restores all before-images on restart'
+        })
+      ])
     })
   }),
   sqlite: Object.freeze({
@@ -146,6 +158,12 @@ const CAPABILITY_EVIDENCE = Object.freeze({
       }), Object.freeze({
         file: 'test/unit/infrastructure/sqlite-persistence.test.js',
         testName: 'SQLite workflow repair uses revision compare-and-set and rejects stale writers'
+      })])
+    }),
+    'execution.atomicCommit': Object.freeze({
+      'execution.aggregate.atomicity': Object.freeze([Object.freeze({
+        file: 'test/unit/core/runtime/execution-persistence-coordinator.test.js',
+        testName: 'SQLite adapter reads no partial aggregate after checkpoint commit failure'
       })])
     })
   }),

@@ -6,7 +6,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const JsonPersistence = require('../../../../../src/infrastructure/persistence/json/json-persistence');
+const JsonPersistence = require('../../../../../src/infrastructure/persistence/json-persistence');
 
 const AGGREGATE_FILES = ['executions.json', 'events.json', 'checkpoints.json'];
 const JOURNAL_FILE = 'execution-aggregate-journal.json';
@@ -188,7 +188,7 @@ test('orphan aggregate temp files are cleaned without changing committed state',
   assert.equal(fs.existsSync(orphanRestoreTemp), false);
 });
 
-test('second JSON composition rolls back an aggregate commit when checkpoint save fails', async t => {
+test('production JSON composition rolls back an aggregate commit when checkpoint save fails', async t => {
   const root = createRoot(t);
   const persistence = seedState(root);
   const originalSave = persistence.checkpoints.save.bind(persistence.checkpoints);
@@ -233,4 +233,57 @@ test('second JSON composition rolls back an aggregate commit when checkpoint sav
     checkpointStatus: 'created'
   });
   assert.equal(fs.existsSync(path.join(root, JOURNAL_FILE)), false);
+});
+
+test('aggregate storage with an extra hard link is rejected before journaling', t => {
+  const root = createRoot(t);
+  const persistence = seedState(root);
+  const executionsPath = path.join(root, 'executions.json');
+  fs.linkSync(executionsPath, executionsPath + '.hardlink');
+
+  assert.throws(
+    () => persistence.commitExecutionAggregate({
+      execution: {
+        executionId: 'exec-original',
+        tenantId: 'tenant-a',
+        status: 'running',
+        metadata: { tenantId: 'tenant-a' }
+      },
+      executionMode: 'update',
+      events: [],
+      checkpoint: {
+        executionId: 'exec-original',
+        tenantId: 'tenant-a',
+        status: 'running',
+        metadata: { tenantId: 'tenant-a' }
+      },
+      options: { tenantId: 'tenant-a', reason: 'step_completed' }
+    }),
+    error => error.code === 'JSON_AGGREGATE_STORAGE_UNSAFE'
+  );
+  assert.equal(fs.existsSync(path.join(root, JOURNAL_FILE)), false);
+});
+
+test('aggregate journal with an extra hard link blocks adapter construction', t => {
+  const root = createRoot(t);
+  seedState(root);
+  const beforeImages = captureBeforeImages(root);
+  const journalPath = writeJournal(root, journalFor('prepared', beforeImages));
+  fs.linkSync(journalPath, journalPath + '.hardlink');
+
+  assert.throws(
+    () => new JsonPersistence({ rootDir: root }),
+    error => error.code === 'JSON_AGGREGATE_JOURNAL_CORRUPT'
+  );
+  assert.equal(fs.existsSync(journalPath), true);
+});
+
+test('production JSON composition reads aggregate journal state from the handle', t => {
+  const root = createRoot(t);
+  const persistence = seedState(root);
+  const beforeImages = captureBeforeImages(root);
+  writeJournal(root, journalFor('prepared', beforeImages));
+  assert.equal(persistence.readAggregateJournalState(), 'prepared');
+  writeJournal(root, journalFor('committed', beforeImages));
+  assert.equal(persistence.readAggregateJournalState(), 'committed');
 });

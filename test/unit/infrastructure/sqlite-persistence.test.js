@@ -433,6 +433,56 @@ test('SQLite receives policy-approved execution events with approval identity in
   }
 });
 
+test('SQLite execution aggregate commit rolls back all repositories on checkpoint failure', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-sqlite-atomic-'));
+  const persistence = new SqlitePersistence({ filePath: path.join(directory, 'orient.db') });
+  try {
+    const tenantId = 'tenant-sqlite-atomic';
+    const executionId = 'exec-sqlite-atomic';
+    persistence.executions.insert({
+      executionId,
+      status: 'created',
+      metadata: { tenantId }
+    }, { tenantId });
+    persistence.checkpoints.save = () => {
+      throw Object.assign(new Error('injected checkpoint commit failure'), {
+        code: 'CHECKPOINT_WRITE_FAILED'
+      });
+    };
+
+    assert.throws(
+      () => persistence.commitExecutionAggregate({
+        execution: {
+          executionId,
+          status: 'running',
+          metadata: { tenantId }
+        },
+        executionMode: 'update',
+        events: [{
+          id: 'event-sqlite-atomic',
+          executionId,
+          type: 'execution.progress',
+          data: { tenantId, value: 1 }
+        }],
+        checkpoint: {
+          executionId,
+          status: 'running',
+          metadata: { tenantId }
+        },
+        options: { tenantId, reason: 'step_completed' }
+      }),
+      error => error.code === 'CHECKPOINT_WRITE_FAILED'
+    );
+
+    assert.equal(persistence.executions.findById(executionId, { tenantId }).status, 'created');
+    assert.deepEqual(persistence.events.findByExecutionId(executionId, { tenantId }), []);
+    assert.equal(persistence.checkpoints.findLatest(executionId, { tenantId }), null);
+  } finally {
+    persistence.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('SQLite mission events preserve workflow creation and approval reconstruction through the shared policy', async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-sqlite-mission-policy-'));
   const persistence = new SqlitePersistence({ filePath: path.join(directory, 'orient.db') });

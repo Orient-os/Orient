@@ -49,7 +49,7 @@ test('durable approval consume is atomic across processes', async () => {
 });
 
 test('JsonPersistence provisions durable approvals', () => {
-  const JsonPersistence = require('../../../src/infrastructure/persistence/json/json-persistence');
+  const JsonPersistence = require('../../../src/infrastructure/persistence/json-persistence');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-json-persistence-'));
   const persistence = new JsonPersistence({ rootDir: dir });
 

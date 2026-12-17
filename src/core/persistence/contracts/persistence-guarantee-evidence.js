@@ -140,6 +140,22 @@ const CAPABILITY_EVIDENCE = Object.freeze({
         Object.freeze({
           file: 'test/unit/infrastructure/persistence/json/json-persistence.aggregate-recovery.test.js',
           testName: 'prepared aggregate journal restores all before-images on restart'
+        }),
+        Object.freeze({
+          file: 'test/unit/infrastructure/persistence/json/json-persistence.aggregate-recovery.test.js',
+          testName: 'committed aggregate journal preserves committed state and clears the journal'
+        }),
+        Object.freeze({
+          file: 'test/unit/infrastructure/persistence/json/json-persistence.aggregate-recovery.test.js',
+          testName: 'orphan aggregate temp files are cleaned without changing committed state'
+        }),
+        Object.freeze({
+          file: 'test/unit/infrastructure/persistence/json/json-persistence.aggregate-recovery.test.js',
+          testName: 'aggregate storage with an extra hard link is rejected before journaling'
+        }),
+        Object.freeze({
+          file: 'test/unit/infrastructure/persistence/json/json-persistence.aggregate-recovery.test.js',
+          testName: 'production JSON composition reads aggregate journal state from the handle'
         })
       ])
     })
@@ -162,8 +178,8 @@ const CAPABILITY_EVIDENCE = Object.freeze({
     }),
     'execution.atomicCommit': Object.freeze({
       'execution.aggregate.atomicity': Object.freeze([Object.freeze({
-        file: 'test/unit/core/runtime/execution-persistence-coordinator.test.js',
-        testName: 'SQLite adapter reads no partial aggregate after checkpoint commit failure'
+        file: 'test/unit/infrastructure/sqlite-persistence.test.js',
+        testName: 'SQLite execution aggregate commit rolls back all repositories on checkpoint failure'
       })])
     })
   }),

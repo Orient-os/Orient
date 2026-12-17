@@ -56,7 +56,7 @@ test('checkpoint does not advance event offset when durable event append fails',
   assert.deepEqual(calls, [['event-1'], ['event-1']]);
 });
 
-test('checkpoint failure leaves execution, events, offset, and live publication uncommitted', async () => {
+function createCheckpointFailureFixture() {
   const durable = { executions: [], events: [] };
   const published = [];
   const context = {
@@ -98,12 +98,49 @@ test('checkpoint failure leaves execution, events, offset, and live publication 
     }
   });
 
+  return { coordinator, context, durable, published };
+}
+
+test('checkpoint failure does not leave the execution record persisted', async () => {
+  const { coordinator, context, durable } = createCheckpointFailureFixture();
+
   await assert.rejects(
     coordinator.checkpoint(context),
     error => error.code === 'CHECKPOINT_WRITE_FAILED'
   );
 
-  assert.deepEqual(durable, { executions: [], events: [] });
+  assert.deepEqual(durable.executions, []);
+});
+
+test('checkpoint failure does not leave execution events persisted', async () => {
+  const { coordinator, context, durable } = createCheckpointFailureFixture();
+
+  await assert.rejects(
+    coordinator.checkpoint(context),
+    error => error.code === 'CHECKPOINT_WRITE_FAILED'
+  );
+
+  assert.deepEqual(durable.events, []);
+});
+
+test('checkpoint failure does not advance the persisted event offset', async () => {
+  const { coordinator, context } = createCheckpointFailureFixture();
+
+  await assert.rejects(
+    coordinator.checkpoint(context),
+    error => error.code === 'CHECKPOINT_WRITE_FAILED'
+  );
+
   assert.equal(coordinator.persistedEventOffsets.get(context), undefined);
+});
+
+test('checkpoint failure does not publish progress', async () => {
+  const { coordinator, context, published } = createCheckpointFailureFixture();
+
+  await assert.rejects(
+    coordinator.checkpoint(context),
+    error => error.code === 'CHECKPOINT_WRITE_FAILED'
+  );
+
   assert.deepEqual(published, []);
 });

@@ -198,7 +198,7 @@ class SqliteEventRepository {
     }
     return JSON.parse(row.payload);
   }
-  appendMany(events, { tenantId = null } = {}) {
+  appendMany(events, { tenantId = null, withinTransaction = false } = {}) {
     const unique = [];
     const statements = [];
     const seen = new Map();
@@ -227,7 +227,11 @@ class SqliteEventRepository {
         params: [normalized.id, normalized.data.tenantId, normalized.executionId, normalized.goalId, normalized.aggregateId, normalized.sequence, normalized.type, normalized.timestamp, JSON.stringify(normalized)]
       });
     }
-    if (statements.length) this.db.transaction(statements);
+    if (withinTransaction) {
+      for (const statement of statements) this.db.run(statement.sql, statement.params);
+    } else if (statements.length) {
+      this.db.transaction(statements);
+    }
     return unique;
   }
   appendMissionEvent(event, { tenantId = null, workerPrincipal = null } = {}) {
@@ -395,7 +399,7 @@ class SqliteIdempotencyRepository {
 class SqliteCheckpointRepository {
   constructor(db) { this.db = db; }
   digest(snapshot) { return crypto.createHash('sha256').update(JSON.stringify(snapshot)).digest('hex'); }
-  save(snapshot, { reason = 'step_completed', tenantId = null } = {}) {
+  save(snapshot, { reason = 'step_completed', tenantId = null, withinTransaction = false } = {}) {
     if (!snapshot?.executionId) throw new TypeError('snapshot.executionId is required');
     if (tenantId && snapshot.tenantId !== tenantId && snapshot.metadata?.tenantId !== tenantId) throw new Error('Checkpoint tenant mismatch');
     const existingRows = this.db.query('SELECT snapshot FROM checkpoints WHERE execution_id = ? LIMIT 1', [snapshot.executionId]);
@@ -411,7 +415,7 @@ class SqliteCheckpointRepository {
 
     // Sequence allocation and replacement happen under one SQLite write transaction.
     // This prevents concurrent writers from allocating the same checkpoint sequence.
-    this.db.transaction([{
+    const statement = {
       sql: `INSERT INTO checkpoints(execution_id,sequence,checkpoint_id,reason,created_at,snapshot,snapshot_sha256)
        SELECT ?, COALESCE((SELECT MAX(sequence) FROM checkpoints WHERE execution_id = ?), 0) + 1, ?, ?, ?, ?, ?
        ON CONFLICT(execution_id) DO UPDATE SET
@@ -422,7 +426,9 @@ class SqliteCheckpointRepository {
          snapshot=excluded.snapshot,
          snapshot_sha256=excluded.snapshot_sha256`,
       params: [snapshot.executionId, snapshot.executionId, checkpointId, reason, createdAt, JSON.stringify(normalizedSnapshot), snapshotSha256]
-    }]);
+    };
+    if (withinTransaction) this.db.run(statement.sql, statement.params);
+    else this.db.transaction([statement]);
 
     const persisted = this.findLatest(snapshot.executionId, { verify: false, tenantId });
     return persisted;
@@ -574,6 +580,40 @@ class SqlitePersistence {
       }
       throw error;
     }
+  }
+
+  commitExecutionAggregate({ execution, executionMode = 'update', events = [], checkpoint, options = {} } = {}) {
+    if (!execution || !checkpoint || !Array.isArray(events)) {
+      throw new TypeError('execution, events, and checkpoint are required for aggregate commit');
+    }
+
+    let executionResult;
+    let eventsResult;
+    let checkpointResult;
+    this.db.transaction(() => {
+      executionResult = executionMode === 'insert'
+        ? this.executions.insert(execution, options)
+        : this.executions.update(execution.executionId, execution, options);
+      if (!executionResult) {
+        throw Object.assign(new Error('Execution aggregate target does not exist'), {
+          code: 'EXECUTION_NOT_FOUND'
+        });
+      }
+      eventsResult = this.events.appendMany(events, {
+        ...options,
+        withinTransaction: true
+      });
+      checkpointResult = this.checkpoints.save(checkpoint, {
+        ...options,
+        withinTransaction: true
+      });
+    });
+
+    return {
+      snapshot: executionResult,
+      events: eventsResult,
+      checkpoint: checkpointResult
+    };
   }
 
   health() {

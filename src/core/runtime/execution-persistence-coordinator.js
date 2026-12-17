@@ -48,10 +48,23 @@ class ExecutionPersistenceCoordinator {
   async checkpoint(context, mode = 'update', reason = 'runtime_checkpoint', persistencePrincipal = null) {
     if (!context) throw new TypeError('context is required');
 
-    const snapshot = (await this.persistExecution(context, mode, persistencePrincipal)) || context.snapshot();
+    if (typeof this.persistence?.commitExecutionAggregate !== 'function') {
+      throw Object.assign(
+        new Error('Persistence adapter does not support atomic execution aggregate commits'),
+        { code: 'ATOMIC_EXECUTION_COMMIT_UNSUPPORTED' }
+      );
+    }
+
+    const snapshot = context.snapshot();
+    if (snapshot.tenantId && snapshot.tenantId !== this.tenantId) {
+      throw Object.assign(
+        new Error('Execution tenant does not match runtime tenant'),
+        { code: 'TENANT_CONTEXT_MISMATCH' }
+      );
+    }
+
     const events = Array.isArray(context.events) ? context.events : [];
     let offset = this.persistedEventOffsets.get(context) || 0;
-
     if (offset > events.length) offset = 0;
 
     const pendingEvents = events.slice(offset).map(event => ({
@@ -62,13 +75,22 @@ class ExecutionPersistenceCoordinator {
       }
     }));
 
-    let persistedEvents = [];
-    if (pendingEvents.length && this.persistence?.events?.appendMany) {
-      persistedEvents = await this.persistence.events.appendMany(
-        pendingEvents,
-        { tenantId: this.tenantId, ...(persistencePrincipal ? { persistencePrincipal } : {}) }
-      );
-    }
+    const options = {
+      reason,
+      tenantId: this.tenantId,
+      ...(persistencePrincipal ? { persistencePrincipal } : {})
+    };
+
+    const committed = await this.persistence.commitExecutionAggregate({
+      execution: snapshot,
+      executionMode: mode,
+      events: pendingEvents,
+      checkpoint: snapshot,
+      options
+    });
+
+    const persistedEvents = committed.events;
+    this.persistedEventOffsets.set(context, events.length);
 
     if (this.progressHub && Array.isArray(persistedEvents) && persistedEvents.length) {
       try {
@@ -80,24 +102,11 @@ class ExecutionPersistenceCoordinator {
       } catch {}
     }
 
-    this.persistedEventOffsets.set(context, events.length);
-
-    let durableCheckpoint = null;
-    if (this.persistence?.checkpoints?.save) {
-      durableCheckpoint = this.persistence.checkpoints.save(
-        snapshot,
-        { reason, tenantId: this.tenantId, ...(persistencePrincipal ? { persistencePrincipal } : {}) }
-      );
-    }
-
-    const eventsResult = persistedEvents?.then ? await persistedEvents : persistedEvents;
-    const checkpointResult = durableCheckpoint?.then ? await durableCheckpoint : durableCheckpoint;
-
     return {
-      snapshot,
-      events: eventsResult,
-      eventCount: eventsResult.length,
-      checkpoint: checkpointResult
+      snapshot: committed.snapshot,
+      events: persistedEvents,
+      eventCount: persistedEvents.length,
+      checkpoint: committed.checkpoint
     };
   }
 }

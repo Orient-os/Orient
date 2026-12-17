@@ -1,3 +1,5 @@
+'use strict';
+
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -6,8 +8,19 @@ const ExecutionRepository = require('./json/execution.repository');
 const EventRepository = require('./json/event.repository');
 const CheckpointRepository = require('./json/checkpoint.repository');
 const IdempotencyRepository = require('./json/idempotency.repository');
+const ApprovalRepository = require('./json/approval.repository');
 
 const MAX_AGGREGATE_JOURNAL_BYTES = 128 * 1024 * 1024;
+const AGGREGATE_JOURNAL_FILE = 'execution-aggregate-journal.json';
+const AGGREGATE_TEMP_PREFIXES = Object.freeze([
+  AGGREGATE_JOURNAL_FILE + '.tmp.',
+  'executions.json.tmp.',
+  'executions.json.restore.',
+  'events.json.tmp.',
+  'events.json.restore.',
+  'checkpoints.json.tmp.',
+  'checkpoints.json.restore.'
+]);
 
 function syncDirectory(directory) {
   let descriptor;
@@ -27,11 +40,19 @@ function aggregateError(message, code, cause) {
   return error;
 }
 
+function readOnlyNoFollowFlags() {
+  const noFollow = typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
+  return fs.constants.O_RDONLY | noFollow;
+}
+
 class JsonPersistence {
-  constructor({ dataDirectory } = {}) {
-    this.dataDirectory =
+  constructor({ dataDirectory, rootDir } = {}) {
+    this.dataDirectory = path.resolve(
       dataDirectory ||
-      path.join(process.cwd(), 'data', 'agent');
+      rootDir ||
+      path.join(process.cwd(), 'data', 'agent')
+    );
+    this.rootDir = this.dataDirectory;
 
     fs.mkdirSync(this.dataDirectory, { recursive: true });
 
@@ -51,8 +72,12 @@ class JsonPersistence {
       path.join(this.dataDirectory, 'idempotency.json')
     );
 
+    this.approvals = new ApprovalRepository(
+      path.join(this.dataDirectory, 'approvals.json')
+    );
+
     this.aggregateLockPath = path.join(this.dataDirectory, 'execution-aggregate.lock');
-    this.aggregateJournalPath = path.join(this.dataDirectory, 'execution-aggregate-journal.json');
+    this.aggregateJournalPath = path.join(this.dataDirectory, AGGREGATE_JOURNAL_FILE);
     this.aggregateFiles = [
       { name: 'executions.json', repository: this.executions },
       { name: 'events.json', repository: this.events },
@@ -91,23 +116,44 @@ class JsonPersistence {
     this.events.read = (...args) => withAggregateLock(() => eventRead(...args));
     this.checkpoints.read = (...args) => withAggregateLock(() => checkpointRead(...args));
 
-    // Recover before the adapter can be observed as ready.
-    withAggregateLock(() => {});
+    // Recover and clean up before the adapter can be observed as ready.
+    withAggregateLock(() => {
+      this.cleanupOrphanAggregateTemps();
+    });
+  }
+
+  readAggregateBeforeImage(repository, name) {
+    let descriptor;
+    try {
+      descriptor = fs.openSync(repository.filePath, readOnlyNoFollowFlags());
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      if (error.code === 'ELOOP') {
+        throw aggregateError(
+          'Aggregate storage must be a single-link regular file: ' + name,
+          'JSON_AGGREGATE_STORAGE_UNSAFE',
+          error
+        );
+      }
+      throw error;
+    }
+    try {
+      const stats = fs.fstatSync(descriptor);
+      if (stats.isSymbolicLink() || !stats.isFile() || stats.nlink !== 1) {
+        throw aggregateError(
+          'Aggregate storage must be a single-link regular file: ' + name,
+          'JSON_AGGREGATE_STORAGE_UNSAFE'
+        );
+      }
+      return fs.readFileSync(descriptor);
+    } finally {
+      try { fs.closeSync(descriptor); } catch {}
+    }
   }
 
   captureAggregateBeforeImages() {
     const beforeImages = this.aggregateFiles.map(({ name, repository }) => {
-      let bytes = null;
-      try {
-        const stats = fs.lstatSync(repository.filePath);
-        if (stats.isSymbolicLink() || !stats.isFile() || stats.nlink !== 1) {
-          throw aggregateError('Aggregate storage must be a single-link regular file: ' + name,
-            'JSON_AGGREGATE_STORAGE_UNSAFE');
-        }
-        bytes = fs.readFileSync(repository.filePath);
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
-      }
+      const bytes = this.readAggregateBeforeImage(repository, name);
       return {
         name,
         exists: bytes !== null,
@@ -230,10 +276,86 @@ class JsonPersistence {
     }
   }
 
+  cleanupOrphanAggregateTemps() {
+    let names;
+    try {
+      names = fs.readdirSync(this.dataDirectory);
+    } catch (error) {
+      if (error.code === 'ENOENT') return;
+      throw aggregateError('Execution aggregate recovery failed; reads are blocked',
+        'JSON_AGGREGATE_RECOVERY_FAILED', error);
+    }
+    let removed = false;
+    for (const name of names) {
+      if (!AGGREGATE_TEMP_PREFIXES.some(prefix => name.startsWith(prefix))) continue;
+      const candidate = path.join(this.dataDirectory, name);
+      let stats;
+      try {
+        stats = fs.lstatSync(candidate);
+      } catch (error) {
+        if (error.code === 'ENOENT') continue;
+        throw aggregateError('Execution aggregate recovery failed; reads are blocked',
+          'JSON_AGGREGATE_RECOVERY_FAILED', error);
+      }
+      if (stats.isSymbolicLink() || !stats.isFile()) continue;
+      try {
+        fs.unlinkSync(candidate);
+        removed = true;
+      } catch (error) {
+        if (error.code !== 'ENOENT') {
+          throw aggregateError('Execution aggregate recovery failed; reads are blocked',
+            'JSON_AGGREGATE_RECOVERY_FAILED', error);
+        }
+      }
+    }
+    if (removed) {
+      try {
+        syncDirectory(this.dataDirectory);
+      } catch (error) {
+        throw aggregateError('Execution aggregate recovery failed; reads are blocked',
+          'JSON_AGGREGATE_RECOVERY_FAILED', error);
+      }
+    }
+  }
+
+  readAggregateJournalState() {
+    let descriptor;
+    try {
+      descriptor = fs.openSync(this.aggregateJournalPath, readOnlyNoFollowFlags());
+    } catch {
+      return null;
+    }
+    try {
+      const stats = fs.fstatSync(descriptor, { bigint: true });
+      if (stats.isSymbolicLink() || !stats.isFile() || stats.nlink !== 1n ||
+          stats.size > BigInt(MAX_AGGREGATE_JOURNAL_BYTES)) {
+        return null;
+      }
+      return JSON.parse(fs.readFileSync(descriptor, 'utf8'))?.state || null;
+    } catch {
+      return null;
+    } finally {
+      try { fs.closeSync(descriptor); } catch {}
+    }
+  }
+
   recoverAggregateJournal() {
+    let descriptor;
+    try {
+      descriptor = fs.openSync(this.aggregateJournalPath, readOnlyNoFollowFlags());
+    } catch (error) {
+      if (error.code === 'ENOENT') return;
+      if (error.code === 'ELOOP') {
+        throw aggregateError('Execution aggregate journal is not a bounded private regular file',
+          'JSON_AGGREGATE_JOURNAL_CORRUPT', error);
+      }
+      throw aggregateError('Execution aggregate journal cannot be read',
+        'JSON_AGGREGATE_RECOVERY_FAILED', error);
+    }
+
     let raw;
     try {
-      const stats = fs.lstatSync(this.aggregateJournalPath, { bigint: true });
+      const stats = fs.fstatSync(descriptor, { bigint: true });
       if (stats.isSymbolicLink() || !stats.isFile() || stats.nlink !== 1n ||
           stats.size > BigInt(MAX_AGGREGATE_JOURNAL_BYTES)) {
         throw aggregateError('Execution aggregate journal is not a bounded private regular file',
@@ -244,12 +366,28 @@ class JsonPersistence {
         throw aggregateError('Execution aggregate journal ownership or permissions are invalid',
           'JSON_AGGREGATE_JOURNAL_CORRUPT');
       }
-      raw = fs.readFileSync(this.aggregateJournalPath, 'utf8');
+      const size = Number(stats.size);
+      const buffer = Buffer.allocUnsafe(size);
+      let offset = 0;
+      while (offset < size) {
+        const count = fs.readSync(descriptor, buffer, offset, size - offset, offset);
+        if (count === 0) break;
+        offset += count;
+      }
+      if (offset !== size) {
+        throw aggregateError('Execution aggregate journal cannot be read',
+          'JSON_AGGREGATE_RECOVERY_FAILED');
+      }
+      raw = buffer.toString('utf8');
     } catch (error) {
-      if (error.code === 'ENOENT') return;
-      if (error.code === 'JSON_AGGREGATE_JOURNAL_CORRUPT') throw error;
+      if (error?.code === 'JSON_AGGREGATE_JOURNAL_CORRUPT' ||
+          error?.code === 'JSON_AGGREGATE_RECOVERY_FAILED') {
+        throw error;
+      }
       throw aggregateError('Execution aggregate journal cannot be read',
         'JSON_AGGREGATE_RECOVERY_FAILED', error);
+    } finally {
+      try { fs.closeSync(descriptor); } catch {}
     }
 
     let journal;
@@ -294,11 +432,7 @@ class JsonPersistence {
         checkpointResult = this.checkpoints.save(checkpoint, options);
         this.writeAggregateJournal({ ...journal, state: 'committed' });
       } catch (error) {
-        let committedMarker = false;
-        try {
-          const current = JSON.parse(fs.readFileSync(this.aggregateJournalPath, 'utf8'));
-          committedMarker = current?.state === 'committed';
-        } catch {}
+        const committedMarker = this.readAggregateJournalState() === 'committed';
         if (!committedMarker) {
           try {
             this.restoreAggregateBeforeImages(journal);

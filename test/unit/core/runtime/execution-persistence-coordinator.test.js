@@ -55,3 +55,55 @@ test('checkpoint does not advance event offset when durable event append fails',
   assert.equal(appendAttempts, 2);
   assert.deepEqual(calls, [['event-1'], ['event-1']]);
 });
+
+test('checkpoint failure leaves execution, events, offset, and live publication uncommitted', async () => {
+  const durable = { executions: [], events: [] };
+  const published = [];
+  const context = {
+    executionId: 'exec-atomic',
+    tenantId: 'tenant-a',
+    events: [{ id: 'event-atomic', type: 'execution.progress', data: { value: 1 } }],
+    snapshot() {
+      return {
+        executionId: this.executionId,
+        tenantId: this.tenantId,
+        status: 'running',
+        events: this.events
+      };
+    }
+  };
+  const coordinator = new ExecutionPersistenceCoordinator({
+    tenantId: 'tenant-a',
+    progressHub: { publish(value) { published.push(value); } },
+    persistence: {
+      executions: {
+        async update(_id, snapshot) {
+          durable.executions.push(snapshot);
+          return snapshot;
+        }
+      },
+      events: {
+        async appendMany(events) {
+          durable.events.push(...events);
+          return events;
+        }
+      },
+      checkpoints: {
+        async save() {
+          throw Object.assign(new Error('checkpoint commit failed'), {
+            code: 'CHECKPOINT_WRITE_FAILED'
+          });
+        }
+      }
+    }
+  });
+
+  await assert.rejects(
+    coordinator.checkpoint(context),
+    error => error.code === 'CHECKPOINT_WRITE_FAILED'
+  );
+
+  assert.deepEqual(durable, { executions: [], events: [] });
+  assert.equal(coordinator.persistedEventOffsets.get(context), undefined);
+  assert.deepEqual(published, []);
+});

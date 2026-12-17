@@ -10,8 +10,15 @@ const IdempotencyRepository = require('./json/idempotency.repository');
 const MAX_AGGREGATE_JOURNAL_BYTES = 128 * 1024 * 1024;
 
 function syncDirectory(directory) {
-  const descriptor = fs.openSync(directory, 'r');
-  try { fs.fsyncSync(descriptor); } finally { fs.closeSync(descriptor); }
+  let descriptor;
+  try {
+    descriptor = fs.openSync(directory, 'r');
+    fs.fsyncSync(descriptor);
+  } catch (error) {
+    if (!['EINVAL', 'ENOTSUP', 'EPERM', 'EISDIR'].includes(error.code)) throw error;
+  } finally {
+    if (descriptor !== undefined) fs.closeSync(descriptor);
+  }
 }
 
 function aggregateError(message, code, cause) {
@@ -225,9 +232,22 @@ class JsonPersistence {
 
   recoverAggregateJournal() {
     let raw;
-    try { raw = fs.readFileSync(this.aggregateJournalPath, 'utf8'); }
-    catch (error) {
+    try {
+      const stats = fs.lstatSync(this.aggregateJournalPath, { bigint: true });
+      if (stats.isSymbolicLink() || !stats.isFile() || stats.nlink !== 1n ||
+          stats.size > BigInt(MAX_AGGREGATE_JOURNAL_BYTES)) {
+        throw aggregateError('Execution aggregate journal is not a bounded private regular file',
+          'JSON_AGGREGATE_JOURNAL_CORRUPT');
+      }
+      if (process.platform !== 'win32' && typeof process.getuid === 'function' &&
+          (stats.uid !== BigInt(process.getuid()) || (stats.mode & 0o7777n) !== 0o600n)) {
+        throw aggregateError('Execution aggregate journal ownership or permissions are invalid',
+          'JSON_AGGREGATE_JOURNAL_CORRUPT');
+      }
+      raw = fs.readFileSync(this.aggregateJournalPath, 'utf8');
+    } catch (error) {
       if (error.code === 'ENOENT') return;
+      if (error.code === 'JSON_AGGREGATE_JOURNAL_CORRUPT') throw error;
       throw aggregateError('Execution aggregate journal cannot be read',
         'JSON_AGGREGATE_RECOVERY_FAILED', error);
     }

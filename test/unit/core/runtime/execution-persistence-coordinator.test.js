@@ -2,6 +2,112 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const ExecutionPersistenceCoordinator = require('../../../../src/core/runtime/execution-persistence-coordinator');
 
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const JsonPersistence = require('../../../../src/infrastructure/persistence/json-persistence');
+const JsonCheckpointRepository = require('../../../../src/infrastructure/persistence/json/checkpoint.repository');
+const SqlitePersistence = require('../../../../src/infrastructure/persistence/sqlite/sqlite-persistence');
+
+function createAggregateContext() {
+  return {
+    executionId: 'exec-adapter-atomic',
+    tenantId: 'tenant-a',
+    events: [{
+      id: 'event-adapter-atomic',
+      type: 'execution.progress',
+      executionId: 'exec-adapter-atomic',
+      data: { value: 1, tenantId: 'tenant-a' }
+    }],
+    snapshot() {
+      return {
+        executionId: this.executionId,
+        tenantId: this.tenantId,
+        status: 'running',
+        metadata: { tenantId: this.tenantId },
+        events: this.events
+      };
+    }
+  };
+}
+
+test('JSON adapter reads no partial aggregate after checkpoint commit failure', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-json-aggregate-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+
+  const persistence = new JsonPersistence({ dataDirectory: directory });
+  persistence.checkpoints ||= new JsonCheckpointRepository(path.join(directory, 'checkpoints.json'));
+  const context = createAggregateContext();
+  persistence.executions.insert({
+    ...context.snapshot(),
+    status: 'created'
+  }, { tenantId: context.tenantId });
+  persistence.checkpoints.save = () => {
+    throw Object.assign(new Error('injected checkpoint commit failure'), {
+      code: 'CHECKPOINT_WRITE_FAILED'
+    });
+  };
+
+  const coordinator = new ExecutionPersistenceCoordinator({
+    tenantId: context.tenantId,
+    persistence
+  });
+
+  await assert.rejects(
+    coordinator.checkpoint(context),
+    error => error.code === 'CHECKPOINT_WRITE_FAILED'
+  );
+
+  assert.deepEqual({
+    executionStatus: persistence.executions.findById(context.executionId, { tenantId: context.tenantId })?.status,
+    events: persistence.events.findByExecutionId(context.executionId, { tenantId: context.tenantId }),
+    checkpoint: persistence.checkpoints.findLatest(context.executionId, { tenantId: context.tenantId })
+  }, {
+    executionStatus: 'created',
+    events: [],
+    checkpoint: null
+  });
+});
+
+test('SQLite adapter reads no partial aggregate after checkpoint commit failure', async () => {
+  const persistence = new SqlitePersistence({ filePath: ':memory:' });
+  try {
+    const context = createAggregateContext();
+    persistence.executions.insert({
+      ...context.snapshot(),
+      status: 'created'
+    }, { tenantId: context.tenantId });
+    persistence.checkpoints.save = () => {
+      throw Object.assign(new Error('injected checkpoint commit failure'), {
+        code: 'CHECKPOINT_WRITE_FAILED'
+      });
+    };
+
+    const coordinator = new ExecutionPersistenceCoordinator({
+      tenantId: context.tenantId,
+      persistence
+    });
+
+    await assert.rejects(
+      coordinator.checkpoint(context),
+      error => error.code === 'CHECKPOINT_WRITE_FAILED'
+    );
+
+    assert.deepEqual({
+      executionStatus: persistence.executions.findById(context.executionId, { tenantId: context.tenantId })?.status,
+      events: persistence.events.findByExecutionId(context.executionId, { tenantId: context.tenantId }),
+      checkpoint: persistence.checkpoints.findLatest(context.executionId, { tenantId: context.tenantId })
+    }, {
+      executionStatus: 'created',
+      events: [],
+      checkpoint: null
+    });
+  } finally {
+    persistence.close();
+  }
+});
+
+
 test('checkpoint does not advance event offset when durable event append fails', async () => {
   const calls = [];
   let appendAttempts = 0;

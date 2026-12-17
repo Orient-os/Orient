@@ -178,30 +178,35 @@ function createCheckpointFailureFixture() {
       };
     }
   };
+  const persistence = {
+    checkpoints: {
+      async save() {
+        throw Object.assign(new Error('checkpoint commit failed'), {
+          code: 'CHECKPOINT_WRITE_FAILED'
+        });
+      }
+    },
+    async commitExecutionAggregate({ execution, events, checkpoint, options }) {
+      // Stage the complete next state privately. Nothing becomes durable until
+      // the checkpoint operation succeeds; a rejection leaves both stores intact.
+      const nextExecutions = [...durable.executions, execution];
+      const nextEvents = [...durable.events, ...events];
+      const committedCheckpoint = await this.checkpoints.save(checkpoint, options);
+
+      durable.executions = nextExecutions;
+      durable.events = nextEvents;
+
+      return {
+        snapshot: execution,
+        events,
+        checkpoint: committedCheckpoint
+      };
+    }
+  };
   const coordinator = new ExecutionPersistenceCoordinator({
     tenantId: 'tenant-a',
     progressHub: { publish(value) { published.push(value); } },
-    persistence: {
-      executions: {
-        async update(_id, snapshot) {
-          durable.executions.push(snapshot);
-          return snapshot;
-        }
-      },
-      events: {
-        async appendMany(events) {
-          durable.events.push(...events);
-          return events;
-        }
-      },
-      checkpoints: {
-        async save() {
-          throw Object.assign(new Error('checkpoint commit failed'), {
-            code: 'CHECKPOINT_WRITE_FAILED'
-          });
-        }
-      }
-    }
+    persistence
   });
 
   return { coordinator, context, durable, published };

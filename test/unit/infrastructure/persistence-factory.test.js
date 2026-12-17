@@ -60,6 +60,27 @@ test('JSON persistence passes the trusted preflight and constructed adapter inte
   }
 });
 
+test('persistence verification rejects an adapter without the atomic aggregate commit contract', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-persistence-atomic-contract-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const mode of ['json', 'sqlite']) {
+    const runtime = createPersistence({
+      persistenceMode: mode,
+      persistenceProfile: 'local',
+      agentDataDirectory: path.join(root, mode)
+    });
+    runtime.adapter.commitExecutionAggregate = undefined;
+    assert.throws(
+      () => runtime.verify(),
+      error => error.code === 'PERSISTENCE_CAPABILITY_MISMATCH' &&
+        error.guarantee === 'commitExecutionAggregate' &&
+        error.expected === 'function' &&
+        error.actual === 'undefined'
+    );
+    await runtime.close();
+  }
+});
+
 test('SQLite rejects an unsupported optional capability before opening a database or applying migrations', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-sqlite-preflight-'));
   const filePath = path.join(directory, 'must-not-exist.db');

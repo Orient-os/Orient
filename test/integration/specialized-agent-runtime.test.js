@@ -88,7 +88,12 @@ test('specialized agent completes a real end-to-end model-planned task through c
     toolRegistry,
     agentOrchestrator: orchestrator,
     tenantId: 'tenant-e2e',
-    agentRegistry: registry
+    agentRegistry: registry,
+    persistence: {
+      async commitExecutionAggregate({ execution, events, checkpoint }) {
+        return { snapshot: execution, events, checkpoint };
+      }
+    }
   });
 
   const result = await runtime.execute('ابحث عن القاهرة');

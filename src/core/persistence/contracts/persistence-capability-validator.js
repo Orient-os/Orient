@@ -232,15 +232,37 @@ function verifyPersistenceAdapter({ adapter, persistence, resolved, phase = 'pre
     }
   }
 
+  if (resolved.capabilities?.['execution.atomicCommit']?.status === CAPABILITY_STATUS.SUPPORTED &&
+      typeof persistence?.commitExecutionAggregate !== 'function') {
+    fail('PERSISTENCE_CAPABILITY_MISMATCH', 'Constructed persistence adapter does not implement atomic execution aggregate commits', {
+      adapter, profile: resolved?.profile, phase,
+      capability: 'execution.atomicCommit',
+      guarantee: 'commitExecutionAggregate',
+      expected: 'function', actual: typeof persistence?.commitExecutionAggregate
+    });
+  }
+
+  const hasRuntimeInterface = interfaceName => {
+    if (interfaceName.startsWith('persistence.')) {
+      const method = interfaceName.slice('persistence.'.length);
+      return typeof persistence?.[method] === 'function';
+    }
+    const [repositoryName, method] = interfaceName.split('.');
+    return typeof persistence?.[repositoryName]?.[method] === 'function';
+  };
+
   for (const [name, entry] of Object.entries(resolved?.capabilities || {})) {
     if (!entry.enabled) continue;
     for (const interfaceName of entry.interfaces || []) {
-      const [repositoryName, method] = interfaceName.split('.');
-      if (typeof persistence?.[repositoryName]?.[method] !== 'function') {
+      if (!hasRuntimeInterface(interfaceName)) {
+        const [repositoryName, method] = interfaceName.split('.');
+        const actual = interfaceName.startsWith('persistence.')
+          ? typeof persistence?.[method]
+          : typeof persistence?.[repositoryName]?.[method];
         fail('PERSISTENCE_CAPABILITY_MISMATCH', 'Enabled persistence capability is missing a required runtime interface', {
           adapter, profile: resolved.profile, phase,
           capability: name, guarantee: interfaceName,
-          expected: 'function', actual: typeof persistence?.[repositoryName]?.[method]
+          expected: 'function', actual
         });
       }
     }

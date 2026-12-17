@@ -33,7 +33,8 @@ const MANIFESTS = Object.freeze({
       'worker.fencing': capability(UNSUPPORTED),
       'workflow.durable': capability(UNSUPPORTED),
       'workflow.ephemeral': capability(DEGRADED, ['workflow.persistence.ephemeral']),
-      'execution.cancellation': capability(SUPPORTED, ['execution.cancellation.durability'], ['executions.requestCancellation'])
+      'execution.cancellation': capability(SUPPORTED, ['execution.cancellation.durability'], ['executions.requestCancellation']),
+      'execution.atomicCommit': capability(SUPPORTED, ['execution.aggregate.atomicity'], ['persistence.commitExecutionAggregate'])
     })
   }),
   sqlite: Object.freeze({
@@ -61,7 +62,8 @@ const MANIFESTS = Object.freeze({
         'workflowLeases.delete'
       ]),
       'workflow.ephemeral': capability(UNSUPPORTED),
-      'execution.cancellation': capability(UNSUPPORTED)
+      'execution.cancellation': capability(UNSUPPORTED),
+      'execution.atomicCommit': capability(SUPPORTED, ['execution.aggregate.atomicity'], ['persistence.commitExecutionAggregate'])
     })
   }),
   postgres: Object.freeze({
@@ -96,7 +98,8 @@ const MANIFESTS = Object.freeze({
         'workflowLeases.delete'
       ]),
       'workflow.ephemeral': capability(UNSUPPORTED),
-      'execution.cancellation': capability(SUPPORTED, ['execution.cancellation.durability'], ['executions.requestCancellation'])
+      'execution.cancellation': capability(SUPPORTED, ['execution.cancellation.durability'], ['executions.requestCancellation']),
+      'execution.atomicCommit': capability(UNSUPPORTED)
     })
   })
 });

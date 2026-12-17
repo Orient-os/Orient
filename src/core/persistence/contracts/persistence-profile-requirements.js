@@ -18,7 +18,8 @@ const PROFILE_REQUIREMENTS = Object.freeze({
       'approval.durable': capabilityPolicy(false, ['approval.decision.atomicity']),
       'execution.resumeLease': capabilityPolicy(false, ['execution.resume.lease-ownership']),
       'worker.fencing': capabilityPolicy(false, ['worker.lease.fencing']),
-      'execution.cancellation': capabilityPolicy(false, ['execution.cancellation.durability'])
+      'execution.cancellation': capabilityPolicy(false, ['execution.cancellation.durability']),
+      'execution.atomicCommit': capabilityPolicy(false, ['execution.aggregate.atomicity'])
     })
   }),
   postgres: Object.freeze({
@@ -29,7 +30,8 @@ const PROFILE_REQUIREMENTS = Object.freeze({
       'approval.durable': capabilityPolicy(false, ['approval.decision.atomicity']),
       'execution.resumeLease': capabilityPolicy(false, ['execution.resume.lease-ownership']),
       'worker.fencing': capabilityPolicy(false, ['worker.lease.fencing']),
-      'execution.cancellation': capabilityPolicy(false, ['execution.cancellation.durability'])
+      'execution.cancellation': capabilityPolicy(false, ['execution.cancellation.durability']),
+      'execution.atomicCommit': capabilityPolicy(false, ['execution.aggregate.atomicity'])
     })
   })
 });

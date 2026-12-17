@@ -85,7 +85,8 @@ test('pre-initialization verification rejects an enabled capability with a missi
   const persistence = {
     executions: { findById() {}, insert() {}, update() {} , requestCancellation() {} },
     events: { append() {} },
-    idempotency: { begin() {}, complete() {}, fail() {} }
+    idempotency: { begin() {}, complete() {}, fail() {} },
+    async commitExecutionAggregate() {}
   };
   assert.throws(
     () => verifyPersistenceAdapter({
@@ -96,6 +97,85 @@ test('pre-initialization verification rejects an enabled capability with a missi
     error => error.code === 'PERSISTENCE_CAPABILITY_MISMATCH' &&
       error.capability === 'execution.cancellation' &&
       error.guarantee === 'executions.requestCancellation'
+  );
+});
+
+
+
+test('pre-initialization verification rejects a concrete adapter without the atomic aggregate commit contract', () => {
+  const { verifyPersistenceAdapter } =
+    require('../../../../src/core/persistence/contracts/persistence-capability-validator');
+  const resolved = resolvePersistenceCapabilities({
+    adapter: 'json',
+    profile: 'local'
+  });
+  assert.throws(
+    () => verifyPersistenceAdapter({
+      adapter: 'json',
+      resolved,
+      persistence: {
+        executions: { findById() {}, insert() {}, update() {} },
+        events: { append() {} },
+        idempotency: { begin() {}, complete() {}, fail() {} }
+      }
+    }),
+    error => error.code === 'PERSISTENCE_CAPABILITY_MISMATCH' &&
+      error.guarantee === 'commitExecutionAggregate' &&
+      error.expected === 'function' &&
+      error.actual === 'undefined'
+  );
+});
+
+test('enabled atomic execution commit capability verifies against a top-level aggregate commit method', () => {
+  const { verifyPersistenceAdapter } =
+    require('../../../../src/core/persistence/contracts/persistence-capability-validator');
+  const resolved = resolvePersistenceCapabilities({
+    adapter: 'json',
+    profile: 'local',
+    enabledCapabilities: ['execution.atomicCommit']
+  });
+  const verification = verifyPersistenceAdapter({
+    adapter: 'json',
+    resolved,
+    persistence: {
+      executions: { findById() {}, insert() {}, update() {} },
+      events: { append() {} },
+      idempotency: { begin() {}, complete() {}, fail() {} },
+      async commitExecutionAggregate() {}
+    }
+  });
+  assert.equal(verification.interfacesVerified, true);
+  assert.equal(verification.capabilities['execution.atomicCommit'].enabled, true);
+});
+
+test('atomic execution commit capability is declared for JSON and SQLite and linked to behavioral evidence', () => {
+  const { MANIFESTS } = require('../../../../src/infrastructure/persistence/manifests/persistence-manifest-registry');
+  assert.equal(MANIFESTS.json.capabilities['execution.atomicCommit'].status, 'SUPPORTED');
+  assert.equal(MANIFESTS.sqlite.capabilities['execution.atomicCommit'].status, 'SUPPORTED');
+  assert.equal(MANIFESTS.postgres.capabilities['execution.atomicCommit'].status, 'UNSUPPORTED');
+  assert.ok(MANIFESTS.json.capabilities['execution.atomicCommit'].guarantees.includes('execution.aggregate.atomicity'));
+  assert.ok(MANIFESTS.sqlite.capabilities['execution.atomicCommit'].guarantees.includes('execution.aggregate.atomicity'));
+  assert.deepEqual(
+    MANIFESTS.json.capabilities['execution.atomicCommit'].interfaces,
+    ['persistence.commitExecutionAggregate']
+  );
+  assert.deepEqual(
+    MANIFESTS.sqlite.capabilities['execution.atomicCommit'].interfaces,
+    ['persistence.commitExecutionAggregate']
+  );
+  const resolved = resolvePersistenceCapabilities({
+    adapter: 'json',
+    profile: 'local',
+    enabledCapabilities: ['execution.atomicCommit']
+  });
+  assert.equal(resolved.capabilities['execution.atomicCommit'].enabled, true);
+  assert.deepEqual(
+    resolved.capabilities['execution.atomicCommit'].requiredGuarantees,
+    ['execution.aggregate.atomicity']
+  );
+  assert.ok(
+    resolved.capabilities['execution.atomicCommit']
+      .guaranteeEvidence['execution.aggregate.atomicity'].length > 0
   );
 });
 
@@ -114,7 +194,8 @@ test('pre-initialization interface checks do not claim behavioral guarantees are
   const persistence = {
     executions: { findById() {}, insert() {}, update() {}, requestCancellation() {} },
     events: { append() {} },
-    idempotency: { begin() {}, complete() {}, fail() {} }
+    idempotency: { begin() {}, complete() {}, fail() {} },
+    async commitExecutionAggregate() {}
   };
 
   const verification = verifyPersistenceAdapter({
@@ -239,7 +320,8 @@ test('preflight and verified contracts are identity-trusted and cannot be forged
       persistence: {
         executions: { findById() {}, insert() {}, update() {} },
         events: { append() {} },
-        idempotency: { begin() {}, complete() {}, fail() {} }
+        idempotency: { begin() {}, complete() {}, fail() {} },
+        async commitExecutionAggregate() {}
       },
       resolved: forged
     }),
@@ -250,7 +332,8 @@ test('preflight and verified contracts are identity-trusted and cannot be forged
     persistence: {
       executions: { findById() {}, insert() {}, update() {} },
       events: { append() {} },
-      idempotency: { begin() {}, complete() {}, fail() {} }
+      idempotency: { begin() {}, complete() {}, fail() {} },
+      async commitExecutionAggregate() {}
     },
     resolved
   });

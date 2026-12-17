@@ -147,6 +147,16 @@ test('checkpoint does not advance event offset when durable event append fails',
         async save(snapshot) {
           return snapshot;
         }
+      },
+      async commitExecutionAggregate({ execution, events, checkpoint }) {
+        const persistedExecution = await this.executions.update(execution.executionId, execution);
+        const persistedEvents = await this.events.appendMany(events);
+        const persistedCheckpoint = await this.checkpoints.save(checkpoint);
+        return {
+          snapshot: persistedExecution,
+          events: persistedEvents,
+          checkpoint: persistedCheckpoint
+        };
       }
     }
   });

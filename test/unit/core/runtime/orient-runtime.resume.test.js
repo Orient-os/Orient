@@ -139,7 +139,15 @@ test('runtime resumes from the durable checkpoint without re-running completed s
       agentOrchestrator,
       persistence: {
         checkpoints,
-        idempotency
+        idempotency,
+        async commitExecutionAggregate({ execution, events, checkpoint, options }) {
+          const persistedCheckpoint = await checkpoints.save(checkpoint, options);
+          return {
+            snapshot: execution,
+            events,
+            checkpoint: persistedCheckpoint
+          };
+        }
       }
     });
 

@@ -33,32 +33,35 @@ function hash(record) {
   return createHash('sha256').update(JSON.stringify(record)).digest('hex');
 }
 
-function inspect(raw) {
+function invalid(sequence, reason) {
+  return { ok: false, sequence, reason };
+}
+
+function inspect(raw, offset, previousHash) {
   const lines = raw.split('\n');
   const terminated = lines.pop() === '';
   const records = [];
-  let previousHash = null;
-  const invalid = (sequence, reason) => ({ result: { ok: false, sequence, reason } });
+  const broken = (sequence, reason) => ({ result: invalid(sequence, reason) });
 
   for (const line of lines) {
-    const sequence = records.length + 1;
+    const sequence = offset + records.length + 1;
     let record;
     try {
       record = JSON.parse(line);
       const { timestamp, sequence: storedSequence, previousHash: storedPreviousHash, hash: digest, ...data } = record;
-      if (storedSequence !== sequence) return invalid(sequence, 'SEQUENCE_MISMATCH');
-      if (storedPreviousHash !== previousHash) return invalid(sequence, 'PREVIOUS_HASH_MISMATCH');
+      if (storedSequence !== sequence) return broken(sequence, 'SEQUENCE_MISMATCH');
+      if (storedPreviousHash !== previousHash) return broken(sequence, 'PREVIOUS_HASH_MISMATCH');
       if (typeof timestamp !== 'string' || !Number.isFinite(Date.parse(timestamp)) ||
-          JSON.stringify(data) !== JSON.stringify(metadata(data))) return invalid(sequence, 'INVALID_RECORD');
-      if (hash({ sequence, timestamp, previousHash, ...data }) !== digest) return invalid(sequence, 'HASH_MISMATCH');
+          JSON.stringify(data) !== JSON.stringify(metadata(data))) return broken(sequence, 'INVALID_RECORD');
+      if (hash({ sequence, timestamp, previousHash, ...data }) !== digest) return broken(sequence, 'HASH_MISMATCH');
       previousHash = digest;
     } catch {
-      return invalid(sequence, 'INVALID_RECORD');
+      return broken(sequence, 'INVALID_RECORD');
     }
     records.push(record);
   }
 
-  if (!terminated) return invalid(records.length + 1, 'UNTERMINATED_RECORD');
+  if (!terminated) return broken(offset + records.length + 1, 'UNTERMINATED_RECORD');
   return { result: { ok: true, records: records.length }, records, previousHash, raw };
 }
 
@@ -82,9 +85,13 @@ class ActionAuditLedger {
     return path.join(canonical, 'agent-actions.jsonl');
   }
 
-  constructor(file, { clock = () => new Date() } = {}) {
+  constructor(file, { clock = () => new Date(), segmentBytes = CAPACITY_BYTES } = {}) {
+    if (!Number.isSafeInteger(segmentBytes) || segmentBytes < 1 || segmentBytes > CAPACITY_BYTES) {
+      throw auditError('ACTION_AUDIT_INVALID_SEGMENT_SIZE');
+    }
     this.file = path.resolve(file);
     this.clock = clock;
+    this.segmentBytes = segmentBytes;
   }
 
   #exclusive(operation) {
@@ -121,17 +128,62 @@ class ActionAuditLedger {
     }
   }
 
-  async #read(file) {
+  async #read(file, offset, previousHash) {
     let handle;
     try {
       handle = await this.#open(file, constants.O_RDONLY);
-      return inspect(await handle.readFile('utf8'));
+      return inspect(await handle.readFile('utf8'), offset, previousHash);
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
-      return { ...inspect(''), missing: true };
+      return null;
     } finally {
       await handle?.close();
     }
+  }
+
+  async #scan(file, directory, { recent = 0, exportAll = false, checkpoint = null } = {}) {
+    const prefix = path.basename(file) + '.segment-';
+    const archives = (await fs.readdir(directory))
+      .filter(name => name.startsWith(prefix))
+      .map(name => name.slice(prefix.length))
+      .map(suffix => /^[1-9][0-9]*$/.test(suffix) ? Number(suffix) : NaN);
+    if (archives.some(sequence => !Number.isSafeInteger(sequence) || sequence < 1)) {
+      return { result: invalid(1, 'INVALID_SEGMENT_NAME') };
+    }
+    archives.sort((a, b) => a - b);
+
+    let records = 0;
+    let previousHash = null;
+    let activeBytes = 0;
+    let matchedHash = null;
+    let present = false;
+    let recentRecords = [];
+    const raw = [];
+    for (const end of [...archives, null]) {
+      const segment = await this.#read(end === null ? file : file + '.segment-' + end, records, previousHash);
+      if (!segment) {
+        if (end === null) continue;
+        return { result: invalid(records + 1, 'SEGMENT_MISSING') };
+      }
+      present = true;
+      if (!segment.result.ok) return segment;
+      if (end !== null && (end <= records || end !== records + segment.records.length)) {
+        return { result: invalid(records + segment.records.length + 1, 'SEGMENT_LENGTH_MISMATCH') };
+      }
+      if (checkpoint && checkpoint.sequence > records && checkpoint.sequence <= records + segment.records.length) {
+        matchedHash = segment.records[checkpoint.sequence - records - 1].hash;
+      }
+      if (recent) recentRecords = recentRecords.concat(segment.records.slice(-recent)).slice(-recent);
+      if (exportAll) raw.push(segment.raw);
+      if (end === null) activeBytes = Buffer.byteLength(segment.raw);
+      records += segment.records.length;
+      previousHash = segment.previousHash;
+    }
+    if (checkpoint && matchedHash !== checkpoint.hash) {
+      return { result: invalid(checkpoint.sequence, matchedHash ? 'CHECKPOINT_HASH_MISMATCH' : 'CHECKPOINT_RECORD_MISSING') };
+    }
+
+    return { result: { ok: true, records }, present, previousHash, activeBytes, recentRecords, raw };
   }
 
   #verified(snapshot) {
@@ -139,18 +191,29 @@ class ActionAuditLedger {
     return snapshot;
   }
 
+  async #syncDirectory(directory) {
+    const folder = await fs.open(directory, constants.O_RDONLY);
+    try { await folder.sync(); } finally { await folder.close(); }
+  }
+
   record(event) {
     return this.#exclusive(async (file, directory) => {
-      const { records, previousHash, raw } = this.#verified(await this.#read(file));
+      const { result, previousHash, activeBytes } = this.#verified(await this.#scan(file, directory));
       const payload = {
-        sequence: records.length + 1,
+        sequence: result.records + 1,
         timestamp: new Date(this.clock()).toISOString(),
         previousHash,
         ...metadata(event)
       };
       const record = { ...payload, hash: hash(payload) };
       const line = JSON.stringify(record) + '\n';
-      if (Buffer.byteLength(raw) + Buffer.byteLength(line) > CAPACITY_BYTES) throw auditError('ACTION_AUDIT_CAPACITY');
+      const lineBytes = Buffer.byteLength(line);
+      if (lineBytes > this.segmentBytes) throw auditError('ACTION_AUDIT_CAPACITY');
+      const rotate = activeBytes + lineBytes > this.segmentBytes;
+      if (rotate) {
+        await fs.rename(file, file + '.segment-' + result.records);
+        await this.#syncDirectory(directory);
+      }
       const handle = await this.#open(file, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND);
       try {
         await handle.appendFile(line, 'utf8');
@@ -158,31 +221,44 @@ class ActionAuditLedger {
       } finally {
         await handle.close();
       }
-      if (records.length === 0) {
-        const folder = await fs.open(directory, constants.O_RDONLY);
-        try { await folder.sync(); } finally { await folder.close(); }
-      }
+      if (rotate || activeBytes === 0) await this.#syncDirectory(directory);
       return record;
     });
   }
 
-  verify() {
-    return this.#exclusive(async file => {
-      const snapshot = await this.#read(file);
-      return snapshot.missing ? { ok: false, sequence: 1, reason: 'LEDGER_MISSING' } : snapshot.result;
+  verify(checkpoint = null) {
+    if (checkpoint && (checkpoint.version !== 1 || !Number.isSafeInteger(checkpoint.sequence) ||
+        checkpoint.sequence < 1 || typeof checkpoint.hash !== 'string' || !/^[a-f0-9]{64}$/.test(checkpoint.hash))) {
+      throw auditError('ACTION_AUDIT_CHECKPOINT_INVALID');
+    }
+    return this.#exclusive(async (file, directory) => {
+      const snapshot = await this.#scan(file, directory, { checkpoint });
+      if (!snapshot.result.ok) return snapshot.result;
+      return snapshot.present ? snapshot.result : invalid(1, 'LEDGER_MISSING');
+    });
+  }
+
+  checkpoint() {
+    return this.#exclusive(async (file, directory) => {
+      const snapshot = this.#verified(await this.#scan(file, directory));
+      if (!snapshot.previousHash) throw auditError('ACTION_AUDIT_LEDGER_EMPTY');
+      return { version: 1, sequence: snapshot.result.records, hash: snapshot.previousHash };
     });
   }
 
   listRecent(limit = 100) {
-    const size = Number.isInteger(limit) ? Math.min(200, Math.max(1, limit)) : 100;
-    return this.#exclusive(async file => this.#verified(await this.#read(file)).records.slice(-size).reverse());
+    const recent = Number.isInteger(limit) ? Math.min(200, Math.max(1, limit)) : 100;
+    return this.#exclusive(async (file, directory) => {
+      const snapshot = this.#verified(await this.#scan(file, directory, { recent }));
+      return snapshot.recentRecords.reverse();
+    });
   }
 
   export() {
-    return this.#exclusive(async file => {
-      const snapshot = this.#verified(await this.#read(file));
-      if (snapshot.missing) throw auditError('ACTION_AUDIT_LEDGER_MISSING');
-      return snapshot.raw;
+    return this.#exclusive(async (file, directory) => {
+      const snapshot = this.#verified(await this.#scan(file, directory, { exportAll: true }));
+      if (!snapshot.present) throw auditError('ACTION_AUDIT_LEDGER_MISSING');
+      return snapshot.raw.join('');
     });
   }
 }

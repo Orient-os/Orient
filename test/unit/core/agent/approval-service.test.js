@@ -6,7 +6,7 @@ function persistedDecisionForReplay(record) {
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const ApprovalService = require('../../../../src/core/agent/approval/approval-service');
-const { withJsonPrincipal, jsonPrincipal } = require('../../../../helpers/json-persistence-principal');
+const { withJsonPrincipal, jsonPrincipal } = require('../../../helpers/json-persistence-principal');
 
 test('approval is single use, scoped and expires', async () => {
   let now = 1000;

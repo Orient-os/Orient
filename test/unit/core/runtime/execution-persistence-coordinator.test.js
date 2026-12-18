@@ -14,7 +14,7 @@ const { MANIFESTS } = require('../../../../src/infrastructure/persistence/manife
 const {
   withJsonPersistencePrincipal,
   jsonPrincipal
-} = require('../../../../helpers/json-persistence-principal');
+} = require('../../../helpers/json-persistence-principal');
 
 function createAggregateContext() {
   return {

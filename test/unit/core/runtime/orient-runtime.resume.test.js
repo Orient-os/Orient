@@ -16,7 +16,7 @@ const CheckpointRepository =
 const IdempotencyRepository =
   require('../../../../src/infrastructure/persistence/json/idempotency.repository');
 const { withJsonPrincipal, jsonPrincipal } =
-  require('../../../../helpers/json-persistence-principal');
+  require('../../../helpers/json-persistence-principal');
 
 test('runtime resumes from the durable checkpoint without re-running completed steps', async () => {
   const directory = fs.mkdtempSync(

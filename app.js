@@ -144,6 +144,8 @@ const createAgentRoutes =
 
 const createServer =
   require('./src/interfaces/http/server');
+const BrowserRuntimeGateway = require('./src/interfaces/http/browser-runtime-gateway');
+const { parseAllowedOrigins } = require('./src/interfaces/http/browser-runtime-origin-policy');
 
 // Resolve owner storage and acquire the shared process barrier before any
 // persistence adapter, journal recovery, repository migration, or owner store.
@@ -533,6 +535,14 @@ const agentRoutes =
     }
   });
 
+const browserRuntimeAllowedOrigins = parseAllowedOrigins(
+  process.env.ORIENT_BROWSER_RUNTIME_ORIGINS || ''
+);
+const browserRuntimeGateway = new BrowserRuntimeGateway({
+  allowedOrigins: browserRuntimeAllowedOrigins,
+  apiVersion: 1
+});
+
 const server =
   createServer({
     memoryRoutes,
@@ -556,6 +566,9 @@ const server =
       }
     },
     websiteHandler: website.handler,
+    browserRuntimeGateway,
+    browserRuntimeAllowedOrigins,
+    browserRuntimeVersion: config.version,
     userSessionResolver: website.resolveUserSession,
     tenantId: config.defaultTenantId,
     ownerId: 'owner',

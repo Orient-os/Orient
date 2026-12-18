@@ -56,17 +56,19 @@ function planFile(target, current, scope, owners) {
   return current === null ? { removed: 0, contents: null } : target.transform(current, scope, owners);
 }
 
-function verifyPlan(journal, scope, config, ownerDataRoot, database) {
+function assertJournalShape(journal) {
   if (journal?.version !== 1 || typeof journal.id !== 'string' ||
       !OPERATION_ID.test(journal.id) ||
       !Array.isArray(journal.files) || !Array.isArray(journal.tables) ||
       !['prepared', 'started'].includes(journal.phase)) {
     fail('DATA_DELETE_PLAN_INVALID', 'Deletion journal is invalid');
   }
-  if (journal.scope?.kind !== scope.kind || journal.scope?.tenantId !== scope.tenantId ||
-      journal.mode !== config.persistenceMode || journal.ownerDataRoot !== ownerDataRoot ||
-      journal.database !== (database?.identity || null)) {
-    fail('DATA_DELETE_PLAN_MISMATCH', 'The requested scope or storage does not match the pending deletion');
+  if ((journal.scope?.kind !== 'all' && journal.scope?.kind !== 'tenant') ||
+      (journal.scope.kind === 'tenant' && typeof journal.scope.tenantId !== 'string') ||
+      typeof journal.ownerDataRoot !== 'string' || !path.isAbsolute(journal.ownerDataRoot) ||
+      !['json', 'sqlite', 'postgres'].includes(journal.mode) ||
+      (journal.database !== null && typeof journal.database !== 'string')) {
+    fail('DATA_DELETE_PLAN_INVALID', 'Deletion journal has invalid scope or storage metadata');
   }
   const validDigest = value => value === null || (typeof value === 'string' && SHA256.test(value));
   if (journal.files.some(entry => !entry || typeof entry.id !== 'string' ||
@@ -78,6 +80,41 @@ function verifyPlan(journal, scope, config, ownerDataRoot, database) {
       new Set(journal.tables.map(row => row.name)).size !== journal.tables.length) {
     fail('DATA_DELETE_PLAN_INVALID', 'Deletion plan contains invalid store metadata');
   }
+}
+
+function verifyPlan(journal, scope, config, ownerDataRoot, database) {
+  assertJournalShape(journal);
+  if (journal.scope?.kind !== scope.kind || journal.scope?.tenantId !== scope.tenantId ||
+      journal.mode !== config.persistenceMode || journal.ownerDataRoot !== ownerDataRoot ||
+      journal.database !== (database?.identity || null)) {
+    fail('DATA_DELETE_PLAN_MISMATCH', 'The requested scope or storage does not match the pending deletion');
+  }
+}
+
+function abortSnapshot(file) {
+  let info;
+  try { info = fs.lstatSync(file, { bigint: true }); }
+  catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  let contents;
+  try { contents = read(file); } catch (error) {
+    // The bounded reader checks file type, ownership, and link count before size.
+    if (error.code !== 'BACKUP_SOURCE_TOO_LARGE') throw error;
+    const fingerprint = [info.dev, info.ino, info.mode, info.nlink, info.uid, info.size, info.mtimeNs, info.ctimeNs].join(':');
+    return { journal: null, fingerprint };
+  }
+  if (contents === null) return null;
+  let journal;
+  try {
+    journal = readJson(contents);
+    assertJournalShape(journal);
+  } catch (error) {
+    if (!['DATA_DELETE_PLAN_INVALID', 'DATA_DELETE_RECORD_INVALID'].includes(error.code)) throw error;
+    journal = null;
+  }
+  return { journal, fingerprint: digest(contents) };
 }
 
 async function deleteUserData({
@@ -215,16 +252,13 @@ async function abortUserDataDeletion({ repoRoot, config, ownerDataRoot, confirma
   try {
     const owner = verifyOwnerPasswordReadOnly({ ownerDataRoot, password });
     const file = path.join(config.agentDataDirectory, JOURNAL_NAME);
-    const pending = read(file);
-    if (pending === null) fail('DATA_DELETE_PLAN_MISSING', 'There is no pending deletion to abort');
-    const journal = readJson(pending);
-    if (journal?.version !== 1 || typeof journal.id !== 'string' || !OPERATION_ID.test(journal.id)) {
-      fail('DATA_DELETE_PLAN_INVALID', 'Deletion journal is invalid');
-    }
-    if (journal.ownerDataRoot !== ownerDataRoot) {
+    const snapshot = abortSnapshot(file);
+    if (!snapshot) fail('DATA_DELETE_PLAN_MISSING', 'There is no pending deletion to abort');
+    const { journal } = snapshot;
+    if (journal && journal.ownerDataRoot !== ownerDataRoot) {
       fail('DATA_DELETE_PLAN_MISMATCH', 'Authenticate using the owner data directory that approved the deletion');
     }
-    if (digest(read(owner.stateFile)) !== owner.identitySha256 || digest(read(file)) !== digest(pending)) {
+    if (digest(read(owner.stateFile)) !== owner.identitySha256 || abortSnapshot(file)?.fingerprint !== snapshot.fingerprint) {
       fail('DATA_DELETE_PLAN_DIVERGED', 'The owner record or deletion journal changed during abort');
     }
     writeDurably(file, null);
@@ -232,12 +266,15 @@ async function abortUserDataDeletion({ repoRoot, config, ownerDataRoot, confirma
     let auditRecorded = false;
     try {
       const ledger = actionAudit || new ActionAuditLedger(ActionAuditLedger.runtimeFile({ projectRoot: repoRoot, ownerDataRoot }));
-      await ledger.record({ type: 'data.deletion.aborted', actionId: journal.id });
+      await ledger.record({ type: 'data.deletion.aborted', actionId: journal?.id || null });
       auditRecorded = true;
     } catch {
       // Abort only drops the pending plan. It must still be possible when the ledger is full.
     }
-    return { ok: true, aborted: true, operationId: journal.id, auditRecorded, rollbackPerformed: false };
+    return {
+      ok: true, aborted: true, operationId: journal?.id || null,
+      journalCorrupt: journal === null, auditRecorded, rollbackPerformed: false
+    };
   } finally {
     lock.release();
   }

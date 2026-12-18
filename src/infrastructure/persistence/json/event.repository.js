@@ -3,6 +3,11 @@ const path = require('path');
 const crypto = require('crypto');
 const { isDeepStrictEqual } = require('node:util');
 const ensurePrivateStorageDirectory = require('../../filesystem/private-storage-directory');
+const {
+  assertUserPersistencePrincipal,
+  assertRecordBelongsToPrincipal,
+  assertPrincipalTenant
+} = require('../../../core/security/persistence-principal');
 
 const MAX_EVENT_FILE_BYTES = 64 * 1024 * 1024;
 const PRIVATE_FILE_MODE = 0o600;
@@ -228,7 +233,20 @@ class EventRepository {
     };
   }
 
-  append(event, { tenantId = null } = {}) {
+  recordScope(event, principal, options = {}) {
+    if (!event || typeof event !== 'object' || Array.isArray(event)) {
+      throw new TypeError('event must be an object');
+    }
+    return assertRecordBelongsToPrincipal(event, principal, {
+      paths: [['data', 'userId'], ['userId'], ['data', 'metadata', 'userId']],
+      ...options
+    });
+  }
+
+  append(event, { tenantId = null, persistencePrincipal } = {}) {
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
+    this.recordScope(event, principal, { forWrite: true });
     const normalized = this.normalize(event);
     if (tenantId && normalized.data?.tenantId && normalized.data.tenantId !== tenantId) throw Object.assign(new Error('Event tenant mismatch'), { code: 'EVENT_TENANT_MISMATCH' });
     if (tenantId && !normalized.data?.tenantId) normalized.data.tenantId = tenantId;
@@ -247,7 +265,9 @@ class EventRepository {
     });
   }
 
-  appendMany(events, { tenantId = null } = {}) {
+  appendMany(events, { tenantId = null, persistencePrincipal } = {}) {
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     if (!Array.isArray(events)) {
       throw new TypeError('events must be an array');
     }
@@ -257,6 +277,7 @@ class EventRepository {
     }
 
     const normalized = events.map(event => {
+      this.recordScope(event, principal, { forWrite: true });
       const item = this.normalize(event);
       if (tenantId && item.data?.tenantId && item.data.tenantId !== tenantId) throw Object.assign(new Error('Event tenant mismatch'), { code: 'EVENT_TENANT_MISMATCH' });
       if (tenantId && !item.data?.tenantId) item.data.tenantId = tenantId;
@@ -288,18 +309,25 @@ class EventRepository {
     });
   }
 
-  findAll({ tenantId = null } = {}) {
-    return this.read().filter(event => !tenantId || event.data?.tenantId === tenantId || (tenantId === 'local' && !event.data?.tenantId));
+  findAll({ tenantId = null, persistencePrincipal, includeUnowned = false } = {}) {
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
+    return this.read()
+      .filter(event => {
+        const owner = this.recordScope(event, principal, { allowUnowned: includeUnowned });
+        return owner === principal.userId || (includeUnowned && owner === null);
+      })
+      .filter(event => !tenantId || event.data?.tenantId === tenantId || (tenantId === 'local' && !event.data?.tenantId));
   }
 
-  findByExecutionId(executionId, { tenantId = null } = {}) {
+  findByExecutionId(executionId, options = {}) {
     if (!executionId) return [];
-    return this.findAll({ tenantId }).filter(event => event.executionId === executionId);
+    return this.findAll(options).filter(event => event.executionId === executionId);
   }
 
-  findByGoalId(goalId, { tenantId = null } = {}) {
+  findByGoalId(goalId, { tenantId = null, persistencePrincipal, includeUnowned = false } = {}) {
     if (!goalId) return [];
-    return this.findAll({ tenantId }).filter(event => event.goalId === goalId);
+    return this.findAll({ tenantId, persistencePrincipal, includeUnowned }).filter(event => event.goalId === goalId);
   }
 
   belongsToTenant(event, tenantId) {
@@ -310,7 +338,10 @@ class EventRepository {
       : eventTenantId === tenantId;
   }
 
-  appendMissionEvent(event, { tenantId = null, workerPrincipal = null } = {}) {
+  appendMissionEvent(event, { tenantId = null, workerPrincipal = null, persistencePrincipal } = {}) {
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
+    this.recordScope(event, principal, { forWrite: true });
     if (workerPrincipal) {
       throw Object.assign(new Error('JSON persistence cannot verify worker sessions and lease fencing for mission-event writes'), {
         code: 'WORKER_DURABLE_FENCING_UNSUPPORTED', status: 503
@@ -361,24 +392,27 @@ class EventRepository {
     });
   }
 
-  findByAggregateId(aggregateId, { tenantId = null } = {}) {
+  findByAggregateId(aggregateId, { tenantId = null, persistencePrincipal, includeUnowned = false } = {}) {
     if (!aggregateId) return [];
-    return this.findAll({ tenantId })
+    return this.findAll({ tenantId, persistencePrincipal, includeUnowned })
       .filter(event => event.aggregateId === aggregateId)
       .sort((a, b) => Number(a.sequence) - Number(b.sequence));
   }
 
-  findByType(type, { tenantId = null } = {}) {
+  findByType(type, { tenantId = null, persistencePrincipal, includeUnowned = false } = {}) {
     if (!type) return [];
-    return this.findAll({ tenantId }).filter(event => event.type === type);
+    return this.findAll({ tenantId, persistencePrincipal, includeUnowned }).filter(event => event.type === type);
   }
 
-  count() {
-    return this.read().length;
+  count({ persistencePrincipal, tenantId = null, includeUnowned = false } = {}) {
+    return this.findAll({ persistencePrincipal, tenantId, includeUnowned }).length;
   }
 
-  clear() {
-    this.withLock(() => this.write([]));
+  clear({ persistencePrincipal } = {}) {
+    assertUserPersistencePrincipal(persistencePrincipal);
+    throw Object.assign(new Error('Bulk clear is not supported for user-scoped JSON events'), {
+      code: 'PERSISTENCE_USER_SCOPE_REQUIRED'
+    });
   }
 }
 

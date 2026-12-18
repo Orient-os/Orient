@@ -1,5 +1,10 @@
 const crypto = require('crypto');
 const { applyEventDataPolicy } = require('../security/event-data-policy');
+const {
+  assertPrincipalTenant,
+  assertUserPersistencePrincipal,
+  assertRecordBelongsToPrincipal
+} = require('../security/persistence-principal');
 
 const TYPE_MAP = Object.freeze({
   'workflow.step.started': 'workflow.step.running',
@@ -38,6 +43,7 @@ class DurableMissionEventSink {
   }
 
   async append(instance, type, data = {}, { persist = true, workerPrincipal = null, persistencePrincipal = null, eventId = null, timestamp = null } = {}) {
+    const tenantId = instance.tenantId || this.tenantId;
     const event = this._event(instance, type, data, { eventId, timestamp });
     let persisted;
     try {
@@ -46,8 +52,13 @@ class DurableMissionEventSink {
           code: 'MISSION_EVENT_AUTHORITY_AMBIGUOUS'
         });
       }
+      if (persistencePrincipal) {
+        const principal = assertUserPersistencePrincipal(assertPrincipalTenant(persistencePrincipal, tenantId));
+        assertRecordBelongsToPrincipal(instance, principal, { forWrite: true });
+        event.data.userId = principal.userId;
+      }
       persisted = await this.eventRepository.appendMissionEvent(event, {
-        tenantId: instance.tenantId || this.tenantId,
+        tenantId,
         ...(workerPrincipal ? { workerPrincipal } : {}),
         ...(persistencePrincipal ? { persistencePrincipal } : {})
       });
@@ -57,7 +68,7 @@ class DurableMissionEventSink {
     }
     if (persist && this.workflowRepository?.save) {
       try {
-        await this.workflowRepository.save(instance, instance.tenantId || this.tenantId, {
+        await this.workflowRepository.save(instance, tenantId, {
           ...(workerPrincipal ? { workerPrincipal } : {}),
           ...(persistencePrincipal ? { persistencePrincipal } : {})
         });
@@ -101,16 +112,18 @@ class DurableMissionEventSink {
     return this.workflowRepository.save(instance, instance.tenantId || this.tenantId);
   }
 
-  recordCreated(instance) { return this.append(instance, 'workflow.created', {
+  recordCreated(instance, options = {}) {
+    return this.append(instance, 'workflow.created', {
       workflowId: instance.workflowId, tenantId: instance.tenantId, userId: instance.userId,
       workspaceId: instance.workspaceId, createdAt: instance.createdAt, metadata: instance.metadata,
       definition: instance.definition.toJSON(), input: instance.input
-    }, { persist: false }); }
+    }, { ...options, persist: false });
+  }
 
-  recordState(instance, from, to) {
+  recordState(instance, from, to, options = {}) {
     return this.append(instance, 'workflow.state.changed', {
       from, to, deadlineAt: instance.deadlineAt, metadata: instance.metadata
-    });
+    }, options);
   }
 
   recordSnapshot(instance, reason = 'workflow_reconciliation', options = {}) {
@@ -142,8 +155,11 @@ class DurableMissionEventSink {
     });
   }
 
-  async reconstruct(workflowId, tenantId = this.tenantId) {
-    const events = await this.eventRepository.findByAggregateId(workflowId, { tenantId });
+  async reconstruct(workflowId, tenantId = this.tenantId, { persistencePrincipal = null } = {}) {
+    const events = await this.eventRepository.findByAggregateId(workflowId, {
+      tenantId,
+      ...(persistencePrincipal ? { persistencePrincipal } : {})
+    });
     if (!events.length) return null;
     const Projection = require('./mission-event-projection');
     return new Projection({ clock: this.clock }).rebuild(events);

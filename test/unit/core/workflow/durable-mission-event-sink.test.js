@@ -3,7 +3,13 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { createPersistencePrincipal } = require('../../../../src/core/security/persistence-principal');
 const EventRepository = require('../../../../src/infrastructure/persistence/json/event.repository');
+
+const persistencePrincipal = createPersistencePrincipal({
+  tenantId: 'local', userId: 'local', role: 'owner', sessionId: 'mission-sink-owner'
+});
+const scope = { tenantId: 'local', persistencePrincipal };
 const WorkflowRepository = require('../../../../src/infrastructure/persistence/json/workflow.repository');
 const WorkflowDefinition = require('../../../../src/core/workflow/workflow-definition');
 const WorkflowInstance = require('../../../../src/core/workflow/workflow-instance');
@@ -29,10 +35,22 @@ test('canonical event sink persists event before snapshot projection', async () 
   const sink = new DurableMissionEventSink({ eventRepository: events, workflowRepository: workflows });
 
   const mission = instance();
-  await sink.recordCreated(mission);
-  await sink.recordState(mission, 'CREATED', 'QUEUED');
+  await sink.recordCreated(mission, scope);
+  await sink.recordState(mission, 'CREATED', 'QUEUED', scope);
 
-  const stored = events.findByAggregateId(mission.workflowId);
+  await assert.rejects(
+    () => sink.reconstruct(mission.workflowId),
+    { code: 'PERSISTENCE_PRINCIPAL_REQUIRED' }
+  );
+  const anotherOwner = createPersistencePrincipal({
+    tenantId: 'local', userId: 'different-owner', role: 'owner', sessionId: 'mission-sink-other-owner'
+  });
+  await assert.rejects(
+    () => sink.recordState(mission, 'QUEUED', 'RUNNING', { persistencePrincipal: anotherOwner }),
+    { code: 'PERSISTENCE_USER_MISMATCH' }
+  );
+  assert.equal(await sink.reconstruct(mission.workflowId, 'local', { persistencePrincipal: anotherOwner }), null);
+  const stored = events.findByAggregateId(mission.workflowId, scope);
   assert.deepEqual(stored.map(e => [e.sequence, e.type]), [
     [1, 'workflow.created'],
     [2, 'workflow.state.changed']
@@ -40,7 +58,7 @@ test('canonical event sink persists event before snapshot projection', async () 
   assert.equal(workflows.findById(mission.workflowId).state, 'CREATED');
 
   workflows.save(mission);
-  const restored = await sink.reconstruct(mission.workflowId);
+  const restored = await sink.reconstruct(mission.workflowId, 'local', scope);
   assert.equal(restored.state, 'QUEUED');
 
   fs.rmSync(dir, { recursive: true, force: true });
@@ -53,13 +71,13 @@ test('event survives crash between event append and workflow snapshot persistenc
   const sink = new DurableMissionEventSink({ eventRepository: events, workflowRepository: failingWorkflowRepository });
 
   const mission = instance();
-  await sink.recordCreated(mission);
+  await sink.recordCreated(mission, scope);
   await assert.rejects(
-    () => sink.recordState(mission, 'CREATED', 'QUEUED'),
+    () => sink.recordState(mission, 'CREATED', 'QUEUED', scope),
     error => error.code === 'SIMULATED_CRASH' && error.missionEventSequence === 2
   );
 
-  const restored = await sink.reconstruct(mission.workflowId);
+  const restored = await sink.reconstruct(mission.workflowId, 'local', scope);
   assert.equal(restored.state, 'QUEUED');
   assert.equal(restored.metadata.projection.lastSequence, 2);
 
@@ -136,7 +154,9 @@ test('worker mission events preserve their stable identity and lease principal',
 
 
 test('owner authority is propagated through durable event append and workflow snapshot persistence', async () => {
-  const principal = { tenantId: 'tenant-a', ownerId: 'owner-a', sessionId: 'session-a' };
+  const principal = createPersistencePrincipal({
+    tenantId: 'tenant-a', userId: 'owner-a', role: 'owner', sessionId: 'session-a'
+  });
   const calls = [];
   const sink = new DurableMissionEventSink({
     eventRepository: {

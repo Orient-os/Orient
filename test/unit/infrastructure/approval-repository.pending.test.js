@@ -5,7 +5,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const ApprovalRepository = require('../../../src/infrastructure/persistence/json/approval.repository');
+const { principalizedRepository } = require('../../helpers/json-persistence-principal');
+const ApprovalRepository = principalizedRepository(
+  require('../../../src/infrastructure/persistence/json/approval.repository')
+);
 
 test('approval repository pending query filters tenant, used, expiry and bounds results', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-approval-pending-'));

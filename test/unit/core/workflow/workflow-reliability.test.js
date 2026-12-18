@@ -297,24 +297,28 @@ test('JSON execution, event, idempotency and checkpoint reads enforce tenant sco
   const path = require('node:path');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-persistence-'));
   const ExecutionRepository = require('../../../../src/infrastructure/persistence/json/execution.repository');
+  const { jsonPrincipal } = require('../../../helpers/json-persistence-principal');
   const EventRepository = require('../../../../src/infrastructure/persistence/json/event.repository');
   const IdempotencyRepository = require('../../../../src/infrastructure/persistence/json/idempotency.repository');
   const CheckpointRepository = require('../../../../src/infrastructure/persistence/json/checkpoint.repository');
+  const scopeA = { tenantId: 'tenant-a', persistencePrincipal: jsonPrincipal('user-a', 'tenant-a') };
+  const scopeB = { tenantId: 'tenant-b', persistencePrincipal: jsonPrincipal('user-a', 'tenant-b') };
 
   const execution = {
     executionId: 'exec-tenant-a',
     goalId: 'goal-a',
+    userId: 'user-a',
     metadata: { tenantId: 'tenant-a' },
     status: 'running'
   };
   const executions = new ExecutionRepository(path.join(dir, 'executions.json'));
-  executions.insert(execution);
-  assert.ok(executions.findById('exec-tenant-a', { tenantId: 'tenant-a' }));
-  assert.equal(executions.findById('exec-tenant-a', { tenantId: 'tenant-b' }), null);
+  executions.insert(execution, scopeA);
+  assert.ok(executions.findById('exec-tenant-a', scopeA));
+  assert.equal(executions.findById('exec-tenant-a', scopeB), null);
 
   const events = new EventRepository(path.join(dir, 'events.json'));
-  events.append({ id: 'event-a', type: 'test', executionId: 'exec-tenant-a', data: { tenantId: 'tenant-a' } });
-  assert.equal(events.findByExecutionId('exec-tenant-a', { tenantId: 'tenant-b' }).length, 0);
+  events.append({ id: 'event-a', type: 'test', executionId: 'exec-tenant-a', data: { tenantId: 'tenant-a', userId: 'user-a' } }, scopeA);
+  assert.equal(events.findByExecutionId('exec-tenant-a', scopeB).length, 0);
 
   const idempotency = new IdempotencyRepository(path.join(dir, 'idempotency.json'));
   idempotency.begin({ executionId: 'exec-tenant-a', step: 0, tool: 'test', tenantId: 'tenant-a' });
@@ -323,9 +327,10 @@ test('JSON execution, event, idempotency and checkpoint reads enforce tenant sco
   const checkpoints = new CheckpointRepository(path.join(dir, 'checkpoints.json'));
   checkpoints.save({
     executionId: 'exec-tenant-a',
+    userId: 'user-a',
     metadata: { tenantId: 'tenant-a' }
-  });
-  assert.equal(checkpoints.findLatest('exec-tenant-a', { tenantId: 'tenant-b' }), null);
+  }, scopeA);
+  assert.equal(checkpoints.findLatest('exec-tenant-a', scopeB), null);
 });
 
 
@@ -436,7 +441,10 @@ test('JSON durable writes reject cross-tenant workflow and checkpoint collisions
   const path = require('node:path');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-tenant-write-'));
   const WorkflowRepository = require('../../../../src/infrastructure/persistence/json/workflow.repository');
-  const CheckpointRepository = require('../../../../src/infrastructure/persistence/json/checkpoint.repository');
+  const { principalizedRepository } = require('../../../helpers/json-persistence-principal');
+  const CheckpointRepository = principalizedRepository(
+    require('../../../../src/infrastructure/persistence/json/checkpoint.repository')
+  );
   const workflows = new WorkflowRepository(path.join(dir, 'workflows.json'));
   const checkpoints = new CheckpointRepository(path.join(dir, 'checkpoints.json'));
 

@@ -2,8 +2,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const AgentService = require('../../../../src/application/agent/agent.service');
 const { finalAnswerOperationId } = require('../../../../src/application/agent/final-answer-common');
+const { createAgentService, jsonPrincipal } = require('../../../helpers/json-persistence-principal');
 
 function deferred() {
   let resolve;
@@ -48,8 +48,9 @@ function fixture({
     async findByKey(key, options = {}) {
       persistenceOptions.push(options);
       const record = records.get(key) || null;
-      if (record && record.tenantId === options.tenantId &&
-          options.persistencePrincipal && record.ownerId !== options.persistencePrincipal.ownerId) {
+       if (record && record.tenantId === options.tenantId &&
+           record.ownerId && options.persistencePrincipal &&
+           record.ownerId !== options.persistencePrincipal.ownerId) {
         throw Object.assign(new Error('principal does not own final-answer reservation'), { code: 'OWNER_SCOPE_MISMATCH' });
       }
       return record && record.tenantId === options.tenantId ? record : null;
@@ -117,7 +118,7 @@ function fixture({
       }
     }
   };
-  const service = new AgentService(runtime);
+  const service = createAgentService(runtime, jsonPrincipal('user-a', tenantId));
   return { service, runtime, records, executions, streamCalls, completeCalls, persistenceOptions };
 }
 
@@ -201,16 +202,18 @@ test('an active stream rejects a follower with a different persistence owner bef
       yield { type: 'done' };
     }
   });
-  const ownerA = { ownerId: 'owner-a', tenantId: 'tenant-a', sessionId: 'session-a' };
-  const ownerB = { ownerId: 'owner-b', tenantId: 'tenant-a', sessionId: 'session-b' };
+  const ownerA = jsonPrincipal('owner-a', 'tenant-a');
+  const ownerB = jsonPrincipal('owner-b', 'tenant-a');
   const leader = f.service.streamFinalAnswer('task-owner-boundary', { persistencePrincipal: ownerA });
   assert.deepEqual((await leader.next()).value, { type: 'delta', text: 'private owner answer' });
   await started.promise;
 
   const follower = f.service.streamFinalAnswer('task-owner-boundary', { persistencePrincipal: ownerB });
   await assert.rejects(follower.next(), { code: 'OWNER_SCOPE_MISMATCH' });
-  const ownerlessFrames = await collect(f.service.streamFinalAnswer('task-owner-boundary'));
-  assert.deepEqual(ownerlessFrames, [{ type: 'pending' }]);
+  await assert.rejects(
+    f.service.streamFinalAnswer('task-owner-boundary').next(),
+    { code: 'OWNER_SCOPE_MISMATCH' }
+  );
   assert.equal(
     f.service.finalAnswerStreams.get(JSON.stringify(['tenant-a', 'task-owner-boundary', 'owner-a'])).followers,
     0
@@ -233,7 +236,7 @@ test('same-owner follower returns pending without subscribing when execution is 
       yield { type: 'done' };
     }
   });
-  const principal = { ownerId: 'owner-a', tenantId: 'tenant-a', sessionId: 'session-a' };
+  const principal = jsonPrincipal('owner-a', 'tenant-a');
   const leader = f.service.streamFinalAnswer('task-owner-running', { persistencePrincipal: principal });
   assert.deepEqual((await leader.next()).value, { type: 'delta', text: 'leader prefix' });
   await started.promise;
@@ -488,7 +491,7 @@ test('same-process follower limit accepts 20 followers and rejects the 21st', as
     const iterator = f.service.streamFinalAnswer('task-follower-cap');
     followers.push({ iterator, first: iterator.next() });
   }
-  await waitFor(() => f.service.finalAnswerStreams.get(JSON.stringify(['tenant-a', 'task-follower-cap', null]))?.followers === 20);
+  await waitFor(() => f.service.finalAnswerStreams.get(JSON.stringify(['tenant-a', 'task-follower-cap', 'user-a']))?.followers === 20);
   assert.deepEqual(await collect(f.service.streamFinalAnswer('task-follower-cap')), [{ type: 'unavailable' }]);
 
   release.resolve();
@@ -567,7 +570,7 @@ test('AbortSignal releases a waiting follower promptly without cancelling the le
       yield { type: 'done' };
     }
   });
-  const principal = { ownerId: 'owner-a', tenantId: 'tenant-a', sessionId: 'session-a' };
+  const principal = jsonPrincipal('owner-a', 'tenant-a');
   const key = JSON.stringify(['tenant-a', 'task-abort-follower', 'owner-a']);
   const leader = f.service.streamFinalAnswer('task-abort-follower', { persistencePrincipal: principal });
   assert.deepEqual((await leader.next()).value, { type: 'delta', text: 'leader prefix' });

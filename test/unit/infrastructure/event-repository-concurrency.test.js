@@ -4,14 +4,18 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
-const EventRepository = require('../../../src/infrastructure/persistence/json/event.repository');
+const { principalizedRepository } = require('../../helpers/json-persistence-principal');
+const EventRepository = principalizedRepository(
+  require('../../../src/infrastructure/persistence/json/event.repository')
+);
 
 test('serializes concurrent appendMany mutations without losing events', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-events-'));
   const file = path.join(dir, 'events.json');
   const worker = path.join(dir, 'worker.js');
   fs.writeFileSync(worker, `
-    const EventRepository = require(${JSON.stringify(path.resolve(__dirname, '../../../src/infrastructure/persistence/json/event.repository'))});
+    const { principalizedRepository } = require(${JSON.stringify(path.resolve(__dirname, '../../helpers/json-persistence-principal'))});
+    const EventRepository = principalizedRepository(require(${JSON.stringify(path.resolve(__dirname, '../../../src/infrastructure/persistence/json/event.repository'))}));
     const repo = new EventRepository(process.argv[2]);
     const id = process.argv[3];
     repo.appendMany([{ id, type: 'concurrent.test', executionId: 'exec-1', data: { tenantId: 'tenant-a' } }], { tenantId: 'tenant-a' });

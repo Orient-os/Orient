@@ -25,7 +25,8 @@ function withJsonPrincipal(repository, persistencePrincipal) {
       return (...args) => {
         if (property === 'recordDecision') {
           return method.apply(target, [
-            ...args.slice(0, 4),
+            ...args.slice(0, 3),
+            args[3] || undefined,
             principalForTenant(args[2])
           ]);
         }
@@ -88,6 +89,12 @@ function withJsonPersistencePrincipal(persistence, persistencePrincipal) {
   return persistence;
 }
 
+function principalizedRepository(Repository, persistencePrincipal = jsonPrincipal()) {
+  return function PrincipalizedRepository(...args) {
+    return withJsonPrincipal(new Repository(...args), persistencePrincipal);
+  };
+}
+
 function createAgentService(runtime, persistencePrincipal = jsonPrincipal()) {
   runtime.persistence = withJsonPersistencePrincipal(runtime.persistence, persistencePrincipal);
   const service = new AgentService(runtime);
@@ -116,5 +123,6 @@ module.exports = {
   jsonPrincipal,
   withJsonPrincipal,
   withJsonPersistencePrincipal,
+  principalizedRepository,
   createAgentService
 };

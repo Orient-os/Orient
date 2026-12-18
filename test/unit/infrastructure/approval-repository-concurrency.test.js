@@ -5,7 +5,10 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 
-const ApprovalRepository = require('../../../src/infrastructure/persistence/json/approval.repository');
+const { principalizedRepository } = require('../../helpers/json-persistence-principal');
+const ApprovalRepository = principalizedRepository(
+  require('../../../src/infrastructure/persistence/json/approval.repository')
+);
 
 test('durable approval consume is atomic across processes', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-approvals-'));
@@ -27,7 +30,8 @@ test('durable approval consume is atomic across processes', async () => {
   }, { tenantId: 'tenant-a' });
 
   fs.writeFileSync(worker, `
-    const ApprovalRepository = require(${JSON.stringify(path.resolve(__dirname, '../../../src/infrastructure/persistence/json/approval.repository'))});
+    const { principalizedRepository } = require(${JSON.stringify(path.resolve(__dirname, '../../helpers/json-persistence-principal'))});
+    const ApprovalRepository = principalizedRepository(require(${JSON.stringify(path.resolve(__dirname, '../../../src/infrastructure/persistence/json/approval.repository'))}));
     const repo = new ApprovalRepository(process.argv[2]);
     repo.consume('approval-1', new Date().toISOString(), 'tenant-a')
       .then(result => process.exit(result ? 0 : 2))
@@ -165,7 +169,8 @@ test('durable approval decision is immutable across independent processes', asyn
     }, { tenantId: 'tenant-a' });
 
     fs.writeFileSync(worker, `
-      const ApprovalRepository = require(${JSON.stringify(path.resolve(__dirname, '../../../src/infrastructure/persistence/json/approval.repository'))});
+      const { principalizedRepository } = require(${JSON.stringify(path.resolve(__dirname, '../../helpers/json-persistence-principal'))});
+      const ApprovalRepository = principalizedRepository(require(${JSON.stringify(path.resolve(__dirname, '../../../src/infrastructure/persistence/json/approval.repository'))}));
       const repo = new ApprovalRepository(process.argv[2]);
       const decision = {
         status: process.argv[3],

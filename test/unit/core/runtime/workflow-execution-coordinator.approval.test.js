@@ -9,7 +9,10 @@ const path = require('node:path');
 const WorkflowDefinition = require('../../../../src/core/workflow/workflow-definition');
 const WorkflowInstance = require('../../../../src/core/workflow/workflow-instance');
 const WorkflowRepository = require('../../../../src/infrastructure/persistence/json/workflow.repository');
-const EventRepository = require('../../../../src/infrastructure/persistence/json/event.repository');
+const { principalizedRepository } = require('../../../helpers/json-persistence-principal');
+const EventRepository = principalizedRepository(
+  require('../../../../src/infrastructure/persistence/json/event.repository')
+);
 const MissionEventRecovery = require('../../../../src/core/workflow/mission-event-recovery');
 const WorkflowExecutionCoordinator = require('../../../../src/core/runtime/workflow-execution-coordinator');
 const WorkflowScheduler = require('../../../../src/core/workflow/workflow-scheduler');

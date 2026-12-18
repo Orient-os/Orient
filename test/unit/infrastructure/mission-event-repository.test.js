@@ -3,7 +3,10 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const EventRepository = require('../../../src/infrastructure/persistence/json/event.repository');
+const { principalizedRepository } = require('../../helpers/json-persistence-principal');
+const EventRepository = principalizedRepository(
+  require('../../../src/infrastructure/persistence/json/event.repository')
+);
 
 test('mission events receive durable per-aggregate sequence under the repository lock', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-mission-events-'));

@@ -4,8 +4,10 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const EventRepository =
-  require('../../../src/infrastructure/persistence/json/event.repository');
+const { principalizedRepository } = require('../../helpers/json-persistence-principal');
+const EventRepository = principalizedRepository(
+  require('../../../src/infrastructure/persistence/json/event.repository')
+);
 
 test('event persistence is replay-safe by event id', () => {
   const directory = fs.mkdtempSync(

@@ -5,8 +5,10 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 
-const EventRepository =
-  require('../../../src/infrastructure/persistence/json/event.repository');
+const { principalizedRepository } = require('../../helpers/json-persistence-principal');
+const EventRepository = principalizedRepository(
+  require('../../../src/infrastructure/persistence/json/event.repository')
+);
 
 function fixture(t, options = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-event-hardening-'));

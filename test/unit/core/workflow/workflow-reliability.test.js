@@ -297,9 +297,14 @@ test('JSON execution, event, idempotency and checkpoint reads enforce tenant sco
   const path = require('node:path');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-persistence-'));
   const ExecutionRepository = require('../../../../src/infrastructure/persistence/json/execution.repository');
-  const EventRepository = require('../../../../src/infrastructure/persistence/json/event.repository');
+  const { principalizedRepository } = require('../../../helpers/json-persistence-principal');
+  const EventRepository = principalizedRepository(
+    require('../../../../src/infrastructure/persistence/json/event.repository')
+  );
   const IdempotencyRepository = require('../../../../src/infrastructure/persistence/json/idempotency.repository');
-  const CheckpointRepository = require('../../../../src/infrastructure/persistence/json/checkpoint.repository');
+  const CheckpointRepository = principalizedRepository(
+    require('../../../../src/infrastructure/persistence/json/checkpoint.repository')
+  );
 
   const execution = {
     executionId: 'exec-tenant-a',
@@ -436,7 +441,10 @@ test('JSON durable writes reject cross-tenant workflow and checkpoint collisions
   const path = require('node:path');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-tenant-write-'));
   const WorkflowRepository = require('../../../../src/infrastructure/persistence/json/workflow.repository');
-  const CheckpointRepository = require('../../../../src/infrastructure/persistence/json/checkpoint.repository');
+  const { principalizedRepository } = require('../../../helpers/json-persistence-principal');
+  const CheckpointRepository = principalizedRepository(
+    require('../../../../src/infrastructure/persistence/json/checkpoint.repository')
+  );
   const workflows = new WorkflowRepository(path.join(dir, 'workflows.json'));
   const checkpoints = new CheckpointRepository(path.join(dir, 'checkpoints.json'));
 

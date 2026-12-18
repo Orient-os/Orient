@@ -6,11 +6,15 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const EventRepository = require('../../../../../src/infrastructure/persistence/json/event.repository');
+const { withJsonPrincipal, jsonPrincipal } = require('../../../../helpers/json-persistence-principal');
 
 function createRepository(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-event-tenant-boundary-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-  return new EventRepository(path.join(directory, 'events.json'));
+  return withJsonPrincipal(
+    new EventRepository(path.join(directory, 'events.json')),
+    jsonPrincipal()
+  );
 }
 
 test('unscoped local aggregate events do not advance a tenant aggregate sequence', t => {

@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const JsonPersistence = require('../../../../../src/infrastructure/persistence/json-persistence');
+const { withJsonPersistencePrincipal, jsonPrincipal } = require('../../../../helpers/json-persistence-principal');
 
 const AGGREGATE_FILES = ['executions.json', 'events.json', 'checkpoints.json'];
 const JOURNAL_FILE = 'execution-aggregate-journal.json';
@@ -15,6 +16,13 @@ function createRoot(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-json-aggregate-recovery-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   return root;
+}
+
+function scopedPersistence(root) {
+  return withJsonPersistencePrincipal(
+    new JsonPersistence({ rootDir: root }),
+    jsonPrincipal()
+  );
 }
 
 function sha256(bytes) {
@@ -55,7 +63,7 @@ function writeJournal(root, journal) {
 }
 
 function seedState(root) {
-  const persistence = new JsonPersistence({ rootDir: root });
+  const persistence = scopedPersistence(root);
   const tenantId = 'tenant-a';
   const execution = {
     executionId: 'exec-original',
@@ -113,7 +121,7 @@ test('prepared aggregate journal restores all before-images on restart', t => {
   writeNextState(persistence);
   const journalPath = writeJournal(root, journalFor('prepared', beforeImages));
 
-  const recovered = new JsonPersistence({ rootDir: root });
+  const recovered = scopedPersistence(root);
 
   assert.deepEqual(readState(recovered), {
     status: 'created',
@@ -131,7 +139,7 @@ test('committed aggregate journal preserves committed state and clears the journ
   writeNextState(persistence);
   const journalPath = writeJournal(root, journalFor('committed', beforeImages));
 
-  const recovered = new JsonPersistence({ rootDir: root });
+  const recovered = scopedPersistence(root);
 
   assert.deepEqual(readState(recovered), {
     status: 'running',
@@ -175,7 +183,7 @@ test('orphan aggregate temp files are cleaned without changing committed state',
   const orphanRestoreTemp = path.join(root, 'executions.json.restore.' + crypto.randomUUID());
   fs.writeFileSync(orphanRestoreTemp, '[]\n', { mode: 0o600 });
 
-  const recovered = new JsonPersistence({ rootDir: root });
+  const recovered = scopedPersistence(root);
 
   assert.deepEqual(readState(recovered), {
     status: 'created',
@@ -225,7 +233,7 @@ test('production JSON composition rolls back an aggregate commit when checkpoint
   );
   persistence.checkpoints.save = originalSave;
 
-  const recovered = new JsonPersistence({ rootDir: root });
+  const recovered = scopedPersistence(root);
   assert.deepEqual(readState(recovered), {
     status: 'created',
     eventIds: ['event-original'],

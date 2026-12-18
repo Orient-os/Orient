@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const Module = require('node:module');
 const EventRepository = require('../../../../../src/infrastructure/persistence/json/event.repository');
+const { withJsonPrincipal, jsonPrincipal } = require('../../../../helpers/json-persistence-principal');
 
 function fixture(t, options = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-event-repository-'));
@@ -19,7 +20,10 @@ function fixture(t, options = {}) {
   return {
     root,
     filePath: path.join(root, 'events.json'),
-    create: () => new EventRepository(path.join(root, 'events.json'), options)
+     create: () => withJsonPrincipal(
+       new EventRepository(path.join(root, 'events.json'), options),
+       jsonPrincipal()
+     )
   };
 }
 

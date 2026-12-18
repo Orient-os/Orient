@@ -12,12 +12,30 @@ const TestCommandIsolator = require('./test-command-isolator');
 const WorkspacePolicy =
   require('../../../../../src/core/agent/project-builder/workspace/workspace-policy');
 
+async function isRunning(pid) {
+  try {
+    process.kill(pid, 0);
+    if (process.platform !== 'linux') return true;
+
+    // kill(pid, 0) succeeds for a terminated child until its parent reaps it.
+    // The command name in /proc can contain spaces and parentheses.
+    const stat = await fs.readFile('/proc/' + pid + '/stat', 'utf8');
+    const state = stat[stat.lastIndexOf(')') + 2];
+    assert.match(state, /^[A-Za-z]$/);
+    return state !== 'Z' && state !== 'X';
+  } catch (error) {
+    if (error.code === 'ESRCH' || error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
 test('timeout terminates the complete child process group on POSIX', {
   skip: process.platform === 'win32'
 }, async t => {
   const root = await fs.mkdtemp(
     path.join(os.tmpdir(), 'orient-command-tree-')
   );
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
   const pidFile = path.join(root, 'grandchild.pid');
 
   const policy = new WorkspacePolicy({
@@ -29,16 +47,15 @@ test('timeout terminates the complete child process group on POSIX', {
 
   const runner = new CommandRunner({ policy, isolator: new TestCommandIsolator() });
 
+  const grandchild = "require('fs').writeFileSync(process.argv[1],String(process.pid));setInterval(()=>{},1000);";
   const execution = await runner.run(process.execPath, {
     cwd: '.',
     args: [
       '-e',
       [
-        "const fs=require('fs');",
         "const {spawn}=require('child_process');",
-        "const out=process.argv[1];",
-        "const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});",
-        "fs.writeFileSync(out,String(child.pid));",
+        `const grandchild=${JSON.stringify(grandchild)};`,
+        "spawn(process.execPath,['-e',grandchild,process.argv[1]],{stdio:'ignore'});",
         "setInterval(()=>{},1000);"
       ].join(''),
       pidFile
@@ -50,32 +67,24 @@ test('timeout terminates the complete child process group on POSIX', {
 
   if (execution.code !== undefined && execution.code !== 0 &&
       /Failed RTM_NEWADDR|Operation not permitted/.test(execution.stderr || '')) {
-    await fs.rm(root, { recursive: true, force: true });
     t.skip('host runner denies the network namespace required by the OS sandbox; no direct-execution fallback was used');
     return;
   }
 
-  if (!execution.timedOut) {
-    await fs.rm(root, { recursive: true, force: true });
-    assert.fail('Expected command to time out inside the OS sandbox');
-  }
+  assert.equal(execution.timedOut, true, 'Expected command to time out inside the OS sandbox');
 
   const grandchildPid = Number(
     await fs.readFile(pidFile, 'utf8')
   );
 
+  assert.ok(Number.isSafeInteger(grandchildPid) && grandchildPid > 1, 'Expected the grandchild to start');
+  assert.equal(await isRunning(process.pid), true, 'The liveness probe must recognize a live process');
+
   for (let attempt = 0; attempt < 20; attempt += 1) {
-    try {
-      process.kill(grandchildPid, 0);
-    } catch (error) {
-      assert.equal(error.code, 'ESRCH');
-      await fs.rm(root, { recursive: true, force: true });
-      return;
-    }
+    if (!(await isRunning(grandchildPid))) return;
     await new Promise(resolve => setTimeout(resolve, 25));
   }
 
-  await fs.rm(root, { recursive: true, force: true });
   assert.fail('timed-out command left a descendant process running');
 });
 

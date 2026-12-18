@@ -254,3 +254,58 @@ test('abort can abandon a plan without deleting data even when the audit ledger 
   assert.deepEqual([result.aborted, result.auditRecorded, result.rollbackPerformed], [true, false, false]);
   assert.deepEqual(site.read(site.agentDataDirectory, 'executions.json'), [row]);
 });
+
+test('SQLite deletion completes and reports a failed VACUUM after commitment', async t => {
+  const { DatabaseSync } = require('node:sqlite');
+  const SqlitePersistence = require('../../../src/infrastructure/persistence/sqlite/sqlite-persistence');
+  const site = fixture(t, 'sqlite');
+  const file = path.join(site.agentDataDirectory, 'orient.db');
+  const initial = new SqlitePersistence({ filePath: file });
+  try {
+    initial.db.run('INSERT INTO executions(execution_id,payload,updated_at) VALUES (?,?,?)',
+      ['a', JSON.stringify({ executionId: 'a', metadata: { tenantId: 'tenant-a' } }), '2026-01-01']);
+  } finally { initial.close(); }
+  const exec = DatabaseSync.prototype.exec;
+  t.mock.method(DatabaseSync.prototype, 'exec', function (statement) {
+    if (statement === 'VACUUM') throw new Error('private vacuum error fixture');
+    return exec.call(this, statement);
+  });
+
+  const result = await run({ ...site, ...authorize });
+  assert.equal(result.verified, true);
+  assert.deepEqual(result.maintenance, {
+    operation: 'VACUUM', tables: [], skipped: [{ table: 'executions', reason: 'vacuum failed' }]
+  });
+  assert.equal(fs.existsSync(path.join(site.agentDataDirectory, 'deletion-journal.json')), false);
+  assert.doesNotMatch(JSON.stringify(result), /private vacuum error fixture/);
+  assert.match(await site.actionAudit.export(), /data\.deletion\.completed/);
+  const verified = new DatabaseSync(file, { readOnly: true });
+  try { assert.equal(verified.prepare('SELECT COUNT(*) AS count FROM executions').get().count, 0); }
+  finally { verified.close(); }
+});
+
+test('owner-authenticated abort abandons malformed and oversized journals without touching user data', async t => {
+  const { abortUserDataDeletion } = require('../../../src/infrastructure/data-maintenance/user-data-deletion');
+  const { MAX_RAW_BYTES } = require('../../../src/infrastructure/backup/data-export-service');
+  const { runStartupRecoveryGate } = require('../../../src/infrastructure/backup/startup-recovery-gate');
+  for (const corrupt of ['{broken', '{"version":1}', 'oversized']) {
+    const site = fixture(t);
+    const userData = [{ executionId: 'a', metadata: { tenantId: 'tenant-a' } }];
+    site.write(site.agentDataDirectory, 'executions.json', userData);
+    const journal = path.join(site.agentDataDirectory, 'deletion-journal.json');
+    fs.writeFileSync(journal, corrupt, { mode: 0o600 });
+    if (corrupt === 'oversized') fs.truncateSync(journal, MAX_RAW_BYTES + 1);
+    const options = { ...site, confirmation: 'ABORT:DELETE', password };
+    await assert.rejects(abortUserDataDeletion({ ...options, password: 'wrong' }), { code: 'BACKUP_OWNER_PASSWORD_REJECTED' });
+    assert.ok(fs.existsSync(journal));
+    const result = await abortUserDataDeletion(options);
+    assert.equal(result.aborted, true);
+    assert.equal(result.journalCorrupt, true);
+    assert.equal(result.operationId, null);
+    assert.equal(fs.existsSync(journal), false);
+    assert.deepEqual(site.read(site.agentDataDirectory, 'executions.json'), userData);
+    assert.equal(site.read(site.ownerDataRoot, 'owner.json').sessions.length, 1);
+    assert.match(await site.actionAudit.export(), /data\.deletion\.aborted/);
+    assert.doesNotThrow(() => runStartupRecoveryGate(site));
+  }
+});

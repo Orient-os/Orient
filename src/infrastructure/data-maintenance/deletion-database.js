@@ -11,6 +11,10 @@ const postgresTables = [
   'workflows', 'executions', 'owner_chat_messages', 'owner_work_profiles', 'tenant_quota_limits'
 ];
 
+function skippedMaintenance(operation, tables, reason) {
+  return { operation, tables: [], skipped: tables.map(table => ({ table, reason })) };
+}
+
 function parse(value) {
   return readJson(Buffer.from(value ?? '{}'));
 }
@@ -99,10 +103,18 @@ function openSqlite(config, scope) {
       },
       commit(tables) {
         db.exec('COMMIT');
-        if (tables.length) db.exec('VACUUM');
+        let result = null;
+        if (tables.length) {
+          try {
+            db.exec('VACUUM');
+            result = { operation: 'VACUUM', tables, skipped: [] };
+          } catch {
+            result = skippedMaintenance('VACUUM', tables, 'vacuum failed');
+          }
+        }
         const checkpoint = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
         if (checkpoint.busy) fail('DATA_DELETE_DATABASE_BUSY', 'SQLite could not checkpoint its write-ahead log');
-        return tables.length ? { operation: 'VACUUM', tables, skipped: [] } : null;
+        return result;
       },
       close() { db.close(); }
     };
@@ -160,17 +172,22 @@ async function openPostgres(config, scope) {
       async commit(tables) {
         await client.query('COMMIT');
         if (!tables.length) return null;
-        const { rows: [server] } = await client.query("SELECT current_setting('server_version_num')::int AS version");
-        const maintain = server.version >= 170000 ? " OR pg_catalog.has_table_privilege(c.oid, 'MAINTAIN')" : '';
-        const { rows } = await client.query(
-          "SELECT c.relname AS name FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace " +
-          "WHERE n.nspname='public' AND c.relname=ANY($1) AND (pg_catalog.pg_has_role(c.relowner, 'USAGE')" + maintain + ')',
-          [tables]
-        );
-        const permitted = new Set(rows.map(row => row.name));
+        let permitted;
+        try {
+          const { rows: [server] } = await client.query("SELECT current_setting('server_version_num')::int AS version");
+          const maintain = server.version >= 170000 ? " OR pg_catalog.has_table_privilege(c.oid, 'MAINTAIN')" : '';
+          const { rows } = await client.query(
+            "SELECT c.relname AS name FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace " +
+            "WHERE n.nspname='public' AND c.relname=ANY($1) AND (pg_catalog.pg_has_role(c.relowner, 'USAGE')" + maintain + ')',
+            [tables]
+          );
+          await client.query("SET lock_timeout='2s'");
+          permitted = new Set(rows.map(row => row.name));
+        } catch {
+          return skippedMaintenance('VACUUM ANALYZE', tables, 'maintenance setup failed');
+        }
         const completed = [];
         const skipped = [];
-        await client.query("SET lock_timeout='2s'");
         for (const table of tables) {
           if (!permitted.has(table)) {
             skipped.push({ table, reason: 'insufficient maintenance privileges' });
@@ -181,8 +198,9 @@ async function openPostgres(config, scope) {
             await client.query('VACUUM ANALYZE public.' + table);
             completed.push(table);
           } catch (error) {
-            if (!['42501', '55P03'].includes(error.code)) throw error;
-            skipped.push({ table, reason: error.code === '42501' ? 'insufficient maintenance privileges' : 'table busy' });
+            const reason = error.code === '42501' ? 'insufficient maintenance privileges' :
+              (error.code === '55P03' ? 'table busy' : 'vacuum failed');
+            skipped.push({ table, reason });
           }
         }
         return { operation: 'VACUUM ANALYZE', tables: completed, skipped };

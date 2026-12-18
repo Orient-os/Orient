@@ -4,9 +4,9 @@ const { URL } = require('url');
 
 const AppError = require('../../core/errors/AppError');
 const logger = require('../../core/logging/logger');
-const { PASSWORD_POLICY_MESSAGE } = require('../../core/security/password-policy');
 const { createAccessAuditEvent } = require('../../core/security/access-audit-event');
 const { createPersistencePrincipal } = require('../../core/security/persistence-principal');
+const { PASSWORD_POLICY_MESSAGE } = require('../../core/security/password-policy');
 
 function readBody(req, maxBytes = 1024 * 1024) {
   return new Promise((resolve, reject) => {

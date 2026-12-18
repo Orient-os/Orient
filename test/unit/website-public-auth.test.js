@@ -196,7 +196,7 @@ test('a public user can change their password, rotate the active session, and no
 
   for (const rejected of ['fourteencharsx', '  PASSWORDPASSWORD  ']) {
     const response = await fetch(base + '/api/auth/password', {
-      method: 'POST', headers: { 'content-type': 'application/json', cookie: oldCookie },
+      method: 'POST', headers: { Origin: base, 'content-type': 'application/json', cookie: oldCookie },
       body: JSON.stringify({ currentPassword: oldPassword, password: rejected, confirmPassword: rejected })
     });
     assert.equal(response.status, 400);

@@ -17,6 +17,8 @@ Do not put either value in source code, a checked-in `.env` file, GitHub issues 
 
 First-run startup rejects a missing or common bootstrap password and any password shorter than 15 characters, including the legacy 10-digit value. Update older deployment scripts, CI jobs and secret configuration that generate or supply a 10-digit value. Generate at least 15 characters, for example with `node -p 'require("node:crypto").randomBytes(24).toString("base64url")'`, and supply the result as a protected secret. Once the owner state file exists, the bootstrap secret is no longer used to authenticate; changing the environment variable does not rotate an existing owner password.
 
+The separate Runtime `OwnerAuthService` requires at least 16 characters when configured with `ORIENT_OWNER_PASSWORD`. The canonical account bootstrap setting `ORIENT_OWNER_BOOTSTRAP_PASSWORD` uses the 15-character account policy.
+
 ## First sign-in and rotation
 
 1. Open the ordinary ORIENT sign-in page.

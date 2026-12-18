@@ -36,7 +36,12 @@ class OwnerAuthService {
     stateFile = null,
     now = () => Date.now()
   } = {}) {
-    if (typeof password !== 'string') throw new TypeError('ORIENT_OWNER_PASSWORD must be a string');
+    if (password && (typeof password !== 'string' || password.length < 16)) {
+      throw Object.assign(
+        new Error('ORIENT_OWNER_PASSWORD must be at least 16 characters'),
+        { code: 'OWNER_PASSWORD_TOO_WEAK' }
+      );
+    }
     this.enabled = Boolean(password);
     if (!Number.isSafeInteger(sessionTtlMs) || sessionTtlMs < 1000 || sessionTtlMs > 24 * 60 * 60 * 1000) {
       throw new RangeError('sessionTtlMs must be from 1000 ms to 24 hours');

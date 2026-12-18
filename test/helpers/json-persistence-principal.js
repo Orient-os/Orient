@@ -16,6 +16,9 @@ function withJsonPrincipal(repository, persistencePrincipal) {
     get(target, property, receiver) {
       const method = Reflect.get(target, property, receiver);
       if (typeof method !== 'function') return method;
+      if (['withLock', 'read', 'readRaw', 'write', 'normalize'].includes(property)) {
+        return method.bind(target);
+      }
       return (...args) => {
         if (property === 'recordDecision') {
           return method.apply(target, [...args.slice(0, 4), persistencePrincipal]);

@@ -7,7 +7,7 @@ const ensurePrivateStorageDirectory = require('../../infrastructure/filesystem/p
 
 const TOKEN = /^[A-Za-z0-9_-]{40,100}$/;
 const HASH = /^(?:[a-f0-9]{128}:[a-f0-9]{32}|legacy:[a-f0-9]{128}:[a-f0-9]{32})$/;
-const MIN_PASSWORD = 14;
+const { isAllowedNewPassword } = require('./password-policy');
 const MAX_OWNER_STATE_FILE_BYTES = 2 * 1024 * 1024;
 const DEFAULT_OWNER_EMAIL = 'owner@example.com';
 function normalizeEmail(value) { return typeof value === 'string' ? value.trim().toLowerCase() : ''; }
@@ -83,7 +83,11 @@ class OwnerIdentityService {
     }]));
     if (!this.state) {
       const secret = bootstrapPassword || crypto.randomBytes(24).toString('base64url');
-      if (typeof secret !== 'string' || secret.length > 1024 || (!/^\d{10}$/.test(secret) && secret.length < MIN_PASSWORD)) throw new RangeError('Bootstrap password must be exactly 10 digits or at least 14 characters');
+      if (!isAllowedNewPassword(secret)) {
+        throw Object.assign(new RangeError('Bootstrap password does not meet the password policy'), {
+          code: 'OWNER_PASSWORD_POLICY_REJECTED'
+        });
+      }
       this.state = { version: 1, username: 'Admin', email: this.ownerEmail, passwordHash: passwordHash(secret), mustChangePassword: true, sessions: [], loginFailures: [] };
       this._bootstrapPassword = secret;
       this.createdBootstrap = true;
@@ -531,7 +535,7 @@ class OwnerIdentityService {
 
   async changePassword({ token, password, confirmPassword } = {}) {
     if (!this.authenticate(token)) return { ok: false, code: 'OWNER_AUTH_REQUIRED' };
-    if (typeof password !== 'string' || password.length < MIN_PASSWORD || password.length > 1024) return { ok: false, code: 'OWNER_PASSWORD_POLICY_REJECTED' };
+    if (!isAllowedNewPassword(password)) return { ok: false, code: 'OWNER_PASSWORD_POLICY_REJECTED' };
     if (password !== confirmPassword) return { ok: false, code: 'OWNER_PASSWORD_CONFIRMATION_MISMATCH' };
     if (matches(password, this.state.passwordHash)) return { ok: false, code: 'OWNER_PASSWORD_REUSE_REJECTED' };
     const previous = this.sessions;

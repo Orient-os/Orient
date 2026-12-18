@@ -18,7 +18,7 @@ npm run check:syntax
 
 ## 2. Start the integrated local application
 
-Choose a unique local bootstrap password of at least 14 characters. Do not reuse a real account password or commit this value.
+Choose a unique local bootstrap password of at least 15 characters. Do not reuse a real account password or commit this value.
 
 Linux, macOS, or Termux:
 

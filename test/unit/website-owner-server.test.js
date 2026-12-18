@@ -24,7 +24,7 @@ test('owner first-run login forces password replacement and persists only a pass
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-owner-auth-'));
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
   const bootstrap = ['temporary', 'owner', 'test', 'password'].join('-');
-  const permanent = ['permanent', 'owner', 'test', 'password'].join('-');
+  const permanent = '  smooth pebble';
   let instance = createOwnerServer({ dataDir, bootstrapPassword: bootstrap, log: () => {} });
   let base = await listen(instance.server);
   t.after(async () => close(instance.server));
@@ -90,4 +90,14 @@ test('owner first-run login forces password replacement and persists only a pass
   } finally {
     await close(instance.server);
   }
+});
+
+test('first-run owner setup rejects a legacy ten-digit bootstrap password', t => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-owner-bootstrap-'));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  assert.throws(
+    () => createOwnerServer({ dataDir, bootstrapPassword: '3917284056', log: () => {} }),
+    { code: 'OWNER_PASSWORD_POLICY_REJECTED' }
+  );
+  assert.equal(fs.existsSync(path.join(dataDir, 'owner.json')), false);
 });

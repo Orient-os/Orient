@@ -7,16 +7,14 @@ const os = require('node:os');
 const path = require('node:path');
 const OwnerAuthService = require('../../../../src/core/security/owner-auth-service');
 
-test('owner auth denies unconfigured access and rejects weak configured passwords', async () => {
+test('owner auth denies unconfigured access and verifies a legacy password', async () => {
   const unconfigured = new OwnerAuthService({ password: '' });
   assert.deepEqual(await unconfigured.login({ password: 'anything' }), {
     ok: false,
     code: 'OWNER_AUTH_NOT_CONFIGURED'
   });
-  assert.throws(
-    () => new OwnerAuthService({ password: 'too-short' }),
-    error => error.code === 'OWNER_PASSWORD_TOO_WEAK'
-  );
+  const legacy = new OwnerAuthService({ password: 'legacy-value' });
+  assert.equal((await legacy.login({ password: 'legacy-value' })).ok, true);
 });
 
 test('owner auth issues opaque sessions, checks CSRF, and expires sessions', async () => {

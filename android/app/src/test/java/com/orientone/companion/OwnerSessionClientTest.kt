@@ -165,7 +165,12 @@ class OwnerSessionClientTest {
                 "/owner/password" -> {
                     changeCookie.set(exchange.requestHeaders.getFirst("Cookie"))
                     changeCsrf.set(exchange.requestHeaders.getFirst("X-ORIENT-CSRF"))
-                    changeBody.set(exchange.requestBody.bufferedReader().readText())
+                    val requestBody = exchange.requestBody.bufferedReader().readText()
+                    if (org.json.JSONObject(requestBody).getString("password") == "short") {
+                        respond(exchange, 400, """{"code":"OWNER_PASSWORD_POLICY_REJECTED"}""")
+                        return@startServer
+                    }
+                    changeBody.set(requestBody)
                     respond(
                         exchange,
                         200,
@@ -189,9 +194,11 @@ class OwnerSessionClientTest {
             assertTrue(client.isAuthenticated)
             assertTrue(client.mustChangePassword)
             assertTrue(loginPassword.get()?.contains("0123456789") == true && loginPassword.get()?.contains("owner@example.com") == true)
-            assertThrows(IllegalArgumentException::class.java) {
+            val policyError = assertThrows(OwnerApiException::class.java) {
                 runBlocking { client.changePassword("short", "short") }
             }
+            assertEquals("OWNER_PASSWORD_POLICY_REJECTED", policyError.errorCode)
+            assertTrue(client.mustChangePassword)
 
             runBlocking { client.changePassword("A-secure-password-2026", "A-secure-password-2026") }
             assertFalse(client.mustChangePassword)

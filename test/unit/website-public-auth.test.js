@@ -185,14 +185,22 @@ test('a public user can change their password, rotate the active session, and no
   const instance = createOwnerServer({ dataDir, bootstrapPassword: 'temporary-owner-password-9F!x', log: () => {} });
   const base = await listen(instance.server);
   t.after(() => close(instance.server));
-  const oldPassword = 'original-public-password-123';
-  const newPassword = 'replacement-public-password-456';
+  const oldPassword = '  violet shrub ';
+  const newPassword = '  cedar branch ';
   const registered = await fetch(base + '/api/auth/register', {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ username: 'password_user', password: oldPassword })
   });
   assert.equal(registered.status, 201);
   const oldCookie = registered.headers.get('set-cookie').split(';')[0];
+
+  for (const rejected of ['fourteencharsx', '  PASSWORDPASSWORD  ']) {
+    const response = await fetch(base + '/api/auth/password', {
+      method: 'POST', headers: { 'content-type': 'application/json', cookie: oldCookie },
+      body: JSON.stringify({ currentPassword: oldPassword, password: rejected, confirmPassword: rejected })
+    });
+    assert.equal(response.status, 400);
+  }
 
   const badChange = await fetch(base + '/api/auth/password', {
     method: 'POST', headers: { 'content-type': 'application/json', cookie: oldCookie },

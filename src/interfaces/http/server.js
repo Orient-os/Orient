@@ -4,64 +4,7 @@ const { URL } = require('url');
 
 const AppError = require('../../core/errors/AppError');
 const logger = require('../../core/logging/logger');
-const { createAccessAuditEvent } = require('../../core/security/access-audit-event');
-const { createPersistencePrincipal } = require('../../core/security/persistence-principal');
-
-function readBody(req, maxBytes = 1024 * 1024) {
-  return new Promise((resolve, reject) => {
-    let body = '';
-    let size = 0;
-
-    req.on('data', chunk => {
-      size += chunk.length;
-
-      if (size > maxBytes) {
-        reject(
-          new AppError(
-            'Request body too large',
-            413,
-            'REQUEST_TOO_LARGE'
-          )
-        );
-
-        req.destroy();
-        return;
-      }
-
-      body += chunk.toString();
-    });
-
-    req.on('end', () => resolve(body));
-
-    req.on('error', reject);
-  });
-}
-
-
-function parseCookies(header = '') {
-  const cookies = Object.create(null);
-  for (const part of String(header).split(';')) {
-    const index = part.indexOf('=');
-    if (index <= 0) continue;
-    const name = part.slice(0, index).trim();
-    const value = part.slice(index + 1).trim();
-    if (/^[A-Za-z0-9_-]{1,80}$/.test(name)) cookies[name] = value;
-  }
-  return cookies;
-}
-
-function sendJson(res, statusCode, payload, extraHeaders = {}) {
-  res.writeHead(statusCode, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-    'Pragma': 'no-cache',
-    'X-Content-Type-Options': 'nosniff',
-    'Referrer-Policy': 'no-referrer',
-    ...extraHeaders
-  });
-  res.end(JSON.stringify(payload));
-}
-
+const { PASSWORD_POLICY_MESSAGE } = require('../../core/security/password-policy');
 function isSameOrigin(req) {
   const origin = req.headers.origin;
   const host = req.headers.host;
@@ -330,7 +273,7 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
           if (!result.ok) {
             const status = result.code === 'OWNER_AUTH_REQUIRED' ? 401 :
               ['OWNER_PASSWORD_POLICY_REJECTED', 'OWNER_PASSWORD_CONFIRMATION_MISMATCH', 'OWNER_PASSWORD_REUSE_REJECTED'].includes(result.code) ? 400 : 500;
-            sendJson(res, status, { ok: false, code: result.code, message: 'تعذر تغيير كلمة المرور.' });
+            sendJson(res, status, { ok: false, code: result.code, message: result.code === 'OWNER_PASSWORD_POLICY_REJECTED' ? PASSWORD_POLICY_MESSAGE : 'تعذر تغيير كلمة المرور.' });
             return;
           }
           const secure = req.socket?.encrypted ? '; Secure' : '';

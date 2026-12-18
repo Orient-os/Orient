@@ -224,3 +224,29 @@ test('durable mission event creation applies the shared policy before SQLite or 
   assert.equal(running.data.tenantId, 'local');
   assert.equal(Object.hasOwn(running.data, 'secret'), false);
 });
+
+test('reconciliation events omit duplicate input and redact errors while replay retains the mission input', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-minimized-mission-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const events = new EventRepository(path.join(dir, 'events.json'));
+  const sink = new DurableMissionEventSink({ eventRepository: events });
+  const mission = instance();
+  mission.input = { text: 'input needed to resume' };
+  await sink.recordCreated(mission, scope);
+  mission.transition('QUEUED');
+  mission.transition('RUNNING');
+  mission.markStepRunning('work');
+  mission.markStepFailed('work', Object.assign(new Error('private tool payload'), { code: 'TOOL_TIMEOUT' }));
+  await sink.recordSnapshot(mission, 'workflow_reconciliation', scope);
+
+  const [created, replacement] = events.findByAggregateId(mission.workflowId, scope);
+  assert.deepEqual(created.data.input, mission.input);
+  assert.equal(Object.hasOwn(replacement.data.snapshot, 'input'), false);
+  assert.doesNotMatch(JSON.stringify(replacement.data), /private tool payload/);
+
+  const restored = await sink.reconstruct(mission.workflowId, mission.tenantId, scope);
+  assert.deepEqual(restored.input, mission.input);
+  assert.equal(restored.userId, persistencePrincipal.userId);
+  assert.equal(restored.steps.work.error.code, 'TOOL_TIMEOUT');
+  assert.equal(restored.steps.work.error.message, '[redacted]');
+});

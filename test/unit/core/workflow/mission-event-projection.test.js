@@ -191,3 +191,21 @@ test('mission projection reconstructs workflow.created after the shared event po
   assert.equal(restored.metadata.approvalBlocked, true);
   assert.equal(restored.metadata.approvalId, 'approval-policy');
 });
+
+test('legacy replacement input takes precedence over original workflow creation input', () => {
+  const events = stream();
+  events[0].data.input = { text: 'input from creation' };
+  const projection = new MissionEventProjection();
+  const snapshot = projection.rebuild(events).toJSON();
+  snapshot.input = { text: 'different input recorded by an older Runtime' };
+  events.push({
+    id: 'old-replacement',
+    aggregateId: 'wf-36',
+    sequence: 7,
+    type: 'workflow.snapshot.replaced',
+    timestamp: '2026-10-08T10:00:06.000Z',
+    data: { reason: 'workflow_reconciliation', snapshot }
+  });
+
+  assert.deepEqual(projection.rebuild(events).input, snapshot.input);
+});

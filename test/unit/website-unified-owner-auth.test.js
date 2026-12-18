@@ -21,12 +21,12 @@ async function listen(server) {
 test('the common sign-in endpoint authenticates the canonical owner email and keeps public users separate', async t => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-unified-owner-auth-'));
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-  const bootstrapPassword = String(crypto.randomInt(1000000000, 9999999999));
+  const bootstrapPassword = crypto.randomBytes(24).toString('base64url');
   const permanentPassword = crypto.randomBytes(24).toString('base64url') + '!A1';
   const ordinaryUserPassword = crypto.randomBytes(24).toString('base64url') + '!A1';
   const identity = new OwnerIdentityService({
     stateFile: path.join(dataDir, 'owner.json'),
-    ownerEmail: ' Elsaadani40@GMAIL.com ',
+    ownerEmail: ' OWNER@EXAMPLE.COM ',
     bootstrapPassword
   });
   const adapter = new OwnerIdentityRuntimeAdapter({ identity });
@@ -42,13 +42,13 @@ test('the common sign-in endpoint authenticates the canonical owner email and ke
 
   const wrongOwnerPassword = await fetch(base + '/api/auth/login', {
     method: 'POST', headers: { 'content-type': 'application/json', origin: base },
-    body: JSON.stringify({ identifier: 'elsaadani40@gmail.com', password: 'wrong-bootstrap-password' })
+    body: JSON.stringify({ identifier: 'owner@example.com', password: 'wrong-bootstrap-password' })
   });
   assert.equal(wrongOwnerPassword.status, 401);
 
   const ownerLogin = await fetch(base + '/api/auth/login', {
     method: 'POST', headers: { 'content-type': 'application/json', origin: base },
-    body: JSON.stringify({ identifier: '  ELSAADANI40@gmail.com ', password: bootstrapPassword })
+    body: JSON.stringify({ identifier: '  OWNER@EXAMPLE.COM ', password: bootstrapPassword })
   });
   assert.equal(ownerLogin.status, 200);
   const ownerData = await ownerLogin.json();
@@ -84,7 +84,7 @@ test('the common sign-in endpoint authenticates the canonical owner email and ke
 
   const registered = await fetch(base + '/api/auth/register', {
     method: 'POST', headers: { 'content-type': 'application/json', origin: base },
-    body: JSON.stringify({ username: 'elsaadani40', password: ordinaryUserPassword })
+    body: JSON.stringify({ username: 'ordinary-owner-name-fixture', password: ordinaryUserPassword })
   });
   assert.equal(registered.status, 201);
   const userCookie = registered.headers.get('set-cookie').split(';')[0];

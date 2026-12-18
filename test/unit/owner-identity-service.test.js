@@ -14,6 +14,17 @@ function fixture(t) {
   return { directory, stateFile: path.join(directory, 'owner.json') };
 }
 
+test('canonical owner first-run setup rejects the legacy ten-digit bootstrap password', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-owner-short-bootstrap-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const stateFile = path.join(root, 'owner.json');
+  assert.throws(
+    () => new OwnerIdentityService({ stateFile, bootstrapPassword: '3917284056' }),
+    { code: 'OWNER_PASSWORD_POLICY_REJECTED' }
+  );
+  assert.equal(fs.existsSync(stateFile), false);
+});
+
 test('owner identity bootstrap stores only a password hash and forces rotation', t => {
   const { directory, stateFile } = fixture(t);
   const temporary = 'temporary-owner-password-9F!x';
@@ -517,4 +528,20 @@ test('owner lockout key collision is preserved and not removed by a losing initi
   } finally { fs.openSync = originalOpen; }
   assert.equal(reserved, true);
   assert.equal(fs.readFileSync(keyFile, 'utf8'), 'owned by another writer');
+});
+
+test('owner identity keeps a stored email when no replacement is configured', t => {
+  const { stateFile } = fixture(t);
+  const previous = process.env.ORIENT_OWNER_EMAIL;
+  delete process.env.ORIENT_OWNER_EMAIL;
+  t.after(() => {
+    if (previous !== undefined) process.env.ORIENT_OWNER_EMAIL = previous;
+  });
+  new OwnerIdentityService({
+    stateFile,
+    ownerEmail: 'configured-owner@example.org',
+    bootstrapPassword: 'temporary-owner-fixture-password'
+  });
+  const resumed = new OwnerIdentityService({ stateFile });
+  assert.equal(resumed.status().email, 'configured-owner@example.org');
 });

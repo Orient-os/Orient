@@ -183,7 +183,7 @@ test('app.js production composition blocks external fetch without consent or key
         NODE_ENV: 'test',
         ORIENT_TEST_COMPOSITION: '1',
         ORIENT_TEST_SHUTDOWN_MARKER: marker,
-        ORIENT_OWNER_BOOTSTRAP_PASSWORD: '1234567890',
+        ORIENT_OWNER_BOOTSTRAP_PASSWORD: 'temporary-bootstrap-fixture',
         ORIENT_OWNER_EMAIL: 'integration@orient.invalid',
         ORIENT_PERSISTENCE: 'json',
         ORIENT_PERSISTENCE_PROFILE: 'local',

@@ -52,6 +52,7 @@ class OwnerSessionClientTest {
         val executionCookie = AtomicReference<String?>()
         val taskMethod = AtomicReference<String?>()
         val taskCookie = AtomicReference<String?>()
+        val taskCsrf = AtomicReference<String?>()
         val taskBody = AtomicReference<String?>()
         val logoutCsrf = AtomicReference<String?>()
         val logoutCookie = AtomicReference<String?>()
@@ -94,6 +95,7 @@ class OwnerSessionClientTest {
                 "/agent" -> {
                     taskMethod.set(exchange.requestMethod)
                     taskCookie.set(exchange.requestHeaders.getFirst("Cookie"))
+                    taskCsrf.set(exchange.requestHeaders.getFirst("X-ORIENT-CSRF"))
                     taskBody.set(exchange.requestBody.bufferedReader().readText())
                     taskRequests.incrementAndGet()
                     respond(exchange, 200, """{"status":"completed"}""")
@@ -110,7 +112,7 @@ class OwnerSessionClientTest {
 
         try {
             val client = OwnerSessionClient(server.address.port)
-            assertTrue(withApiDiagnostics("login") { runBlocking { client.login("elsaadani40@gmail.com", "0123456789") } }.contains("بنجاح"))
+            assertTrue(withApiDiagnostics("login") { runBlocking { client.login("owner@example.com", "0123456789") } }.contains("بنجاح"))
             assertTrue(client.isAuthenticated)
             assertTrue(withApiDiagnostics("fetchExecutions") { runBlocking { client.fetchExecutions() } }.contains("executions"))
             assertTrue(withApiDiagnostics("fetchTasks") { runBlocking { client.fetchTasks() } }.contains("\"apiVersion\": \"v1\""))
@@ -127,6 +129,7 @@ class OwnerSessionClientTest {
             assertTrue(executionCookie.get()?.startsWith("orient_owner_session=") == true)
             assertEquals("POST", taskMethod.get())
             assertTrue(taskCookie.get()?.startsWith("orient_owner_session=") == true)
+            assertEquals("csrf-test-token", taskCsrf.get())
             assertTrue(taskBody.get()?.contains("test task") == true)
             assertEquals("csrf-test-token", logoutCsrf.get())
             assertTrue(logoutCookie.get()?.startsWith("orient_owner_session=") == true)
@@ -165,7 +168,12 @@ class OwnerSessionClientTest {
                 "/owner/password" -> {
                     changeCookie.set(exchange.requestHeaders.getFirst("Cookie"))
                     changeCsrf.set(exchange.requestHeaders.getFirst("X-ORIENT-CSRF"))
-                    changeBody.set(exchange.requestBody.bufferedReader().readText())
+                    val requestBody = exchange.requestBody.bufferedReader().readText()
+                    if (org.json.JSONObject(requestBody).getString("password") == "short") {
+                        respond(exchange, 400, """{"code":"OWNER_PASSWORD_POLICY_REJECTED"}""")
+                        return@startServer
+                    }
+                    changeBody.set(requestBody)
                     respond(
                         exchange,
                         200,
@@ -185,13 +193,15 @@ class OwnerSessionClientTest {
 
         try {
             val client = OwnerSessionClient(server.address.port)
-            runBlocking { client.login("elsaadani40@gmail.com", "0123456789") }
+            runBlocking { client.login("owner@example.com", "0123456789") }
             assertTrue(client.isAuthenticated)
             assertTrue(client.mustChangePassword)
-            assertTrue(loginPassword.get()?.contains("0123456789") == true && loginPassword.get()?.contains("elsaadani40@gmail.com") == true)
-            assertThrows(IllegalArgumentException::class.java) {
+            assertTrue(loginPassword.get()?.contains("0123456789") == true && loginPassword.get()?.contains("owner@example.com") == true)
+            val policyError = assertThrows(OwnerApiException::class.java) {
                 runBlocking { client.changePassword("short", "short") }
             }
+            assertEquals("OWNER_PASSWORD_POLICY_REJECTED", policyError.errorCode)
+            assertTrue(client.mustChangePassword)
 
             runBlocking { client.changePassword("A-secure-password-2026", "A-secure-password-2026") }
             assertFalse(client.mustChangePassword)
@@ -224,7 +234,7 @@ class OwnerSessionClientTest {
 
         try {
             val client = OwnerSessionClient(server.address.port) { currentTime }
-            runBlocking { client.login("elsaadani40@gmail.com", "0123456789") }
+            runBlocking { client.login("owner@example.com", "0123456789") }
             assertTrue(client.isAuthenticated)
 
             currentTime = 1001L
@@ -253,7 +263,7 @@ class OwnerSessionClientTest {
         try {
             val client = OwnerSessionClient(server.address.port) { 2L }
             assertThrows(IllegalStateException::class.java) {
-                runBlocking { client.login("elsaadani40@gmail.com", "0123456789") }
+                runBlocking { client.login("owner@example.com", "0123456789") }
             }
             assertFalse(client.isAuthenticated)
         } finally {
@@ -269,7 +279,7 @@ class OwnerSessionClientTest {
 
         val client = OwnerSessionClient(port)
         assertThrows(IOException::class.java) {
-            runBlocking { client.login("elsaadani40@gmail.com", "0123456789") }
+            runBlocking { client.login("owner@example.com", "0123456789") }
         }
         assertFalse(client.isAuthenticated)
     }

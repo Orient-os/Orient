@@ -55,7 +55,7 @@ private fun OrientCompanionApp() {
     val scope = rememberCoroutineScope()
 
     var portText by remember { mutableStateOf("8080") }
-    var ownerEmail by remember { mutableStateOf("elsaadani40@gmail.com") }
+    var ownerEmail by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
     var confirmNewPassword by remember { mutableStateOf("") }
@@ -215,7 +215,7 @@ private fun OrientCompanionApp() {
                                     value = newPassword,
                                     onValueChange = { newPassword = it },
                                     modifier = Modifier.fillMaxWidth(),
-                                    label = { Text("كلمة المرور الجديدة (14 حرفًا على الأقل)") },
+                                    label = { Text("كلمة المرور الجديدة (15 حرفًا على الأقل)") },
                                     singleLine = true,
                                     visualTransformation = PasswordVisualTransformation(),
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -234,9 +234,7 @@ private fun OrientCompanionApp() {
                                 Button(
                                     onClick = {
                                         val activeClient = client ?: return@Button
-                                        if (newPassword.length < 14) {
-                                            statusText = "استخدم كلمة مرور لا تقل عن 14 حرفًا."
-                                        } else if (newPassword != confirmNewPassword) {
+                                        if (newPassword != confirmNewPassword) {
                                             statusText = "كلمتا المرور غير متطابقتين."
                                         } else {
                                             isBusy = true

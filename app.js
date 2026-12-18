@@ -212,15 +212,12 @@ const accessAuditRepository =
   );
 
 const ownerBootstrapPassword = process.env.ORIENT_OWNER_BOOTSTRAP_PASSWORD || process.env.ORIENT_OWNER_PASSWORD;
-const ownerEmail = (process.env.ORIENT_OWNER_EMAIL || 'elsaadani40@gmail.com').trim().toLowerCase();
+const ownerEmail = process.env.ORIENT_OWNER_EMAIL?.trim() || undefined;
 const ownerStateFile = path.join(websiteDataDir, 'owner.json');
 let ownerWorkProfileStore;
 let ownerChatConversationStore;
 if (!fs.existsSync(ownerStateFile) && !ownerBootstrapPassword) {
-  throw new Error('First-run owner setup requires ORIENT_OWNER_BOOTSTRAP_PASSWORD (exactly 10 digits). Set it in the protected environment before starting ORIENT.');
-}
-if (!fs.existsSync(ownerStateFile) && !/^\d{10}$/.test(ownerBootstrapPassword || '')) {
-  throw new Error('ORIENT_OWNER_BOOTSTRAP_PASSWORD must contain exactly 10 numeric digits for first-run setup.');
+  throw new Error('First-run owner setup requires ORIENT_OWNER_BOOTSTRAP_PASSWORD. Set it in the protected environment before starting ORIENT.');
 }
 const ownerIdentityService = new OwnerIdentityService({
   // Keep the website's established state path so legacy owner credentials and

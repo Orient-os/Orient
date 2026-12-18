@@ -24,7 +24,7 @@ test('owner first-run login forces password replacement and persists only a pass
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-owner-auth-'));
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
   const bootstrap = ['temporary', 'owner', 'test', 'password'].join('-');
-  const permanent = ['permanent', 'owner', 'test', 'password'].join('-');
+  const permanent = '  smooth pebble';
   let instance = createOwnerServer({ dataDir, bootstrapPassword: bootstrap, log: () => {} });
   let base = await listen(instance.server);
   t.after(async () => close(instance.server));
@@ -35,13 +35,13 @@ test('owner first-run login forces password replacement and persists only a pass
     assert.equal((await status.json()).passwordChangeRequired, true);
 
     const badLogin = await fetch(base + '/api/owner/login', {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', headers: { Origin: base, 'content-type': 'application/json' },
       body: JSON.stringify({ username: 'Admin', password: 'wrong-password' })
     });
     assert.equal(badLogin.status, 401);
 
     const login = await fetch(base + '/api/owner/login', {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', headers: { Origin: base, 'content-type': 'application/json' },
       body: JSON.stringify({ username: 'Admin', password: bootstrap })
     });
     assert.equal(login.status, 200);
@@ -50,13 +50,13 @@ test('owner first-run login forces password replacement and persists only a pass
     const cookie = login.headers.get('set-cookie').split(';')[0];
 
     const shortPassword = await fetch(base + '/api/owner/password', {
-      method: 'POST', headers: { 'content-type': 'application/json', cookie },
+      method: 'POST', headers: { Origin: base, 'content-type': 'application/json', cookie },
       body: JSON.stringify({ password: 'short', confirmPassword: 'short' })
     });
     assert.equal(shortPassword.status, 400);
 
     const changed = await fetch(base + '/api/owner/password', {
-      method: 'POST', headers: { 'content-type': 'application/json', cookie },
+      method: 'POST', headers: { Origin: base, 'content-type': 'application/json', cookie },
       body: JSON.stringify({ password: permanent, confirmPassword: permanent })
     });
     assert.equal(changed.status, 200);
@@ -76,18 +76,28 @@ test('owner first-run login forces password replacement and persists only a pass
     base = await listen(instance.server);
 
     const restartLogin = await fetch(base + '/api/owner/login', {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', headers: { Origin: base, 'content-type': 'application/json' },
       body: JSON.stringify({ username: 'Admin', password: permanent })
     });
     assert.equal(restartLogin.status, 200);
     assert.equal((await restartLogin.json()).passwordChangeRequired, false);
 
     const bootstrapRejected = await fetch(base + '/api/owner/login', {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', headers: { Origin: base, 'content-type': 'application/json' },
       body: JSON.stringify({ username: 'Admin', password: bootstrap })
     });
     assert.equal(bootstrapRejected.status, 401);
   } finally {
     await close(instance.server);
   }
+});
+
+test('first-run owner setup rejects a legacy ten-digit bootstrap password', t => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-owner-bootstrap-'));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  assert.throws(
+    () => createOwnerServer({ dataDir, bootstrapPassword: '3917284056', log: () => {} }),
+    { code: 'OWNER_PASSWORD_POLICY_REJECTED' }
+  );
+  assert.equal(fs.existsSync(path.join(dataDir, 'owner.json')), false);
 });

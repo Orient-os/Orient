@@ -80,7 +80,6 @@ internal class OwnerSessionClient(
     }
 
     suspend fun changePassword(password: String, confirmPassword: String): String = withContext(Dispatchers.IO) {
-        require(password.length in 14..1024) { "كلمة المرور الجديدة يجب ألا تقل عن 14 حرفًا." }
         require(password == confirmPassword) { "كلمتا المرور غير متطابقتين." }
         val response = request(
             method = "POST",
@@ -156,7 +155,8 @@ internal class OwnerSessionClient(
         val response = request(
             method = "POST",
             path = "/agent",
-            body = JSONObject().put("input", clean).toString()
+            body = JSONObject().put("input", clean).toString(),
+            includeCsrf = true
         )
         prettyJson(response.body)
     }

@@ -12,7 +12,7 @@
 <div class="tabs" id="tabs"><button class="tab active" id="loginTab" type="button">تسجيل الدخول</button><button class="tab" id="registerTab" type="button">إنشاء حساب</button></div>
 <form id="authForm"><label for="username" id="identifierLabel">البريد الإلكتروني أو اسم المستخدم</label><input id="username" name="username" autocomplete="username" minlength="3" maxlength="254" required>
 <label for="password">كلمة المرور</label><input id="password" name="password" type="password" autocomplete="current-password" required>
-<div id="confirmWrap" hidden><label for="confirmPassword">تأكيد كلمة المرور</label><input id="confirmPassword" type="password" autocomplete="new-password" minlength="12"></div>
+<div id="confirmWrap" hidden><label for="confirmPassword">تأكيد كلمة المرور</label><input id="confirmPassword" type="password" autocomplete="new-password"></div>
 <button class="button" id="submit" type="submit">تسجيل الدخول</button></form><div id="message" class="message" role="status"></div>
 <p class="hint" id="hint">الحساب العادي لا يملك صلاحيات إدارة الموقع.</p></section><a class="back" href="/">العودة إلى الموقع ←</a></main>
 <script>
@@ -20,7 +20,7 @@
 function render(){const register=mode==='register';$('tabs').hidden=false;$('identifierLabel').textContent=register?'اسم المستخدم':'البريد الإلكتروني أو اسم المستخدم';$('loginTab').classList.toggle('active',mode==='login');$('registerTab').classList.toggle('active',register);$('eyebrow').textContent='YOUR ORIENT ACCOUNT · حسابك';$('heading').textContent=register?'إنشاء حساب جديد':'مرحبًا بك في ORIENT';$('intro').textContent=register?'أنشئ حسابًا شخصيًا للبدء.':'سجّل الدخول بالبريد الإلكتروني أو اسم المستخدم لمتابعة تجربتك.';$('confirmWrap').hidden=!register;$('confirmPassword').required=register;$('submit').textContent=register?'إنشاء الحساب':'تسجيل الدخول';$('hint').textContent='تظهر صلاحيات المالك تلقائيًا بعد التحقق من حسابه. الحسابات العادية لا تحصل على صلاحيات إدارية.';$('message').className='message';$('message').textContent=''}
 function fail(text){$('message').textContent=text;$('message').className='message show'}
 $('loginTab').onclick=()=>{mode='login';render()};$('registerTab').onclick=()=>{mode='register';render()};
-$('authForm').addEventListener('submit',async e=>{e.preventDefault();const btn=$('submit');btn.disabled=true;try{const username=$('username').value.trim(),password=$('password').value;let endpoint,body;if(mode==='register'){if(password.length<12)throw Error('استخدم كلمة مرور لا تقل عن 12 حرفًا.');if(password!==$('confirmPassword').value)throw Error('كلمتا المرور غير متطابقتين.');endpoint='/api/auth/register';body={username,password}}else{endpoint='/api/auth/login';body={identifier:username,password}}
+$('authForm').addEventListener('submit',async e=>{e.preventDefault();const btn=$('submit');btn.disabled=true;try{const username=$('username').value.trim(),password=$('password').value;let endpoint,body;if(mode==='register'){if(password!==$('confirmPassword').value)throw Error('كلمتا المرور غير متطابقتين.');endpoint='/api/auth/register';body={username,password}}else{endpoint='/api/auth/login';body={identifier:username,password}}
 const r=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify(body)});const data=await r.json().catch(()=>({}));if(!r.ok)throw Error(data.error||'تعذر إكمال الطلب.');location.href='/account';}catch(err){fail(err.message||'تعذر الاتصال بالخادم.')}finally{btn.disabled=false}});
 render();
 })();

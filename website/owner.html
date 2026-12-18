@@ -27,10 +27,10 @@
     <section id="changeView" class="hidden">
       <span class="badge">خطوة إلزامية · FIRST SIGN-IN</span>
       <h1>أنشئ كلمة مرورك الخاصة</h1>
-      <p class="muted">لن يُسمح بالمتابعة قبل حفظ كلمة مرور جديدة. استخدم 14 حرفًا على الأقل، ولا تشاركها مع أحد.</p>
+      <p class="muted">لن يُسمح بالمتابعة قبل حفظ كلمة مرور جديدة. استخدم 15 حرفًا على الأقل، ولا تشاركها مع أحد.</p>
       <form id="changeForm">
-        <label for="newPassword">كلمة المرور الجديدة</label><input id="newPassword" type="password" autocomplete="new-password" minlength="14" required>
-        <label for="confirmPassword">تأكيد كلمة المرور</label><input id="confirmPassword" type="password" autocomplete="new-password" minlength="14" required>
+        <label for="newPassword">كلمة المرور الجديدة</label><input id="newPassword" type="password" autocomplete="new-password" required>
+        <label for="confirmPassword">تأكيد كلمة المرور</label><input id="confirmPassword" type="password" autocomplete="new-password" required>
         <button class="button" type="submit">حفظ كلمة المرور والمتابعة</button>
       </form>
     </section>
@@ -73,7 +73,7 @@
  });
  $('changeForm').addEventListener('submit',async event=>{
    event.preventDefault();const password=$('newPassword').value;const confirmPassword=$('confirmPassword').value;
-   if(password.length<14){message('كلمة المرور يجب أن تكون 14 حرفًا على الأقل.');return}
+
    if(password!==confirmPassword){message('كلمتا المرور غير متطابقتين.');return}
    const button=$('changeForm').querySelector('button');button.disabled=true;
    try{const data=await api('/api/owner/password',{password,confirmPassword});csrfToken=data.csrfToken||'';$('newPassword').value='';$('confirmPassword').value='';location.href='/dashboard.html'}

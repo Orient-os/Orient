@@ -2,15 +2,15 @@
 
 ## Local setup
 
-The owner console has no default password. In the unified application, configure `ORIENT_OWNER_EMAIL` and `ORIENT_OWNER_BOOTSTRAP_PASSWORD` in the protected environment before first start. The bootstrap password must be exactly 10 ASCII digits and is used only for the first owner sign-in. After sign-in, change it to a permanent password of at least 14 characters from the shared account workspace. Never commit either value, put them in source files, or send them in chat.
+The owner console has no default password. In the unified application, configure `ORIENT_OWNER_EMAIL` and `ORIENT_OWNER_BOOTSTRAP_PASSWORD` in the protected environment before first start. The bootstrap password must be at least 15 characters and is used only for the first owner sign-in. After sign-in, change it to a permanent password of at least 15 characters from the shared account workspace. Never commit either value, put them in source files, or send them in chat.
 
 For local first-run setup, load the bootstrap value from a protected local secret store or enter it into the shell without echoing it or placing it in shell history. Do not add it to a checked-in `.env` file. Production deployments must use the platform's encrypted environment settings.
 
 ```bash
-read -rsp "ORIENT bootstrap password (10 digits): " ORIENT_OWNER_BOOTSTRAP_PASSWORD
+read -rsp "ORIENT bootstrap password (15 characters minimum): " ORIENT_OWNER_BOOTSTRAP_PASSWORD
 printf '\n'
 export ORIENT_OWNER_BOOTSTRAP_PASSWORD
-export ORIENT_OWNER_EMAIL="elsaadani40@gmail.com"
+export ORIENT_OWNER_EMAIL="owner@example.com"
 npm start
 ```
 

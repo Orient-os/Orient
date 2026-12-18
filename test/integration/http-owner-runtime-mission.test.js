@@ -272,7 +272,7 @@ test('authenticated dashboard request completes a harmless mission through the r
 
   const response = await fetch(origin + '/agent', {
     method: 'POST',
-    headers: { 'content-type': 'application/json', Origin: origin, Cookie: cookie },
+    headers: { 'content-type': 'application/json', Origin: origin, Cookie: cookie, 'x-orient-csrf': loginPayload.csrfToken },
     body: JSON.stringify({ input: 'افحص المشروع' })
   });
   assert.equal(response.status, 200);
@@ -298,6 +298,7 @@ test('authenticated dashboard request completes a harmless mission through the r
     'content-type': 'application/json',
     Origin: origin,
     Cookie: cookie,
+    'x-orient-csrf': loginPayload.csrfToken,
     'Idempotency-Key': 'owner-runtime-task-key-0001'
   };
   const taskResponse = await fetch(origin + '/api/v1/tasks', {
@@ -328,7 +329,8 @@ test('authenticated dashboard request completes a harmless mission through the r
     headers: {
       'content-type': 'application/json',
       Origin: origin,
-      Cookie: cookie
+      Cookie: cookie,
+      'x-orient-csrf': loginPayload.csrfToken
     },
     body: JSON.stringify({
       input: 'افحص المشروع',

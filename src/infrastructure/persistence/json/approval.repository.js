@@ -266,6 +266,9 @@ class ApprovalRepository {
 
 
   async consume(approvalId, usedAt, tenantId = null, persistencePrincipal = null) {
+    if (persistencePrincipal && !persistencePrincipal.userId && persistencePrincipal.persistencePrincipal) {
+      persistencePrincipal = persistencePrincipal.persistencePrincipal;
+    }
     const principal = assertUserPersistencePrincipal(persistencePrincipal);
     if (!approvalId) return false;
 

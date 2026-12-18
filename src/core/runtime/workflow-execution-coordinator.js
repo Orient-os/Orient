@@ -287,7 +287,11 @@ class WorkflowExecutionCoordinator {
         }
       } else {
         this.scheduler.enqueue(instance, { priority, deadlineAt });
-        if (this.workflowRepository?.save) await this.workflowRepository.save(instance, this.tenantId);
+        if (this.workflowRepository?.save) {
+          await this.workflowRepository.save(instance, this.tenantId, {
+            ...(persistencePrincipal ? { persistencePrincipal } : {})
+          });
+        }
       }
     }
 
@@ -304,7 +308,8 @@ class WorkflowExecutionCoordinator {
 
         if (this.workflowRepository?.save) {
           await this.workflowRepository.save(instance, this.tenantId, {
-            workerPrincipal: event.workerPrincipal || null
+            workerPrincipal: event.workerPrincipal || null,
+            ...(persistencePrincipal ? { persistencePrincipal } : {})
           });
         }
         if (this.persistence?.events?.append) {
@@ -314,7 +319,10 @@ class WorkflowExecutionCoordinator {
             executionId: instance.workflowId,
             timestamp: event.timestamp || new Date().toISOString(),
             data: applyEventDataPolicy(event.type, { ...(event.payload || event), tenantId: this.tenantId })
-          }, { tenantId: this.tenantId });
+          }, {
+            tenantId: this.tenantId,
+            ...(persistencePrincipal ? { persistencePrincipal } : {})
+          });
         }
         return null;
       },

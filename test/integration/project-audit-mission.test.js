@@ -278,14 +278,14 @@ test('high-risk project execution requires a real approval, then executes throug
     tenantId: challenge.tenantId
   });
 
-  const resumed = await runtime.resume(challenge.executionId, { approval });
+  const resumed = await runtime.resume(challenge.executionId, { approval }, null, testExecutionOptions(runtime).persistencePrincipal);
   assert.equal(resumed.resumed, true);
   assert.equal(resumed.result.status, 'verified');
   assert.equal(resumed.result.verification.status, 'passed');
   assert.equal(resumed.result.verification.definitionOfDoneSatisfied, true);
   assert.equal(JSON.parse(fs.readFileSync(manifestPath, 'utf8')).scripts.test, 'node --test');
 
-  const replay = await runtime.resume(challenge.executionId, { approval });
+  const replay = await runtime.resume(challenge.executionId, { approval }, null, testExecutionOptions(runtime).persistencePrincipal);
   assert.equal(replay.resumed, false);
   assert.equal(replay.reason, 'execution_already_terminal');
 

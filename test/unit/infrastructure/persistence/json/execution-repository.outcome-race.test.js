@@ -7,10 +7,14 @@ const os = require('os');
 const path = require('path');
 
 const ExecutionRepository = require('../../../../../src/infrastructure/persistence/json/execution.repository');
+const { withJsonPrincipal, jsonPrincipal } = require('../../../../helpers/json-persistence-principal');
 
 test('durable cancellation wins a terminal completion race', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-outcome-'));
-  const repository = new ExecutionRepository(path.join(dir, 'executions.json'));
+  const repository = withJsonPrincipal(
+    new ExecutionRepository(path.join(dir, 'executions.json')),
+    jsonPrincipal()
+  );
 
   repository.insert({
     executionId: 'exec-race',

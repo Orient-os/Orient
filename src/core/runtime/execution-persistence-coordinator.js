@@ -25,7 +25,8 @@ class ExecutionPersistenceCoordinator {
       ...event,
       data: {
         ...(event.data || {}),
-        tenantId: context.tenantId
+        tenantId: context.tenantId,
+        userId: event.data?.userId ?? context.userId
       }
     }));
 
@@ -84,7 +85,8 @@ class ExecutionPersistenceCoordinator {
       ...event,
       data: {
         ...(event.data || {}),
-        tenantId: context.tenantId
+        tenantId: context.tenantId,
+        userId: event.data?.userId ?? context.userId
       }
     }));
 
@@ -134,7 +136,8 @@ class ExecutionPersistenceCoordinator {
       ...event,
       data: {
         ...(event.data || {}),
-        tenantId: context.tenantId
+        tenantId: context.tenantId,
+        userId: event.data?.userId ?? context.userId
       }
     }));
 

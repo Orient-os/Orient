@@ -106,6 +106,19 @@ function parseArgs(argv) {
     return { command: 'memory-journal-recover', confirmation: rest[2], reason: rest[4] };
   }
   if (command === 'inspect' && rest.length === 0) return { command };
+  if (command === 'reassign' && rest.length === 8 &&
+      rest[0] && rest[1] && rest[2] && rest[3] && rest[4] === '--confirm' &&
+      rest[5] && rest[6] === '--reason' && rest[7]) {
+    return {
+      command: 'json-reassign',
+      kind: rest[0],
+      filePath: rest[1],
+      recordId: rest[2],
+      targetUserId: rest[3],
+      confirmation: rest[5],
+      reason: rest[7]
+    };
+  }
   if (command === 'restore' && rest[0] === 'inspect') {
     if (rest.length === 2 && rest[1] === '--json') return { command: 'restore-inspect' };
     fail('BACKUP_USAGE', 'Usage: orient-data restore inspect --json');
@@ -131,6 +144,7 @@ function parseArgs(argv) {
   fail('BACKUP_USAGE', [
     'Usage:',
     '  orient-data inspect',
+    '  orient-data reassign <executions|events|approvals|checkpoints> <absolute-json-file> <record-id> <user-id> --confirm REASSIGN:<record-id>:<user-id> --reason "reason"',
     '  orient-data export <archive-file>',
     '  orient-data restore <archive-file>  (Linux only; requires an interactive owner-password prompt)',
     '  orient-data restore inspect --json  (read-only recovery journal inspection)',
@@ -142,6 +156,12 @@ function parseArgs(argv) {
 
 function main(argv = process.argv.slice(2)) {
   const args = parseArgs(argv);
+  if (args.command === 'json-reassign') {
+    const { reassignJsonRecord } = require('../src/infrastructure/persistence/json/json-user-reassignment');
+    const result = reassignJsonRecord(args);
+    process.stdout.write(JSON.stringify({ ok: true, record: result }, null, 2) + '\n');
+    return;
+  }
   if (args.command === 'memory-journal-recover') {
     assertLinuxPlatform();
     const engine = process.env.ORIENT_PERSISTENCE || 'json';

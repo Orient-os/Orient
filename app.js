@@ -212,7 +212,7 @@ const accessAuditRepository =
   );
 
 const ownerBootstrapPassword = process.env.ORIENT_OWNER_BOOTSTRAP_PASSWORD || process.env.ORIENT_OWNER_PASSWORD;
-const ownerEmail = (process.env.ORIENT_OWNER_EMAIL || 'elsaadani40@gmail.com').trim().toLowerCase();
+const ownerEmail = process.env.ORIENT_OWNER_EMAIL?.trim() || undefined;
 const ownerStateFile = path.join(websiteDataDir, 'owner.json');
 let ownerWorkProfileStore;
 let ownerChatConversationStore;

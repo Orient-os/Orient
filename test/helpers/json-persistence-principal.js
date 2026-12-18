@@ -12,6 +12,9 @@ function jsonPrincipal(userId = 'user-a', tenantId = 'tenant-a') {
 
 function withJsonPrincipal(repository, persistencePrincipal) {
   if (!repository || typeof repository !== 'object') return repository;
+  const principalForTenant = tenantId => tenantId && tenantId !== persistencePrincipal.tenantId
+    ? jsonPrincipal(persistencePrincipal.userId, tenantId)
+    : persistencePrincipal;
   return new Proxy(repository, {
     get(target, property, receiver) {
       const method = Reflect.get(target, property, receiver);
@@ -21,10 +24,16 @@ function withJsonPrincipal(repository, persistencePrincipal) {
       }
       return (...args) => {
         if (property === 'recordDecision') {
-          return method.apply(target, [...args.slice(0, 4), persistencePrincipal]);
+          return method.apply(target, [
+            ...args.slice(0, 4),
+            principalForTenant(args[2])
+          ]);
         }
         if (property === 'consume') {
-          return method.apply(target, [...args.slice(0, 3), persistencePrincipal]);
+          return method.apply(target, [
+            ...args.slice(0, 3),
+            principalForTenant(args[2])
+          ]);
         }
         const records = property === 'insert' || property === 'save' || property === 'append'
           ? [args[0]]
@@ -47,12 +56,23 @@ function withJsonPrincipal(repository, persistencePrincipal) {
           }
         }
         const last = args[args.length - 1];
-        const options = last && typeof last === 'object' && !Array.isArray(last)
-          ? { ...last, persistencePrincipal }
-          : { persistencePrincipal };
-        const callArgs = last && typeof last === 'object' && !Array.isArray(last)
-          ? [...args.slice(0, -1), options]
-          : [...args, options];
+        const optionKeys = [
+          'tenantId', 'persistencePrincipal', 'reason', 'workerPrincipal',
+          'verify', 'includeUnowned', 'limit', 'now', 'leaseDurationMs'
+        ];
+        const hasOptions = last && typeof last === 'object' && !Array.isArray(last) &&
+          optionKeys.some(key => Object.hasOwn(last, key));
+        const options = hasOptions ? { ...last } : {};
+        const callArgs = hasOptions
+          ? [...args.slice(0, -1), {
+            ...options,
+            persistencePrincipal: options.persistencePrincipal ||
+              principalForTenant(options.tenantId)
+          }]
+          : [...args, {
+            ...options,
+            persistencePrincipal
+          }];
         return method.apply(target, callArgs);
       };
     }

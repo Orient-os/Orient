@@ -15,6 +15,9 @@ function capability(status, guarantees = [], interfaces = []) {
 
 // This registry is the only authority for adapter capability declarations.
 // Adapters cannot add capabilities dynamically at runtime.
+// Resume leases are tenant-scoped exclusion records identified by an opaque
+// leaseId capability token. They do not claim owner identity, execution
+// version, or fencing-token semantics.
 const MANIFESTS = Object.freeze({
   json: Object.freeze({
     adapter: 'json',
@@ -32,7 +35,7 @@ const MANIFESTS = Object.freeze({
         'approvals.findByExecution', 'approvals.findPending', 'approvals.save',
         'approvals.findById', 'approvals.consume', 'approvals.recordDecision'
       ]),
-      'execution.resumeLease': capability(SUPPORTED, ['execution.resume.lease-ownership'], [
+      'execution.resumeLease': capability(SUPPORTED, ['execution.resume.tenant-lease-exclusion'], [
         'checkpoints.acquireResumeLease', 'checkpoints.renewResumeLease',
         'checkpoints.releaseResumeLease'
       ]),
@@ -88,7 +91,7 @@ const MANIFESTS = Object.freeze({
         'approvals.findByExecution', 'approvals.findPending', 'approvals.save',
         'approvals.findById', 'approvals.consume', 'approvals.recordDecision'
       ]),
-      'execution.resumeLease': capability(SUPPORTED, ['execution.resume.lease-ownership'], [
+      'execution.resumeLease': capability(SUPPORTED, ['execution.resume.tenant-lease-exclusion'], [
         'checkpoints.acquireResumeLease', 'checkpoints.renewResumeLease',
         'checkpoints.releaseResumeLease'
       ]),

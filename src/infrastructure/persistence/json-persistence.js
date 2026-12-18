@@ -463,7 +463,8 @@ class JsonPersistence {
         executions: true,
         events: true,
         checkpoints: true,
-        idempotency: true
+        idempotency: true,
+        approvals: true
       }
     };
   }

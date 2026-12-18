@@ -1,9 +1,18 @@
+const { CAPABILITY_STATUS } = require('../persistence/contracts/persistence-capability.constants');
+
 class ExecutionPersistenceCoordinator {
-  constructor({ persistence = null, tenantId = 'local', persistedEventOffsets = null, progressHub = null } = {}) {
+  constructor({ persistence = null, tenantId = 'local', persistedEventOffsets = null, progressHub = null, persistenceCapabilities = null } = {}) {
     this.persistence = persistence;
     this.tenantId = tenantId || 'local';
     this.persistedEventOffsets = persistedEventOffsets || new WeakMap();
     this.progressHub = progressHub;
+    this.persistenceCapabilities = persistenceCapabilities;
+  }
+
+  usesAtomicCommit() {
+    const declaration = this.persistenceCapabilities?.capabilities?.['execution.atomicCommit'];
+    if (declaration) return declaration.status === CAPABILITY_STATUS.SUPPORTED;
+    return typeof this.persistence?.commitExecutionAggregate === 'function';
   }
 
   persistEvents(context, persistencePrincipal = null) {
@@ -47,6 +56,10 @@ class ExecutionPersistenceCoordinator {
 
   async checkpoint(context, mode = 'update', reason = 'runtime_checkpoint', persistencePrincipal = null) {
     if (!context) throw new TypeError('context is required');
+
+    if (!this.usesAtomicCommit()) {
+      return this.checkpointWithLegacyPersistence(context, mode, reason, persistencePrincipal);
+    }
 
     if (typeof this.persistence?.commitExecutionAggregate !== 'function') {
       throw Object.assign(
@@ -107,6 +120,60 @@ class ExecutionPersistenceCoordinator {
       events: persistedEvents,
       eventCount: persistedEvents.length,
       checkpoint: committed.checkpoint
+    };
+  }
+
+  async checkpointWithLegacyPersistence(context, mode = 'update', reason = 'runtime_checkpoint', persistencePrincipal = null) {
+    const snapshot = (await this.persistExecution(context, mode, persistencePrincipal)) || context.snapshot();
+    const events = Array.isArray(context.events) ? context.events : [];
+    let offset = this.persistedEventOffsets.get(context) || 0;
+
+    if (offset > events.length) offset = 0;
+
+    const pendingEvents = events.slice(offset).map(event => ({
+      ...event,
+      data: {
+        ...(event.data || {}),
+        tenantId: context.tenantId
+      }
+    }));
+
+    let persistedEvents = [];
+    if (pendingEvents.length && this.persistence?.events?.appendMany) {
+      persistedEvents = await this.persistence.events.appendMany(
+        pendingEvents,
+        { tenantId: this.tenantId, ...(persistencePrincipal ? { persistencePrincipal } : {}) }
+      );
+    }
+
+    if (this.progressHub && Array.isArray(persistedEvents) && persistedEvents.length) {
+      try {
+        this.progressHub.publish({
+          tenantId: context.tenantId,
+          executionId: context.executionId,
+          events: persistedEvents
+        });
+      } catch {}
+    }
+
+    this.persistedEventOffsets.set(context, events.length);
+
+    let durableCheckpoint = null;
+    if (this.persistence?.checkpoints?.save) {
+      durableCheckpoint = this.persistence.checkpoints.save(
+        snapshot,
+        { reason, tenantId: this.tenantId, ...(persistencePrincipal ? { persistencePrincipal } : {}) }
+      );
+    }
+
+    const eventsResult = persistedEvents?.then ? await persistedEvents : persistedEvents;
+    const checkpointResult = durableCheckpoint?.then ? await durableCheckpoint : durableCheckpoint;
+
+    return {
+      snapshot,
+      events: eventsResult,
+      eventCount: eventsResult.length,
+      checkpoint: checkpointResult
     };
   }
 }

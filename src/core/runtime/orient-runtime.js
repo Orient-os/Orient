@@ -171,7 +171,8 @@ class OrientRuntime {
       persistence,
       tenantId: this.tenantId,
       persistedEventOffsets: new WeakMap(),
-      progressHub: this.progressHub
+      progressHub: this.progressHub,
+      persistenceCapabilities
     });
 
     this.agentRegistry =

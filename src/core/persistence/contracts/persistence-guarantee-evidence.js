@@ -144,18 +144,22 @@ const CAPABILITY_EVIDENCE = Object.freeze({
       })])
     }),
     'execution.resumeLease': Object.freeze({
-      'execution.resume.lease-ownership': Object.freeze([
+      'execution.resume.tenant-lease-exclusion': Object.freeze([
+        Object.freeze({
+          file: 'test/unit/infrastructure/checkpoint-repository.test.js',
+          testName: 'JSON resume lease is tenant-scoped and renews or releases only with its opaque leaseId token'
+        }),
         Object.freeze({
           file: 'test/unit/infrastructure/checkpoint-repository-concurrency.test.js',
-          testName: 'durable resume lease allows one concurrent recovery owner and expires after crash'
+          testName: 'durable resume lease excludes concurrent recovery per tenant and expires after crash'
         }),
         Object.freeze({
           file: 'test/unit/infrastructure/checkpoint-repository.test.js',
-          testName: 'resume lease renewal extends only the current unexpired owner lease'
+          testName: 'resume lease renewal extends only the current unexpired tenant lease'
         }),
         Object.freeze({
           file: 'test/unit/infrastructure/checkpoint-repository.test.js',
-          testName: 'checkpoint saves preserve an active resume lease until its owner releases it'
+          testName: 'checkpoint saves preserve an active resume lease until its leaseId token releases it'
         })
       ])
     }),
@@ -219,9 +223,9 @@ const CAPABILITY_EVIDENCE = Object.freeze({
       })])
     }),
     'execution.resumeLease': Object.freeze({
-      'execution.resume.lease-ownership': Object.freeze([Object.freeze({
+      'execution.resume.tenant-lease-exclusion': Object.freeze([Object.freeze({
         file: 'test/integration/postgres-persistence.integration.test.js',
-        testName: 'PostgreSQL resume leases are atomic, tenant-scoped, and releasable only by the owner'
+        testName: 'PostgreSQL resume leases are tenant-scoped and renew or release only with the current leaseId token'
       })])
     }),
     'worker.fencing': Object.freeze({

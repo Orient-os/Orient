@@ -46,6 +46,14 @@ test('real Chromium owner first-run flow, dashboard runtime failure state, and p
 
   const ownerDashboardResponse = await ownerPage.goto(baseUrl + '/owner');
   assert.match(ownerDashboardResponse.headers()['content-security-policy'] || '', /img-src 'self'/);
+  await ownerPage.getByRole('heading', { name: 'سجل أفعال الوكيل' }).waitFor();
+  await ownerPage.waitForFunction(() => {
+    const status = document.querySelector('#action-audit-status');
+    return status && (status.textContent === 'لا توجد أفعال مسجلة بعد.' ||
+      document.querySelector('#action-audit-rows tr'));
+  });
+  const auditExport = await ownerContext.request.get(baseUrl + '/owner/action-audit/export');
+  assert.ok([200, 503].includes(auditExport.status()));
   const ownerLogo = ownerPage.locator('.brand-logo');
   await ownerLogo.waitFor({ state: 'visible' });
   await ownerPage.waitForFunction(() => {

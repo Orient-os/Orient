@@ -40,6 +40,12 @@
       <div class="table-wrap"><table><thead><tr><th>الوقت</th><th>عنوان IP</th><th>المسار</th><th>الطريقة</th><th>HTTP</th><th>المصادقة</th><th>المدة</th></tr></thead><tbody id="audit-rows"></tbody></table></div>
     </div>
     <div class="card">
+      <h2>سجل أفعال الوكيل</h2>
+      <p><a href="/owner/action-audit/export">تصدير سجل الأفعال</a></p>
+      <div id="action-audit-status" class="muted" role="status"></div>
+      <div class="table-wrap"><table><thead><tr><th>الرقم</th><th>الوقت</th><th>الحدث</th><th>الأداة</th><th>الخطوة</th></tr></thead><tbody id="action-audit-rows"></tbody></table></div>
+    </div>
+    <div class="card">
       <div class="row"><h2 style="margin:0">الموافقات المطلوبة</h2><button id="refresh-approvals" class="btn secondary">تحديث الموافقات</button></div>
       <p class="muted">لن ينفذ ORIENT ONE تغييرًا عالي الخطورة دون موافقتك الصريحة. راجع الأداة والصلاحية والتنفيذ قبل الموافقة. بصمة الملف الحالي تكشف التغييرات السابقة وقت الفحص فقط؛ لا تمنع سباق الكتابة المتزامنة. لم تُثبت بعد حماية بقفل عابر للعمليات.</p>
       <div id="approval-status" class="muted" role="status">جارٍ تحميل الموافقات…</div>

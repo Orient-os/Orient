@@ -1,4 +1,5 @@
 const fs = require('node:fs');
+const ActionAuditLedger = require('./src/infrastructure/security/action-audit-ledger');
 const path = require('node:path');
 const config = require('./src/core/config');
 const logger = require('./src/core/logging/logger');
@@ -246,8 +247,12 @@ const memoryService =
     transactionCoordinator: memoryTransactionCoordinator
   });
 
+const actionAudit = new ActionAuditLedger(ActionAuditLedger.runtimeFile({
+  projectRoot: __dirname,
+  ownerDataRoot: websiteDataDir
+}));
 const toolRegistry =
-  new ToolRegistry();
+  new ToolRegistry({ actionAudit });
 
 const planner =
   new PlannerService({ toolRegistry });
@@ -443,6 +448,7 @@ ownerChatConversationStore = persistence.ownerChat || new OwnerChatConversationS
 const runtime =
   new OrientRuntime({
     toolRegistry,
+    actionAudit,
     agentOrchestrator,
     authorizationService,
     persistence,
@@ -532,6 +538,7 @@ const server =
     memoryRoutes,
     agentRoutes,
     accessAudit: accessAuditRepository,
+    actionAudit,
     ownerAuth: ownerAuthService,
     ownerProfile: ownerWorkProfileStore,
     providerRoutes,

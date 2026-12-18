@@ -1,0 +1,208 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+const { randomUUID } = require('node:crypto');
+const ToolRegistry = require('../../src/core/tools/tool.registry');
+const RetryPolicy = require('../../src/core/execution/policy/retry-policy');
+const ApprovalService = require('../../src/core/agent/approval/approval-service');
+const { applyEventDataPolicy } = require('../../src/core/security/event-data-policy');
+const MissionEventProjection = require('../../src/core/workflow/mission-event-projection');
+const createServer = require('../../src/interfaces/http/server');
+
+const run = promisify(execFile);
+const privateText = 'private user text and file contents';
+
+async function fixture(t) {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'orient-action-audit-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  return path.join(directory, 'actions.jsonl');
+}
+
+function ledger(file) {
+  const ActionAuditLedger = require('../../src/infrastructure/security/action-audit-ledger');
+  return new ActionAuditLedger(file);
+}
+
+test('action ledger appends across restart and verifies and exports an intact chain', async t => {
+  const file = await fixture(t);
+  const actionId = randomUUID();
+  assert.deepEqual(await ledger(file).verify(), { ok: false, sequence: 1, reason: 'LEDGER_MISSING' });
+  await ledger(file).record({ type: 'action.started', actionId, tool: 'project.audit', input: privateText });
+  const restarted = ledger(file);
+  await restarted.record({ type: 'action.succeeded', actionId, tool: 'project.audit', output: privateText });
+  assert.deepEqual(await restarted.verify(), { ok: true, records: 2 });
+  const raw = await restarted.export();
+  assert.equal(raw, await fs.readFile(file, 'utf8'));
+  assert.doesNotMatch(raw, /private user text/);
+  assert.deepEqual((await restarted.listRecent()).map(row => row.sequence), [2, 1]);
+
+  const lines = raw.trimEnd().split('\n');
+  const record = JSON.parse(lines[1]);
+  lines[1] = JSON.stringify({ ...record, tool: 'project.changed' });
+  await fs.writeFile(file, lines.join('\n') + '\n');
+  assert.deepEqual(await restarted.verify(), { ok: false, sequence: 2, reason: 'HASH_MISMATCH' });
+  await assert.rejects(() => restarted.export(), { code: 'ACTION_AUDIT_INTEGRITY_FAILED' });
+  await assert.rejects(() => restarted.record({ type: 'action.failed', actionId, tool: 'project.audit' }));
+});
+
+test('audit command reports the first invalid record and exports verified records', async t => {
+  const file = await fixture(t);
+  await fs.writeFile(file, '\n', { mode: 0o600 });
+  const command = path.resolve(__dirname, '../../bin/orient-action-audit.js');
+  await assert.rejects(() => run(process.execPath, [command, 'verify', file]), error => {
+    assert.deepEqual(JSON.parse(error.stdout), { ok: false, sequence: 1, reason: 'INVALID_RECORD' });
+    return error.code === 1;
+  });
+  await fs.unlink(file);
+  await ledger(file).record({ type: 'action.started', actionId: randomUUID(), tool: 'project.audit' });
+  const verified = await run(process.execPath, [command, 'verify', file]);
+  assert.deepEqual(JSON.parse(verified.stdout), { ok: true, records: 1 });
+  assert.equal((await run(process.execPath, [command, 'export', file])).stdout, await fs.readFile(file, 'utf8'));
+});
+
+test('an audit prewrite failure blocks both registered and direct high-risk tool execution', async () => {
+  let executed = 0;
+  const registry = new ToolRegistry({ actionAudit: { async record() { throw new Error(privateText); } } });
+  const tool = registry.register({
+    name: 'project.write', risk: 'high', effects: 'local_mutation',
+    execute() { executed++; }
+  });
+  await assert.rejects(() => registry.execute(tool.name, { input: privateText }), { code: 'ACTION_AUDIT_UNAVAILABLE' });
+  await assert.rejects(() => tool.execute({ input: privateText }), { code: 'ACTION_AUDIT_UNAVAILABLE' });
+  assert.equal(executed, 0);
+});
+
+test('registry and approval events retain outcomes but omit request data and credentials', async () => {
+  const events = [];
+  const actionAudit = { async record(event) { events.push(event); } };
+  const registry = new ToolRegistry({ actionAudit });
+  const tool = registry.register({
+    name: 'project.write', effects: 'local_mutation',
+    execute(input) { if (input.fail) throw new Error(privateText); return privateText; }
+  });
+  assert.equal(await registry.execute(tool.name, { content: privateText }), privateText);
+  await assert.rejects(() => registry.execute(tool.name, { fail: true }), /private user text/);
+  registry.requireAuthorization();
+  await assert.rejects(() => registry.execute(tool.name, { content: privateText }), { code: 'TOOL_EXECUTION_AUTHORIZATION_REQUIRED' });
+
+  const approvals = new ApprovalService({ actionAudit, decisionAuthorizer: async () => true });
+  const request = await approvals.issue({ executionId: privateText, step: 1, tool: tool.name, capability: 'write' });
+  await approvals.decide({ approvalId: request.approvalId, executionId: privateText, decision: 'approved', actorId: privateText });
+  assert.deepEqual(events.map(event => event.type), [
+    'action.started', 'action.succeeded', 'action.started', 'action.failed',
+    'action.denied', 'approval.requested', 'approval.granted'
+  ]);
+  assert.equal(events[0].actionId, events[1].actionId);
+  assert.doesNotMatch(JSON.stringify(events), /private user text/);
+});
+
+test('owner action-audit read rejects unauthenticated calls and provides the authenticated view', async t => {
+  const server = createServer({
+    ownerAuth: { enabled: true, authenticate: token => token === 'valid' ? { sessionId: 'owner' } : null },
+    actionAudit: {
+      async listRecent() { return [{ sequence: 1, type: 'action.started' }]; },
+      async export() { return '{"sequence":1,"type":"action.started"}\n'; }
+    }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url = 'http://127.0.0.1:' + server.address().port + '/owner/action-audit';
+  assert.equal((await fetch(url)).status, 401);
+  const response = await fetch(url, { headers: { cookie: 'orient_owner_session=valid' } });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.deepEqual((await response.json()).events, [{ sequence: 1, type: 'action.started' }]);
+  assert.equal((await fetch(url + '/export')).status, 401);
+  const exported = await fetch(url + '/export', { headers: { cookie: 'orient_owner_session=valid' } });
+  assert.equal(exported.status, 200);
+  assert.match(exported.headers.get('content-disposition'), /attachment/);
+  assert.equal((await exported.text()).split('\n').filter(Boolean).length, 1);
+});
+
+test('event text minimization preserves workflow replay inputs and machine diagnostics', () => {
+  for (const [type, data] of [
+    ['goal.created', { id: 'goal-1', input: privateText, metadata: { secret: privateText } }],
+    ['memory.created', { memoryId: 'memory-1', content: privateText, metadata: { secret: privateText } }],
+    ['execution.failed', { code: 'TOOL_TIMEOUT', message: privateText }]
+  ]) {
+    assert.doesNotMatch(JSON.stringify(applyEventDataPolicy(type, data)), /private user text/);
+  }
+  assert.equal(applyEventDataPolicy('execution.failed', { code: 'TOOL_TIMEOUT', message: privateText }).code, 'TOOL_TIMEOUT');
+
+  const input = { useful: 'required for replay' };
+  const data = applyEventDataPolicy('workflow.created', {
+    workflowId: 'workflow-1', input,
+    definition: { id: 'workflow-1', version: 1, name: 'Workflow 1', steps: [{ id: 'work', tool: 'project.audit' }] }
+  });
+  const failed = applyEventDataPolicy('workflow.step.failed', {
+    stepId: 'work', error: { message: privateText, code: 'TOOL_TIMEOUT' }
+  });
+  assert.doesNotMatch(JSON.stringify(failed), /private user text/);
+  const projected = new MissionEventProjection().rebuild([
+    { id: 'event-1', aggregateId: 'workflow-1', sequence: 1, type: 'workflow.created', data },
+    { id: 'event-2', aggregateId: 'workflow-1', sequence: 2, type: 'workflow.step.running', data: { stepId: 'work' } },
+    { id: 'event-3', aggregateId: 'workflow-1', sequence: 3, type: 'workflow.step.failed', data: failed }
+  ]);
+  assert.deepEqual(projected.input, input);
+  assert.equal(projected.steps.work.error.code, 'TOOL_TIMEOUT');
+});
+
+test('storage capacity and competing writers fail closed without modifying retained evidence', async t => {
+  const file = await fixture(t);
+  const audit = ledger(file);
+  const started = { type: 'action.started', actionId: randomUUID(), tool: 'project.write' };
+  await audit.record(started);
+  const saved = await audit.export();
+  await fs.writeFile(file + '.lock', 'operator recovery marker', { mode: 0o600, flag: 'wx' });
+  await assert.rejects(() => audit.record(started), { code: 'EEXIST' });
+  assert.equal(await fs.readFile(file, 'utf8'), saved);
+  await fs.unlink(file + '.lock');
+  await fs.truncate(file, 16 * 1024 * 1024 + 1);
+  await assert.rejects(() => audit.record(started), { code: 'ACTION_AUDIT_CAPACITY' });
+  assert.equal((await fs.stat(file)).size, 16 * 1024 * 1024 + 1);
+});
+
+test('a final audit write failure cannot turn a completed mutation into a retryable error', async () => {
+  let attempts = 0;
+  let executed = 0;
+  const registry = new ToolRegistry({
+    actionAudit: { async record() { if (++attempts > 1) throw new Error(privateText); } }
+  });
+  registry.register({ name: 'project.write', effects: 'local_mutation', execute: () => ++executed });
+  assert.equal(await registry.execute('project.write'), 1);
+  await assert.rejects(() => registry.execute('project.write'), { code: 'ACTION_AUDIT_UNAVAILABLE' });
+  assert.equal(executed, 1);
+});
+
+
+test('audit unavailability is a hard stop for retryable, idempotent high-risk actions', () => {
+  const error = Object.assign(new Error('Action audit is unavailable'), {
+    code: 'ACTION_AUDIT_UNAVAILABLE', status: 503
+  });
+  const retry = new RetryPolicy({ maxAttempts: 2 });
+  assert.equal(retry.canRetry({
+    attempt: 1, error, tool: { effects: 'local_mutation', idempotency: 'idempotent', retryable: true }
+  }).allowed, false);
+});
+
+test('Runtime stores its audit outside the workspace that agents can edit', async t => {
+  const project = path.dirname(await fixture(t));
+  const separate = path.dirname(await fixture(t));
+  const ActionAuditLedger = require('../../src/infrastructure/security/action-audit-ledger');
+  const options = { projectRoot: project, ownerDataRoot: path.join(project, 'data') };
+  assert.throws(() => ActionAuditLedger.runtimeFile({ ...options, directory: path.join(project, 'audit') }),
+    { code: 'ACTION_AUDIT_INSIDE_WORKSPACE' });
+  const file = ActionAuditLedger.runtimeFile({ ...options, directory: separate });
+  assert.equal(path.dirname(path.dirname(file)), separate);
+  assert.equal(path.basename(file), 'agent-actions.jsonl');
+  const alias = path.join(separate, 'alias');
+  await fs.symlink(project, alias, 'dir');
+  assert.throws(() => ActionAuditLedger.runtimeFile({ ...options, directory: alias }),
+    { code: 'ACTION_AUDIT_INSIDE_WORKSPACE' });
+});

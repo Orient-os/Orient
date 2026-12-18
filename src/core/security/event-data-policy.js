@@ -9,12 +9,12 @@ const COMMON_FIELDS = Object.freeze([
 
 const EVENT_FIELDS = Object.freeze({
   'agent.lifecycle.changed': ['from', 'to'],
-  'goal.created': ['id', 'input', 'executionId', 'userId', 'workspaceId', 'metadata', 'status', 'createdAt', 'startedAt', 'completedAt'],
-  'goal.updated': ['id', 'input', 'executionId', 'userId', 'workspaceId', 'metadata', 'status', 'createdAt', 'startedAt', 'completedAt'],
-  'goal.started': ['id', 'input', 'executionId', 'userId', 'workspaceId', 'metadata', 'status', 'createdAt', 'startedAt', 'completedAt'],
-  'goal.resumed': ['id', 'input', 'executionId', 'userId', 'workspaceId', 'metadata', 'status', 'createdAt', 'startedAt', 'completedAt'],
-  'goal.completed': ['id', 'input', 'executionId', 'userId', 'workspaceId', 'metadata', 'status', 'createdAt', 'startedAt', 'completedAt'],
-  'goal.failed': ['id', 'input', 'executionId', 'userId', 'workspaceId', 'metadata', 'status', 'createdAt', 'startedAt', 'completedAt'],
+  'goal.created': ['id', 'executionId', 'userId', 'workspaceId', 'status', 'createdAt', 'startedAt', 'completedAt'],
+  'goal.updated': ['id', 'executionId', 'userId', 'workspaceId', 'status', 'createdAt', 'startedAt', 'completedAt'],
+  'goal.started': ['id', 'executionId', 'userId', 'workspaceId', 'status', 'createdAt', 'startedAt', 'completedAt'],
+  'goal.resumed': ['id', 'executionId', 'userId', 'workspaceId', 'status', 'createdAt', 'startedAt', 'completedAt'],
+  'goal.completed': ['id', 'executionId', 'userId', 'workspaceId', 'status', 'createdAt', 'startedAt', 'completedAt'],
+  'goal.failed': ['id', 'executionId', 'userId', 'workspaceId', 'status', 'createdAt', 'startedAt', 'completedAt'],
   'execution.started': ['executionId', 'requestId', 'goalId', 'parentExecutionId', 'userId', 'workspaceId', 'executionVersion'],
   'execution.completed': ['executionId', 'requestId', 'goalId', 'parentExecutionId', 'userId', 'workspaceId', 'executionVersion'],
   'plan.created': ['input', 'plan', 'agentId', 'validation', 'routing', 'replan', 'intent', 'tool', 'confidence'],
@@ -48,7 +48,7 @@ const EVENT_FIELDS = Object.freeze({
   'execution.cancellation.requested': ['reason'],
   'execution.cancellation.observed': ['reason', 'currentStep'],
   'execution.cancelled': ['reason'],
-  'execution.failed': ['code', 'message'],
+  'execution.failed': ['code'],
   'agent.invocation.authorized': ['invocationId', 'sourceAgentId', 'targetAgentId', 'capability', 'reason'],
   'agent.invocation.denied': ['sourceAgentId', 'targetAgentId', 'capability', 'code', 'reason'],
   'capability.governance.authorized': ['agentId', 'tool', 'capability', 'risk'],
@@ -85,7 +85,7 @@ const EVENT_FIELDS = Object.freeze({
   'recovery.completed': ['error', 'recovery', 'action', 'reason', 'target', 'metadata', 'outcome', 'cancellationRequested'],
   'model.planning.fallback': ['code'],
   'model.routing.completed': ['routing'],
-  'memory.created': ['memoryId', 'scope', 'category', 'content', 'createdAt', 'metadata'],
+  'memory.created': ['memoryId', 'scope', 'category', 'createdAt'],
   'memory.reinforced': ['memoryId', 'reinforcement', 'updatedAt'],
   'memory.conflict.resolved': ['memoryId', 'conflictId', 'resolution'],
   'memory.accessed': ['memoryId', 'scope', 'accessedAt'],
@@ -203,6 +203,24 @@ function sanitizeRecoveryError(value) {
   return output;
 }
 
+const SAFE_FAILURE_CODES = new Set([
+  'EXECUTION_FAILED', 'TOOL_TIMEOUT', 'TOOL_EXECUTION_FAILED', 'WORKFLOW_STEP_FAILED',
+  'WORKFLOW_STEP_TIMEOUT', 'EXECUTION_TIMEOUT', 'EXECUTION_CANCELLED',
+  'EXECUTION_STEP_TIMEOUT', 'CIRCUIT_OPEN', 'APPROVAL_REQUIRED', 'APPROVAL_EXPIRED',
+  'TOOL_NOT_REGISTERED', 'TOOL_NOT_AUTHORIZED', 'TOOL_EXECUTION_AUTHORIZATION_REQUIRED',
+  'ACTION_AUDIT_UNAVAILABLE', 'RESOURCE_LIMITS_UNAVAILABLE', 'WORKSPACE_PATH_FORBIDDEN',
+  'EACCES', 'EPERM', 'ENOENT', 'ENOSPC', 'ETIMEDOUT'
+]);
+
+function safeFailureCode(code, fallback) {
+  return SAFE_FAILURE_CODES.has(code) ? code : fallback;
+}
+
+function sanitizeWorkflowStepError(error) {
+  if (!error) return null;
+  return { code: safeFailureCode(error.code, 'WORKFLOW_STEP_FAILED'), message: '[redacted]' };
+}
+
 function applyEventDataPolicy(type, data = {}) {
   if (typeof type !== 'string' || !Object.prototype.hasOwnProperty.call(EVENT_FIELDS, type)) {
     throw policyError('EVENT_TYPE_UNSUPPORTED', 'Event type is not covered by the event data policy');
@@ -210,6 +228,14 @@ function applyEventDataPolicy(type, data = {}) {
 
   const source = cloneObject(data, 'Event data');
   const output = pickFields(source, [...COMMON_FIELDS, ...EVENT_FIELDS[type]]);
+
+  if (type === 'execution.failed') {
+    output.code = safeFailureCode(source.code, 'EXECUTION_FAILED');
+  }
+
+  if (type === 'workflow.step.failed') {
+    output.error = sanitizeWorkflowStepError(source.error);
+  }
 
   if (type === 'plan.created') {
     if (Object.prototype.hasOwnProperty.call(output, 'input')) output.input = null;
@@ -256,5 +282,6 @@ function sanitizeLoggerMeta(meta = {}) {
 
 module.exports = Object.freeze({
   applyEventDataPolicy,
+  sanitizeWorkflowStepError,
   sanitizeLoggerMeta
 });

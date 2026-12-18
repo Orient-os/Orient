@@ -67,7 +67,7 @@ function sendJson(res, statusCode, payload, extraHeaders = {}) {
 const MEMORY_MUTATIONS = new Set(['/memory/add', '/memory/delete']);
 const RUNTIME_MUTATIONS = new Set(['/api/v1/tasks', '/agent', ...MEMORY_MUTATIONS]);
 
-function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth = null, ownerProfile = null, providerRoutes = null, ownerChatStore = null, ownerChatHistoryResolver = null, websiteHandler = null, userSessionResolver = null, unsandboxedExecution = false, tenantId = 'local', ownerId = 'owner' }) {
+function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAudit = null, ownerAuth = null, ownerProfile = null, providerRoutes = null, ownerChatStore = null, ownerChatHistoryResolver = null, websiteHandler = null, userSessionResolver = null, unsandboxedExecution = false, tenantId = 'local', ownerId = 'owner' }) {
   return http.createServer(async (req, res) => {
     const requestStartedAt = Date.now();
     const requestId = randomUUID();
@@ -513,6 +513,29 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
           await agentRoutes.createTask(req, res, JSON.stringify({ goal: message }), {
             sessionId: ownerSession.sessionId
           }, ownerPersistencePrincipal);
+          return;
+        }
+
+        if (req.method === 'GET' && ['/owner/action-audit', '/owner/action-audit/export'].includes(requestUrl.pathname)) {
+          try {
+            if (requestUrl.pathname.endsWith('/export')) {
+              const contents = await actionAudit.export();
+              res.writeHead(200, {
+                'Content-Type': 'application/x-ndjson',
+                'Content-Disposition': 'attachment; filename="agent-actions.jsonl"',
+                'Cache-Control': 'no-store',
+                'X-Content-Type-Options': 'nosniff'
+              });
+              res.end(contents);
+            } else {
+              sendJson(res, 200, { ok: true, events: await actionAudit.listRecent(100) });
+            }
+          } catch {
+            logger.error('Action audit read failed', { code: 'ACTION_AUDIT_VIEW_UNAVAILABLE' });
+            sendJson(res, 503, {
+              ok: false, code: 'ACTION_AUDIT_VIEW_UNAVAILABLE', message: 'سجل أفعال الوكيل غير متاح.'
+            });
+          }
           return;
         }
 

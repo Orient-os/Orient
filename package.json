@@ -15,7 +15,8 @@
     "start:website-standalone": "node server.js",
     "orient": "node bin/orient.js",
     "db:roles": "node scripts/provision-postgres-roles.js",
-    "orient-data": "node bin/orient-data.js"
+    "orient-data": "node bin/orient-data.js",
+    "orient-action-audit": "node bin/orient-action-audit.js"
   },
   "dependencies": {
     "pg": "^8.23.1"

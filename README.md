@@ -224,7 +224,7 @@ Additional runtime limits and persistence tuning options are defined in [src/cor
 
 ## CLI
 
-The **orient** CLI is a thin authenticated client of the existing Runtime API; it is not a second task engine.
+The **orient** CLI is a thin authenticated client of the existing Runtime API; it is not a second task engine. The [agent action audit guide](docs/security/AGENT-ACTION-AUDIT.md) describes owner access, verification, export and retention.
 
 ~~~bash
 npm run orient -- --help

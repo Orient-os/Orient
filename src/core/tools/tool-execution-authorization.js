@@ -21,7 +21,8 @@ function createToolExecutionAuthorizer() {
         planRevision: binding.planRevision,
         capability: decision.capability || null,
         risk: decision.risk || null,
-        requiresApproval: decision.requiresApproval === true
+        requiresApproval: decision.requiresApproval === true,
+        approvalId: decision.approval?.approvalId || null
       }),
       enumerable: false,
       configurable: false,
@@ -44,7 +45,8 @@ function createToolExecutionAuthorizer() {
 
   return Object.freeze({
     authorizeContext,
-    isAuthorized
+    isAuthorized,
+    decisionFor: context => context?.[EXECUTION_AUTHORIZATION] || null
   });
 }
 

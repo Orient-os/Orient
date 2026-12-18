@@ -1,6 +1,11 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const {
+  assertUserPersistencePrincipal,
+  assertRecordBelongsToPrincipal,
+  assertPrincipalTenant
+} = require('../../../core/security/persistence-principal');
 
 class CheckpointRepository {
   constructor(filePath, { lockTimeoutMs = 30000 } = {}) {
@@ -136,9 +141,15 @@ class CheckpointRepository {
     return crypto.createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
   }
 
-  save(snapshot, { reason = 'step_completed', tenantId = null } = {}) {
+  save(snapshot, { reason = 'step_completed', tenantId = null, persistencePrincipal } = {}) {
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     if (!snapshot || typeof snapshot !== 'object') throw new TypeError('snapshot must be an object');
     if (!snapshot.executionId) throw new TypeError('snapshot.executionId is required');
+    assertRecordBelongsToPrincipal(snapshot, principal, {
+      paths: [['userId'], ['metadata', 'userId']],
+      forWrite: true
+    });
     if (tenantId && snapshot.tenantId !== tenantId && snapshot.metadata?.tenantId !== tenantId) {
       throw Object.assign(new Error('Checkpoint tenant mismatch'), { code: 'TENANT_CONTEXT_MISMATCH' });
     }
@@ -146,6 +157,12 @@ class CheckpointRepository {
     return this.withLock(() => {
       const records = this.read();
       const previous = records[snapshot.executionId];
+      if (previous) {
+        assertRecordBelongsToPrincipal(previous.snapshot, principal, {
+          paths: [['userId'], ['metadata', 'userId']],
+          forWrite: true
+        });
+      }
       if (previous && tenantId) {
         const previousTenantId = previous.snapshot?.tenantId || previous.snapshot?.metadata?.tenantId || (tenantId === 'local' ? 'local' : null);
         if (previousTenantId !== tenantId) throw Object.assign(new Error('Checkpoint tenant collision'), { code: 'TENANT_CONTEXT_MISMATCH' });
@@ -168,7 +185,9 @@ class CheckpointRepository {
     });
   }
 
-  acquireResumeLease(executionId, { tenantId = null, leaseDurationMs = 30000 } = {}) {
+  acquireResumeLease(executionId, { tenantId = null, leaseDurationMs = 30000, persistencePrincipal } = {}) {
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     if (!executionId) throw new TypeError('executionId is required');
     if (!Number.isInteger(leaseDurationMs) || leaseDurationMs <= 0) {
       throw new TypeError('leaseDurationMs must be a positive integer');
@@ -180,6 +199,10 @@ class CheckpointRepository {
       if (!checkpoint) return null;
 
       const snapshot = checkpoint.snapshot || {};
+      assertRecordBelongsToPrincipal(snapshot, principal, {
+        paths: [['userId'], ['metadata', 'userId']],
+        forWrite: true
+      });
       const snapshotTenantId = snapshot.tenantId || snapshot.metadata?.tenantId || (tenantId === 'local' ? 'local' : null);
       if (tenantId && snapshotTenantId !== tenantId) return null;
 
@@ -208,7 +231,9 @@ class CheckpointRepository {
     });
   }
 
-  renewResumeLease(executionId, leaseId, { tenantId = null, leaseDurationMs = 30000 } = {}) {
+  renewResumeLease(executionId, leaseId, { tenantId = null, leaseDurationMs = 30000, persistencePrincipal } = {}) {
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     if (!executionId || !leaseId) return null;
     if (!Number.isInteger(leaseDurationMs) || leaseDurationMs <= 0) {
       throw new TypeError('leaseDurationMs must be a positive integer');
@@ -220,6 +245,10 @@ class CheckpointRepository {
       if (!checkpoint) return null;
 
       const snapshot = checkpoint.snapshot || {};
+      assertRecordBelongsToPrincipal(snapshot, principal, {
+        paths: [['userId'], ['metadata', 'userId']],
+        forWrite: true
+      });
       const snapshotTenantId = snapshot.tenantId || snapshot.metadata?.tenantId || (tenantId === 'local' ? 'local' : null);
       if (tenantId && snapshotTenantId !== tenantId) return null;
 
@@ -239,7 +268,9 @@ class CheckpointRepository {
     });
   }
 
-  releaseResumeLease(executionId, leaseId, { tenantId = null } = {}) {
+  releaseResumeLease(executionId, leaseId, { tenantId = null, persistencePrincipal } = {}) {
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     if (!executionId || !leaseId) return false;
 
     return this.withLock(() => {
@@ -248,6 +279,10 @@ class CheckpointRepository {
       if (!checkpoint) return false;
 
       const snapshot = checkpoint.snapshot || {};
+      assertRecordBelongsToPrincipal(snapshot, principal, {
+        paths: [['userId'], ['metadata', 'userId']],
+        forWrite: true
+      });
       const snapshotTenantId = snapshot.tenantId || snapshot.metadata?.tenantId || (tenantId === 'local' ? 'local' : null);
       if (tenantId && snapshotTenantId !== tenantId) return false;
       if (checkpoint.resumeLease?.leaseId !== leaseId) return false;
@@ -259,10 +294,17 @@ class CheckpointRepository {
     });
   }
 
-  findLatest(executionId, { verify = true, tenantId = null } = {}) {
+  findLatest(executionId, { verify = true, tenantId = null, persistencePrincipal, includeUnowned = false } = {}) {
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     if (!executionId) return null;
     const checkpoint = this.read()[executionId] || null;
     if (!checkpoint) return null;
+    const owner = assertRecordBelongsToPrincipal(checkpoint.snapshot, principal, {
+      paths: [['userId'], ['metadata', 'userId']],
+      allowUnowned: includeUnowned
+    });
+    if (owner !== principal.userId && !(includeUnowned && owner === null)) return null;
     if (tenantId && checkpoint.snapshot?.tenantId && checkpoint.snapshot.tenantId !== tenantId) return null;
     if (tenantId && !checkpoint.snapshot?.tenantId && checkpoint.snapshot?.metadata?.tenantId && checkpoint.snapshot.metadata.tenantId !== tenantId) return null;
     if (tenantId && !checkpoint.snapshot?.tenantId && !checkpoint.snapshot?.metadata?.tenantId && tenantId !== 'local') return null;
@@ -274,10 +316,16 @@ class CheckpointRepository {
     return JSON.parse(JSON.stringify(checkpoint));
   }
 
-  delete(executionId, { tenantId = null } = {}) {
+  delete(executionId, { tenantId = null, persistencePrincipal } = {}) {
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     return this.withLock(() => {
       const records = this.read();
       if (!records[executionId]) return false;
+      assertRecordBelongsToPrincipal(records[executionId].snapshot, principal, {
+        paths: [['userId'], ['metadata', 'userId']],
+        forWrite: true
+      });
       if (tenantId && records[executionId].snapshot?.tenantId !== tenantId && records[executionId].snapshot?.metadata?.tenantId !== tenantId) return false;
       delete records[executionId];
       this.write(records);
@@ -285,12 +333,22 @@ class CheckpointRepository {
     });
   }
 
-  clear() {
-    return this.withLock(() => this.write({}));
+  clear({ persistencePrincipal } = {}) {
+    assertUserPersistencePrincipal(persistencePrincipal);
+    throw Object.assign(new Error('Bulk clear is not supported for user-scoped JSON checkpoints'), {
+      code: 'PERSISTENCE_USER_SCOPE_REQUIRED'
+    });
   }
 
-  count() {
-    return Object.keys(this.read()).length;
+  count({ persistencePrincipal, includeUnowned = false } = {}) {
+    const principal = assertUserPersistencePrincipal(persistencePrincipal);
+    return Object.values(this.read()).filter(checkpoint => {
+      const owner = assertRecordBelongsToPrincipal(checkpoint.snapshot, principal, {
+        paths: [['userId'], ['metadata', 'userId']],
+        allowUnowned: includeUnowned
+      });
+      return owner === principal.userId || (includeUnowned && owner === null);
+    }).length;
   }
 }
 

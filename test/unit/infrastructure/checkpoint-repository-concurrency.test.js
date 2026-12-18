@@ -5,7 +5,10 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 
-const CheckpointRepository = require('../../../src/infrastructure/persistence/json/checkpoint.repository');
+const { principalizedRepository } = require('../../helpers/json-persistence-principal');
+const CheckpointRepository = principalizedRepository(
+  require('../../../src/infrastructure/persistence/json/checkpoint.repository')
+);
 
 test('durable JSON checkpoints serialize concurrent saves and preserve sequence', async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-checkpoint-'));
@@ -13,7 +16,8 @@ test('durable JSON checkpoints serialize concurrent saves and preserve sequence'
   const modulePath = path.resolve(__dirname, '../../../src/infrastructure/persistence/json/checkpoint.repository.js');
   const worker = `
     const fs = require('fs');
-    const Repository = require(process.argv[1]);
+    const { principalizedRepository } = require(${JSON.stringify(path.resolve(__dirname, '../../helpers/json-persistence-principal'))});
+    const Repository = principalizedRepository(require(process.argv[1]));
     const file = process.argv[2];
     const ready = process.argv[3];
     const start = process.argv[4];
@@ -79,7 +83,8 @@ test('durable resume lease excludes concurrent recovery per tenant and expires a
   }, { tenantId: 'local', reason: 'lease-test' });
 
   const worker = `
-    const Repository = require(process.argv[1]);
+    const { principalizedRepository } = require(${JSON.stringify(path.resolve(__dirname, '../../helpers/json-persistence-principal'))});
+    const Repository = principalizedRepository(require(process.argv[1]));
     const repository = new Repository(process.argv[2]);
     try {
       const lease = repository.acquireResumeLease('recoverable-execution', {

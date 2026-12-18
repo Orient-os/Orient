@@ -45,7 +45,7 @@ jobs:
           ORIENT_PERSISTENCE: "json"
         run: |
           set -euo pipefail
-          export ORIENT_OWNER_BOOTSTRAP_PASSWORD="$(node -p 'require("node:crypto").randomInt(1000000000,9999999999).toString()')"
+          export ORIENT_OWNER_BOOTSTRAP_PASSWORD="$(node -p 'require("node:crypto").randomBytes(24).toString("base64url")')"
           data_dir="$(mktemp -d)"
           log_file="$(mktemp)"
           export ORIENT_DATA_DIR="$data_dir"

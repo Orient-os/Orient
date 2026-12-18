@@ -6,13 +6,14 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const ExecutionRepository = require('../../../../../src/infrastructure/persistence/json/execution.repository');
+const { withJsonPrincipal, jsonPrincipal } = require('../../../../helpers/json-persistence-principal');
 
 test('JSON execution terminal states are immutable across retries and repository restart', t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-execution-terminal-'));
   const filePath = path.join(directory, 'executions.json');
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
 
-  const repository = new ExecutionRepository(filePath);
+  const repository = withJsonPrincipal(new ExecutionRepository(filePath), jsonPrincipal());
   for (const status of ['completed', 'failed', 'cancelled']) {
     const executionId = 'execution-' + status;
     repository.insert({
@@ -49,7 +50,7 @@ test('JSON execution terminal states are immutable across retries and repository
     );
   }
 
-  const reopened = new ExecutionRepository(filePath);
+    const reopened = withJsonPrincipal(new ExecutionRepository(filePath), jsonPrincipal());
   for (const status of ['completed', 'failed', 'cancelled']) {
     assert.equal(reopened.findById('execution-' + status, { tenantId: 'tenant-a' }).status, status);
     assert.deepEqual(
@@ -64,7 +65,7 @@ test('JSON terminal integrity includes durable failure details, not only status'
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-json-terminal-failure-'));
   const filePath = path.join(directory, 'executions.json');
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-  const repository = new ExecutionRepository(filePath);
+  const repository = withJsonPrincipal(new ExecutionRepository(filePath), jsonPrincipal());
   repository.insert({
     executionId: 'execution-failure-details',
     requestId: 'request-failure-details',
@@ -93,7 +94,10 @@ test('JSON execution identity cannot be rebound by updates', t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-json-identity-'));
   const filePath = path.join(directory, 'executions.json');
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-  const repository = new ExecutionRepository(filePath);
+  const repository = withJsonPrincipal(
+    new ExecutionRepository(filePath),
+    jsonPrincipal('owner-a')
+  );
   repository.insert({
     id: 'stable-id',
     executionId: 'stable-execution',

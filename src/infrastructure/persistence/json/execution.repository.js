@@ -3,6 +3,11 @@ const path = require('path');
 const crypto = require('crypto');
 const { isDeepStrictEqual } = require('node:util');
 const { assertExecutionIdentityUnchanged, preserveExecutionIdentity } = require('../execution-identity');
+const {
+  assertUserPersistencePrincipal,
+  assertRecordBelongsToPrincipal,
+  assertPrincipalTenant
+} = require('../../../core/security/persistence-principal');
 
 const TERMINAL_EXECUTION_STATUSES = new Set(['completed', 'failed', 'cancelled']);
 
@@ -284,23 +289,33 @@ class ExecutionRepository {
     }
   }
 
-  findAll({ tenantId = null } = {}) {
-    return this.readRaw().map(execution => this.normalize(execution))
+  findAll({ tenantId = null, persistencePrincipal, includeUnowned = false } = {}) {
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
+    return this.readRaw()
+      .filter(execution => {
+        const owner = assertRecordBelongsToPrincipal(execution, principal, { allowUnowned: includeUnowned });
+        return owner === principal.userId || (includeUnowned && owner === null);
+      })
+      .map(execution => this.normalize(execution))
       .filter(execution => !tenantId || execution.metadata?.tenantId === tenantId || (tenantId === 'local' && !execution.metadata?.tenantId));
   }
 
-  findById(executionId, { tenantId = null } = {}) {
-    return this.findAll({ tenantId }).find(
+  findById(executionId, options = {}) {
+    return this.findAll(options).find(
       execution => execution.executionId === executionId || execution.id === executionId
     ) || null;
   }
 
-  findByGoalId(goalId, { tenantId = null } = {}) {
+  findByGoalId(goalId, { tenantId = null, persistencePrincipal, includeUnowned = false } = {}) {
     if (!goalId) return [];
-    return this.findAll({ tenantId }).filter(execution => execution.goalId === goalId);
+    return this.findAll({ tenantId, persistencePrincipal, includeUnowned }).filter(execution => execution.goalId === goalId);
   }
 
-  insert(execution, { tenantId = null } = {}) {
+  insert(execution, { tenantId = null, persistencePrincipal } = {}) {
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
+    assertRecordBelongsToPrincipal(execution, principal, { forWrite: true });
     const normalized = this.normalize(execution);
     if (tenantId && normalized.metadata?.tenantId !== tenantId) {
       throw new Error('Execution tenant mismatch');
@@ -328,7 +343,9 @@ class ExecutionRepository {
     });
   }
 
-  update(executionId, patch, { tenantId = null } = {}) {
+  update(executionId, patch, { tenantId = null, persistencePrincipal } = {}) {
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     if (!executionId) {
       throw new TypeError('executionId is required');
     }
@@ -351,7 +368,9 @@ class ExecutionRepository {
       }
 
       const current = this.normalize(executions[index]);
+      assertRecordBelongsToPrincipal(current, principal, { forWrite: true });
       assertExecutionIdentityUnchanged(current, patch);
+      assertRecordBelongsToPrincipal({ ...current, ...patch }, principal, { forWrite: true });
 
       if (tenantId && current.metadata?.tenantId !== tenantId && !(tenantId === 'local' && !current.metadata?.tenantId)) return null;
       if (tenantId && patch.metadata?.tenantId && patch.metadata.tenantId !== tenantId) throw new Error('Execution tenant mismatch');
@@ -390,7 +409,9 @@ class ExecutionRepository {
     });
   }
 
-  requestCancellation(executionId, reason = 'Execution cancellation requested', { tenantId = null } = {}) {
+  requestCancellation(executionId, reason = 'Execution cancellation requested', { tenantId = null, persistencePrincipal } = {}) {
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     if (!executionId) throw new TypeError('executionId is required');
 
     return this.withLock(() => {
@@ -399,6 +420,7 @@ class ExecutionRepository {
       if (index === -1) return null;
 
       const current = this.normalize(executions[index]);
+      assertRecordBelongsToPrincipal(current, principal, { forWrite: true });
       if (tenantId && current.metadata?.tenantId !== tenantId && !(tenantId === 'local' && !current.metadata?.tenantId)) return null;
 
       if (['completed', 'failed', 'cancelled'].includes(current.status)) {
@@ -417,7 +439,9 @@ class ExecutionRepository {
     });
   }
 
-  deleteById(executionId, { tenantId = null } = {}) {
+  deleteById(executionId, { tenantId = null, persistencePrincipal } = {}) {
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     return this.withLock(() => {
       const executions = this.readRaw();
 
@@ -431,6 +455,7 @@ class ExecutionRepository {
         return false;
       }
 
+      assertRecordBelongsToPrincipal(executions[index], principal, { forWrite: true });
       if (tenantId && executions[index]?.metadata?.tenantId !== tenantId) return false;
 
       executions.splice(index, 1);
@@ -440,8 +465,8 @@ class ExecutionRepository {
     });
   }
 
-  count() {
-    return this.readRaw().length;
+  count({ persistencePrincipal, tenantId = null, includeUnowned = false } = {}) {
+    return this.findAll({ persistencePrincipal, tenantId, includeUnowned }).length;
   }
 }
 

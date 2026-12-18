@@ -7,6 +7,7 @@ const ProviderConsentPolicy = require('../../src/core/model/provider-consent-pol
 const ModelRouter = require('../../src/core/model/model-router');
 const ExternalProviderAdapter = require('../../src/infrastructure/model/external-provider.adapter');
 const TransientCredentialVault = require('../../src/infrastructure/security/transient-credential-vault');
+const { testExecutionOptions } = require('../helpers/execution-principal');
 const AgentService = require('../../src/application/agent/agent.service');
 
 function createFailingRouter() {
@@ -80,7 +81,7 @@ test('final answer writer persists unavailable after upstream failure without le
     agentOrchestrator: { async completeModel(request) { return fixture.router.complete(request); } }
   };
   const service = new AgentService(runtime);
-  const answer = await service.getFinalAnswer(execution.executionId);
+  const answer = await service.getFinalAnswer(execution.executionId, testExecutionOptions(runtime));
   assert.deepEqual(answer, { text: null, status: 'unavailable' });
   assert.equal(JSON.stringify(answer).includes('UPSTREAM_SECRET_SENTINEL'), false);
   assert.equal(JSON.stringify(answer).includes('TEST-SECRET-NOT-REAL'), false);

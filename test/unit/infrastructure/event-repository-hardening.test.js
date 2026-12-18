@@ -5,8 +5,10 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 
-const EventRepository =
-  require('../../../src/infrastructure/persistence/json/event.repository');
+const { principalizedRepository } = require('../../helpers/json-persistence-principal');
+const EventRepository = principalizedRepository(
+  require('../../../src/infrastructure/persistence/json/event.repository')
+);
 
 function fixture(t, options = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-event-hardening-'));
@@ -254,7 +256,16 @@ test('execution, goal, and type queries apply their filters', t => {
 test('concurrent processes append without losing or overwriting events', { timeout: 15000 }, async t => {
   const { filePath, repository } = fixture(t, { lockTimeoutMs: 10000 });
   const modulePath = require.resolve('../../../src/infrastructure/persistence/json/event.repository');
-  const script = `const EventRepository = require(${JSON.stringify(modulePath)});\nconst repository = new EventRepository(process.argv[1], { lockTimeoutMs: 10000 });\nrepository.append({ id: process.argv[2], type: 'concurrent.write' });\n`;
+  const principalModule = require.resolve('../../helpers/json-persistence-principal');
+  const script = `const EventRepository = require(${JSON.stringify(modulePath)});
+const { jsonPrincipal } = require(${JSON.stringify(principalModule)});
+const persistencePrincipal = jsonPrincipal();
+const repository = new EventRepository(process.argv[1], { lockTimeoutMs: 10000 });
+repository.append({
+  id: process.argv[2], type: 'concurrent.write',
+  data: { userId: persistencePrincipal.userId, tenantId: persistencePrincipal.tenantId }
+}, { persistencePrincipal });
+`;
 
   const appendFromProcess = id => new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ['-e', script, filePath, id], { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -272,18 +283,18 @@ test('concurrent processes append without losing or overwriting events', { timeo
   assert.deepEqual(repository.findAll().map(event => event.id).sort(), ['concurrent-a', 'concurrent-b']);
 });
 
-test('clear removes all events while preserving a usable repository', t => {
+test('clear fails closed instead of bypassing user-scoped event isolation', t => {
   const { repository } = fixture(t);
   repository.appendMany([
     { id: 'clear-1', type: 'task.started', data: {} },
     { id: 'clear-2', type: 'task.completed', data: {} }
   ]);
 
-  repository.clear();
-
-  assert.equal(repository.count(), 0);
-  assert.deepEqual(repository.findAll(), []);
-  assert.equal(repository.append({ id: 'after-clear', type: 'task.started', data: {} }).id, 'after-clear');
+  assert.throws(
+    () => repository.clear(),
+    error => error.code === 'PERSISTENCE_USER_SCOPE_REQUIRED'
+  );
+  assert.equal(repository.count(), 2);
 });
 
 test('constructor rejects invalid arguments and accepts the minimum positive lock timeout', t => {

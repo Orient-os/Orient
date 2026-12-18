@@ -1,0 +1,104 @@
+<section>
+<div class="short">
+        <h2>In short</h2>
+        <ul>
+          <li>The public site has no accounts, no analytics, no advertising and no tracking cookies.</li>
+          <li>Accounts exist only inside an ORIENT installation: username, password hash, creation date, disabled flag. Public registration does not request an email or profile.</li>
+          <li>Your tasks, memory, chats and execution records stay on the device where ORIENT runs. The project does not receive them.</li>
+          <li>The owner console shows account metadata and request logs, not the content of users' work.</li>
+          <li>We do not sell data and we do not run ads.</li>
+          <li>A local model is the default. If you add an external provider key and grant consent, the request context needed to answer goes to that provider.</li>
+        </ul>
+      </div>
+</section>
+<section>
+<h2>1. What this policy covers, and what it does not claim</h2>
+<p>This policy describes the behavior of the current code. ORIENT is pre-release software, so this page changes when the code changes. We do not claim compliance with GDPR, SOC 2, or any other legal or certification framework. Nothing here is a promise that a future version will behave the same way.</p>
+</section>
+<section>
+<h2>2. The public website</h2>
+<p>The public site is a set of static pages published with GitHub Pages. It has no sign-up, account server, analytics, advertising, third-party scripts or tracking cookies.</p>
+<p>The language is part of the page address. The public site does not store your language preference in your browser.</p>
+<p>GitHub, as the hosting provider, may keep standard access logs such as IP address, user agent and time for security and operations. Those logs belong to GitHub and are covered by GitHub's own privacy statement. The ORIENT project does not receive them.</p>
+<p>Sign-up and sign-in only work when the site is served by an ORIENT installation on your own machine. On the public static site there is no account server and nothing to sign up to.</p>
+</section>
+<section>
+<h2>3. Accounts in an ORIENT installation</h2>
+<p>An installation stores the minimum needed to sign in:</p>
+<div class="table-wrap">
+        <table>
+          <thead><tr><th>Field</th><th>What it is</th><th>Why it exists</th></tr></thead>
+          <tbody>
+            <tr><td><strong>Username</strong></td><td>3–32 characters you choose</td><td>Identify the account at sign-in</td></tr>
+            <tr><td><strong>Password hash</strong></td><td>scrypt hash with a random salt</td><td>Verify sign-in without storing the password</td></tr>
+            <tr><td><strong>Creation date</strong></td><td>Timestamp</td><td>Basic account record</td></tr>
+            <tr><td><strong>Disabled flag</strong></td><td>true / false</td><td>Let the operator block an account</td></tr>
+          </tbody>
+        </table>
+      </div>
+<p>Regular account registration asks for a username and password. The local owner identity uses a configured email address for sign-in.</p>
+<p>Regular user sign-in sessions are kept in server memory only. They last 8 hours and end on sign-out, server restart, or account disable. They are not written to disk, so restarting the server signs everyone out.</p>
+<p>The owner console can list accounts (username, role, creation date, disabled) and read the access log described below. It does not show another account's memory, chats, tasks or execution records.</p>
+</section>
+<section>
+<h2>4. Your work data</h2>
+<p>Memory, memory audit records, chat history, the work profile, tasks, executions, events, approvals and logs live on the device where ORIENT runs. By default they sit in <code>.orient-data</code> in the project root, or in the directory set by <code>ORIENT_DATA_DIR</code>.</p>
+<p>If you configure PostgreSQL persistence, that database is where the data lives, and where it runs is your choice. The project does not receive this data in either mode.</p>
+<p>In the current pre-release, only the owner account can use chat and run tasks. Ordinary accounts can sign up, sign in and change their password. Per-user separation inside one installation is not released yet.</p>
+</section>
+<section>
+<h2>5. AI models and external providers</h2>
+<p>By default ORIENT runs without a model (a deterministic planner) or with a local Ollama model. In both cases nothing is sent anywhere for the model.</p>
+<p>You can add a key for an external provider: OpenAI, Gemini, OpenRouter or Groq. Sending requires both a key and a recorded consent for that provider, and the consent can be revoked. When a request is sent, the content needed to answer goes to that provider: your message and the context the runtime assembles for the task. The provider's own terms and retention policy apply from that point.</p>
+<div class="note"><p>Known limits: consent is recorded per installation, not per user. The provider key is held in the running process and is not written to disk, so it must be entered again after a restart. Review what a task includes before you enable an external provider.</p></div>
+</section>
+<section>
+<h2>6. How long data is kept</h2>
+<div class="table-wrap">
+        <table>
+          <thead><tr><th>Data</th><th>Where</th><th>Kept for</th></tr></thead>
+          <tbody>
+
+            <tr><td>Account record</td><td>Installation data directory, <code>users.json</code></td><td>Until the operator deletes it. No automatic expiry.</td></tr>
+            <tr><td>Sign-in session</td><td>Server memory</td><td>8 hours, sign-out, restart, or account disable</td></tr>
+            <tr><td>Access log</td><td>Data directory, <code>access-audit.jsonl</code></td><td>Rotated by size: 5 MiB per file, 3 previous files kept, oldest overwritten. No time-based deletion.</td></tr>
+            <tr><td>Memory and memory audit</td><td>Your device</td><td>Until you delete them. Deletion is archival (see below).</td></tr>
+            <tr><td>Chat history and work profile</td><td>Your device</td><td>Until you clear them</td></tr>
+            <tr><td>Tasks, executions, events, approvals</td><td>Your device</td><td>Until you delete them or remove the data directory</td></tr>
+            <tr><td>Export archives</td><td>Wherever you save them</td><td>You control them. They are not encrypted.</td></tr>
+            <tr><td>Requests to a model provider</td><td>The provider</td><td>The provider's policy</td></tr>
+          </tbody>
+        </table>
+      </div>
+</section>
+<section>
+<h2>7. Seeing, exporting, deleting and correcting your data</h2>
+<p><strong>See it.</strong> Your work data is on your device. The memory page and dashboard show stored state, and the data directory holds the files.</p>
+<p><strong>Export it.</strong> From a checkout, with all ORIENT processes stopped: <code>npm run orient-data -- export /path/orient-user-data.orient</code>. This is supported on Linux with JSON persistence only. The archive contains personal memory, memory audit, the work profile and chat history. It does not contain accounts, the access log, executions, events or approvals. It is not encrypted and it is not a full installation backup.</p>
+<p><strong>Delete it.</strong> Deleting a memory is archival: the memory stops being used, an audit record stays, and an export can still contain it. Clearing chat history removes the chat, while task and execution records are separate. For full local erasure, stop ORIENT and remove the data directory. There is no delete-account button yet: on your own installation, remove the account from <code>users.json</code> while ORIENT is stopped; on an installation you do not run, ask its operator.</p>
+<p><strong>Correct it.</strong> You can change your password from the account page. Changing a username is not available.</p>
+<p><strong>Complain.</strong> Use the <a href="reports.html">reports page</a>.</p>
+</section>
+<section>
+<h2>8. Security</h2>
+<ul>
+        <li>Passwords are stored as scrypt hashes with random salts.</li>
+        <li>The HTTP interface binds to loopback only and rejects remote or wildcard addresses.</li>
+        <li>Sensitive owner actions use origin checks and session CSRF tokens. See the security policy for the supported boundaries.</li>
+        <li>There is no encryption at rest. Data files are protected by filesystem permissions, not encryption, so anyone with access to the operating-system account can read them.</li>
+        <li>The project is not security-certified, and no test proves the absence of vulnerabilities.</li>
+      </ul>
+</section>
+<section>
+<h2>9. Children</h2>
+<p>No age and no personal profile is collected at sign-up. ORIENT is not directed at children, and we do not knowingly collect data about them.</p>
+</section>
+<section>
+<h2>10. Changes to this policy</h2>
+<p>Material changes are recorded in the repository. Continuing to use the site or the software after a change means the new version applies.</p>
+</section>
+<section>
+<h2>11. Contact</h2>
+<p>Questions about this policy go through the <a href="contact.html">contact page</a> or the repository. Project email is unavailable until the domain is registered.</p>
+<a class="backtop" href="#main">Back to top ↑</a>
+</section>

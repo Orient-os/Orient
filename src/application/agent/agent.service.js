@@ -319,6 +319,7 @@ class AgentService {
   }
 
   async prepareFinalAnswer(executionId, persistencePrincipal = null) {
+    const { tenantId } = resolvePersistenceRequestScope({ tenantId: this.runtime.tenantId, persistencePrincipal });
     const status = await this.getExecutionStatus(executionId, { persistencePrincipal });
     if (status?.status !== 'completed') {
       return { state: 'pending', executionStatus: status?.status ?? null };
@@ -334,9 +335,8 @@ class AgentService {
       return { state: 'unavailable' };
     }
 
-    const tenantId = this.runtime.tenantId || 'local';
     const operationId = finalAnswerOperationId(tenantId, executionId);
-    const options = { tenantId, ...(persistencePrincipal ? { persistencePrincipal } : {}) };
+    const options = { tenantId, persistencePrincipal };
     const existing = await repository.findByKey(operationId, options);
     if (existing?.status === 'completed') {
       return { state: 'completed', answer: normalizeFinalAnswer(existing.result), record: existing };
@@ -356,7 +356,7 @@ class AgentService {
       planRevision: 1,
       operationId,
       tenantId,
-      ...(persistencePrincipal ? { persistencePrincipal } : {})
+      persistencePrincipal
     });
     if (!begun.created) {
       if (begun.record?.status === 'completed') {

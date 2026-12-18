@@ -24,6 +24,10 @@ test('real Chromium owner first-run flow, dashboard runtime failure state, and p
   t.after(() => ownerContext.close());
   const ownerPage = await ownerContext.newPage();
 
+  await ownerPage.goto(baseUrl + '/runtime/pairing');
+  await ownerPage.getByText('سجّل دخول المالك لإدارة الاقتران.', { exact: true }).waitFor({ timeout: 5000 });
+  assert.equal(await ownerPage.locator('#create-code').isDisabled(), true);
+
   await ownerPage.goto(baseUrl + '/auth');
   await ownerPage.waitForFunction(() => { const image = document.querySelector('.brand-logo'); return image && image.complete && image.naturalWidth > 0; });
   assert.ok(await ownerPage.locator('.brand-logo').evaluate(image => image.naturalWidth > 0), 'auth page brand logo must load');
@@ -44,6 +48,10 @@ test('real Chromium owner first-run flow, dashboard runtime failure state, and p
   await ownerPage.getByRole('heading', { name: 'لوحة تحكم المالك' }).waitFor();
   await ownerPage.getByRole('heading', { name: 'اتصال محرك ORIENT' }).waitFor();
 
+  await ownerPage.goto(baseUrl + '/runtime/pairing');
+  await ownerPage.locator('#create-code').click();
+  await ownerPage.waitForFunction(() => /^\d{8}$/.test(document.getElementById('pairing-code')?.textContent || ''));
+
   const ownerDashboardResponse = await ownerPage.goto(baseUrl + '/owner');
   assert.match(ownerDashboardResponse.headers()['content-security-policy'] || '', /img-src 'self'/);
   const ownerLogo = ownerPage.locator('.brand-logo');
@@ -54,6 +62,35 @@ test('real Chromium owner first-run flow, dashboard runtime failure state, and p
   });
   assert.ok(await ownerLogo.evaluate(image => image.naturalWidth > 0), 'the owner dashboard logo must load in Chromium');
   await ownerPage.screenshot({ path: path.join(process.cwd(), 'artifacts', 'website-brand', 'owner-dashboard-mobile.png'), fullPage: true });
+  const providerCard = ownerPage.locator('#provider-card');
+  await providerCard.getByRole('heading', { name: 'المزودات الخارجية' }).waitFor({ timeout: 5000 });
+  const provider = providerCard.locator('article').filter({ has: ownerPage.getByRole('heading', { name: 'openai', exact: true }) });
+  const key = provider.getByLabel('مفتاح API');
+  assert.equal(await key.getAttribute('type'), 'password');
+  const fixtureCredential = require('node:crypto').randomBytes(18).toString('base64url');
+  await key.fill(fixtureCredential);
+
+  async function updateProvider(action, method, label) {
+    const [response] = await Promise.all([
+      ownerPage.waitForResponse(result =>
+        new URL(result.url()).pathname === '/owner/providers/openai/' + action &&
+        result.request().method() === method),
+      provider.getByRole('button', { name: label, exact: true }).click()
+    ]);
+    assert.equal(response.status(), 200);
+    assert.equal((await response.text()).includes(fixtureCredential), false);
+  }
+
+  await updateProvider('key', 'PUT', 'حفظ المفتاح');
+  await provider.getByText(/المفتاح: موجود/).waitFor();
+  assert.equal(await key.inputValue(), '');
+  await updateProvider('consent', 'PUT', 'منح الموافقة');
+  await provider.getByText(/الموافقة: ممنوحة/).waitFor();
+  await updateProvider('consent', 'DELETE', 'سحب الموافقة');
+  await provider.getByText(/الموافقة: غير ممنوحة/).waitFor();
+  await updateProvider('key', 'DELETE', 'مسح المفتاح');
+  await provider.getByText(/المفتاح: المفتاح ناقص/).waitFor();
+
   await ownerPage.goto(baseUrl + '/dashboard.html');
   await ownerPage.getByRole('button', { name: 'فحص الاتصال' }).waitFor();
   await ownerPage.waitForFunction(() => {

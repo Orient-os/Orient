@@ -11,6 +11,10 @@ const SqlitePersistence = require('../../../../src/infrastructure/persistence/sq
 const { PostgresPersistence } = require('../../../../src/infrastructure/persistence/postgres/postgres-persistence');
 const { resolvePersistenceCapabilities } = require('../../../../src/core/persistence/contracts/persistence-capability-validator');
 const { MANIFESTS } = require('../../../../src/infrastructure/persistence/manifests/persistence-manifest-registry');
+const {
+  withJsonPersistencePrincipal,
+  jsonPrincipal
+} = require('../../../helpers/json-persistence-principal');
 
 function createAggregateContext() {
   return {
@@ -38,7 +42,10 @@ test('JSON adapter reads no partial aggregate after checkpoint commit failure', 
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-json-aggregate-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
 
-  const persistence = new JsonPersistence({ dataDirectory: directory });
+  const persistence = withJsonPersistencePrincipal(
+    new JsonPersistence({ dataDirectory: directory }),
+    jsonPrincipal()
+  );
   persistence.checkpoints ||= new JsonCheckpointRepository(path.join(directory, 'checkpoints.json'));
   const context = createAggregateContext();
   persistence.executions.insert({
@@ -168,7 +175,10 @@ test('JSON with manifest-declared SUPPORTED atomic commit contract commits throu
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-json-atomic-contract-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
 
-  const persistence = new JsonPersistence({ dataDirectory: directory });
+  const persistence = withJsonPersistencePrincipal(
+    new JsonPersistence({ dataDirectory: directory }),
+    jsonPrincipal()
+  );
   const context = createAggregateContext();
   persistence.executions.insert({
     ...context.snapshot(),

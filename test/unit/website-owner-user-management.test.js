@@ -12,11 +12,12 @@ const BOOTSTRAP_CREDENTIAL = ['temporary', 'owner', 'test', 'password'].join('-'
 const ROTATED_CREDENTIAL = ['permanent', 'owner', 'test', 'password'].join('-');
 const PUBLIC_CREDENTIAL = ['public', 'user', 'test', 'password'].join('-');
 
-async function startServer(t) {
+async function startServer(t, activityAudit = null) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-owner-users-'));
   const instance = createOwnerServer({
     dataDir,
     bootstrapPassword: BOOTSTRAP_CREDENTIAL,
+    activityAudit,
     log: () => {}
   });
   await new Promise((resolve, reject) => {
@@ -115,6 +116,7 @@ test('owner can suspend a user, revoke active sessions, and restore access', asy
   const usersData = await usersResponse.json();
   const user = usersData.users.find(item => item.username === 'test-user');
   assert.ok(user);
+  assert.deepEqual(instance.getAccountMetrics(), { registeredAccounts: 1, newAccountsLast7Days: 1, disabledAccounts: 0 });
   assert.equal(resolvedUserSession.userId, user.id);
 
   const rejectedOrigin = await fetch(baseUrl + '/api/owner/users/' + user.id, {
@@ -251,4 +253,62 @@ test('disabled accounts and expired user sessions receive 401 from the real Runt
   }
 
   assert.equal(runtimeCalls, 0, 'neither rejected request may reach Runtime task creation');
+});
+
+
+test('website records authentication outcomes without account or credential data', async t => {
+  const outcomes = [];
+  const activityAudit = {
+    recordAuthenticationOutcome(outcome) {
+      outcomes.push(outcome);
+      return Promise.resolve();
+    }
+  };
+  const { baseUrl } = await startServer(t, activityAudit);
+  const registration = await postJson(baseUrl + '/api/auth/register', {
+    username: 'audit-user',
+    password: PUBLIC_CREDENTIAL
+  }, null, baseUrl);
+  assert.equal(registration.status, 201);
+
+  const failed = await postJson(baseUrl + '/api/auth/login', {
+    username: 'audit-user',
+    password: 'incorrect-audit-password'
+  }, null, baseUrl);
+  assert.equal(failed.status, 401);
+
+  const succeeded = await postJson(baseUrl + '/api/auth/login', {
+    username: 'audit-user',
+    password: PUBLIC_CREDENTIAL
+  }, null, baseUrl);
+  assert.equal(succeeded.status, 200);
+  assert.deepEqual(outcomes, ['user_login_failed', 'user_login_success']);
+  assert.doesNotMatch(JSON.stringify(outcomes), /password|token|username|email|audit-user/i);
+});
+
+
+test('website logs authentication activity write failures without exposing account details', async t => {
+  const captured = [];
+  const append = fs.appendFileSync;
+  t.mock.method(fs, 'appendFileSync', (file, contents, ...options) => {
+    if (path.basename(file) === 'orient.log') {
+      captured.push(JSON.parse(contents));
+      return;
+    }
+    return append(file, contents, ...options);
+  });
+  const detail = 'private-website-audit-error-fixture';
+  const { baseUrl } = await startServer(t, {
+    recordAuthenticationOutcome() { return Promise.reject(new Error(detail)); }
+  });
+  const response = await postJson(baseUrl + '/api/owner/login', {
+    username: 'Admin', password: BOOTSTRAP_CREDENTIAL
+  }, null, baseUrl);
+  assert.equal(response.status, 200);
+  await response.arrayBuffer();
+  assert.deepEqual(captured.map(({ level, message, code }) => ({ level, message, code })), [
+    { level: 'ERROR', message: 'Authentication activity write failed', code: 'AUTHENTICATION_ACTIVITY_WRITE_FAILED' }
+  ]);
+  assert.equal(JSON.stringify(captured).includes(detail), false);
+  assert.equal(JSON.stringify(captured).includes(BOOTSTRAP_CREDENTIAL), false);
 });

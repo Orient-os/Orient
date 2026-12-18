@@ -22,6 +22,8 @@ const OwnerIdentityService =
   require('./src/core/security/owner-identity-service');
 const OwnerIdentityRuntimeAdapter =
   require('./src/core/security/owner-identity-runtime-adapter');
+const OwnerMetricsService =
+  require('./src/application/owner/owner-metrics.service');
 const { createOwnerServer } = require('./server');
 
 const AgentRegistry =
@@ -143,6 +145,8 @@ const createAgentRoutes =
 
 const createServer =
   require('./src/interfaces/http/server');
+const BrowserRuntimeGateway = require('./src/interfaces/http/browser-runtime-gateway');
+const { parseAllowedOrigins } = require('./src/interfaces/http/browser-runtime-origin-policy');
 
 // Resolve owner storage and acquire the shared process barrier before any
 // persistence adapter, journal recovery, repository migration, or owner store.
@@ -210,6 +214,10 @@ const accessAuditRepository =
   new JsonAccessAuditRepository(
     require('path').join(config.agentDataDirectory, 'access-audit.jsonl')
   );
+const ownerActivityRepository =
+  new JsonAccessAuditRepository(
+    path.join(websiteDataDir, 'server-activity.jsonl')
+  );
 
 const ownerBootstrapPassword = process.env.ORIENT_OWNER_BOOTSTRAP_PASSWORD || process.env.ORIENT_OWNER_PASSWORD;
 const ownerEmail = process.env.ORIENT_OWNER_EMAIL?.trim() || undefined;
@@ -217,10 +225,7 @@ const ownerStateFile = path.join(websiteDataDir, 'owner.json');
 let ownerWorkProfileStore;
 let ownerChatConversationStore;
 if (!fs.existsSync(ownerStateFile) && !ownerBootstrapPassword) {
-  throw new Error('First-run owner setup requires ORIENT_OWNER_BOOTSTRAP_PASSWORD (exactly 10 digits). Set it in the protected environment before starting ORIENT.');
-}
-if (!fs.existsSync(ownerStateFile) && !/^\d{10}$/.test(ownerBootstrapPassword || '')) {
-  throw new Error('ORIENT_OWNER_BOOTSTRAP_PASSWORD must contain exactly 10 numeric digits for first-run setup.');
+  throw new Error('First-run owner setup requires ORIENT_OWNER_BOOTSTRAP_PASSWORD. Set it in the protected environment before starting ORIENT.');
 }
 const ownerIdentityService = new OwnerIdentityService({
   // Keep the website's established state path so legacy owner credentials and
@@ -233,7 +238,12 @@ const ownerAuthService = new OwnerIdentityRuntimeAdapter({ identity: ownerIdenti
 const website = createOwnerServer({
   dataDir: websiteDataDir,
   identity: ownerAuthService,
+  activityAudit: ownerActivityRepository,
   log: () => {}
+});
+const ownerMetricsService = new OwnerMetricsService({
+  getAccountMetrics: options => website.getAccountMetrics(options),
+  getActivityMetrics: options => ownerActivityRepository.getMetricsSnapshot(options)
 });
 if (ownerIdentityService.createdBootstrap) {
   // The configured bootstrap secret is never written to logs or stdout.
@@ -530,12 +540,22 @@ const agentRoutes =
     }
   });
 
+const browserRuntimeAllowedOrigins = parseAllowedOrigins(
+  process.env.ORIENT_BROWSER_RUNTIME_ORIGINS || ''
+);
+const browserRuntimeGateway = new BrowserRuntimeGateway({
+  allowedOrigins: browserRuntimeAllowedOrigins,
+  apiVersion: 1
+});
+
 const server =
   createServer({
     memoryRoutes,
     agentRoutes,
     accessAudit: accessAuditRepository,
+    activityAudit: ownerActivityRepository,
     ownerAuth: ownerAuthService,
+    ownerMetrics: ownerMetricsService,
     ownerProfile: ownerWorkProfileStore,
     providerRoutes,
     ownerChatStore: ownerChatConversationStore,
@@ -552,6 +572,9 @@ const server =
       }
     },
     websiteHandler: website.handler,
+    browserRuntimeGateway,
+    browserRuntimeAllowedOrigins,
+    browserRuntimeVersion: config.version,
     userSessionResolver: website.resolveUserSession,
     tenantId: config.defaultTenantId,
     ownerId: 'owner',

@@ -65,4 +65,27 @@ function assertPersistencePrincipal(principal) {
   return principal;
 }
 
-module.exports = { createPersistencePrincipal, assertPersistencePrincipal };
+function resolvePersistenceRequestScope({ tenantId = null, persistencePrincipal = null } = {}) {
+  if (!persistencePrincipal) {
+    return { tenantId: tenantId || null, userId: null };
+  }
+
+  const principal = assertPersistencePrincipal(persistencePrincipal);
+  const effectiveTenant = tenantId || principal.tenantId;
+  if (effectiveTenant !== principal.tenantId) {
+    throw Object.assign(new Error('Persistence principal tenant mismatch'), {
+      code: 'TENANT_PERSISTENCE_MISMATCH'
+    });
+  }
+
+  return {
+    tenantId: effectiveTenant,
+    userId: principal.userId
+  };
+}
+
+module.exports = {
+  createPersistencePrincipal,
+  assertPersistencePrincipal,
+  resolvePersistenceRequestScope
+};

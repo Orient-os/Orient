@@ -35,13 +35,13 @@ test('owner first-run login forces password replacement and persists only a pass
     assert.equal((await status.json()).passwordChangeRequired, true);
 
     const badLogin = await fetch(base + '/api/owner/login', {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', headers: { Origin: base, 'content-type': 'application/json' },
       body: JSON.stringify({ username: 'Admin', password: 'wrong-password' })
     });
     assert.equal(badLogin.status, 401);
 
     const login = await fetch(base + '/api/owner/login', {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', headers: { Origin: base, 'content-type': 'application/json' },
       body: JSON.stringify({ username: 'Admin', password: bootstrap })
     });
     assert.equal(login.status, 200);
@@ -50,13 +50,13 @@ test('owner first-run login forces password replacement and persists only a pass
     const cookie = login.headers.get('set-cookie').split(';')[0];
 
     const shortPassword = await fetch(base + '/api/owner/password', {
-      method: 'POST', headers: { 'content-type': 'application/json', cookie },
+      method: 'POST', headers: { Origin: base, 'content-type': 'application/json', cookie },
       body: JSON.stringify({ password: 'short', confirmPassword: 'short' })
     });
     assert.equal(shortPassword.status, 400);
 
     const changed = await fetch(base + '/api/owner/password', {
-      method: 'POST', headers: { 'content-type': 'application/json', cookie },
+      method: 'POST', headers: { Origin: base, 'content-type': 'application/json', cookie },
       body: JSON.stringify({ password: permanent, confirmPassword: permanent })
     });
     assert.equal(changed.status, 200);
@@ -76,14 +76,14 @@ test('owner first-run login forces password replacement and persists only a pass
     base = await listen(instance.server);
 
     const restartLogin = await fetch(base + '/api/owner/login', {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', headers: { Origin: base, 'content-type': 'application/json' },
       body: JSON.stringify({ username: 'Admin', password: permanent })
     });
     assert.equal(restartLogin.status, 200);
     assert.equal((await restartLogin.json()).passwordChangeRequired, false);
 
     const bootstrapRejected = await fetch(base + '/api/owner/login', {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', headers: { Origin: base, 'content-type': 'application/json' },
       body: JSON.stringify({ username: 'Admin', password: bootstrap })
     });
     assert.equal(bootstrapRejected.status, 401);

@@ -81,7 +81,7 @@ test('HTTP memory task persists across repository restart and remains tenant-sco
     recoveryEngine: new RecoveryEngine()
   });
   const persistence = new JsonPersistence({ rootDir: runtimeState });
-  const { ownerAuth, cookie } = await testOwnerSession();
+  const { ownerAuth, cookie, csrfToken } = await testOwnerSession();
   const runtime = new OrientRuntime({
     toolRegistry,
     agentOrchestrator,
@@ -121,7 +121,7 @@ test('HTTP memory task persists across repository restart and remains tenant-sco
 
   const response = await fetch(`${baseUrl}/agent`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', Origin: baseUrl, Cookie: cookie },
+    headers: { 'content-type': 'application/json', Origin: baseUrl, Cookie: cookie, 'x-orient-csrf': csrfToken },
     body: JSON.stringify({ input: 'احفظ أنني أختبر ORIENT ONE' })
   });
   assert.equal(response.status, 200);

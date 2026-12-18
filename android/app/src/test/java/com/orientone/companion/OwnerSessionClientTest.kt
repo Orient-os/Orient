@@ -52,6 +52,7 @@ class OwnerSessionClientTest {
         val executionCookie = AtomicReference<String?>()
         val taskMethod = AtomicReference<String?>()
         val taskCookie = AtomicReference<String?>()
+        val taskCsrf = AtomicReference<String?>()
         val taskBody = AtomicReference<String?>()
         val logoutCsrf = AtomicReference<String?>()
         val logoutCookie = AtomicReference<String?>()
@@ -94,6 +95,7 @@ class OwnerSessionClientTest {
                 "/agent" -> {
                     taskMethod.set(exchange.requestMethod)
                     taskCookie.set(exchange.requestHeaders.getFirst("Cookie"))
+                    taskCsrf.set(exchange.requestHeaders.getFirst("X-ORIENT-CSRF"))
                     taskBody.set(exchange.requestBody.bufferedReader().readText())
                     taskRequests.incrementAndGet()
                     respond(exchange, 200, """{"status":"completed"}""")
@@ -127,6 +129,7 @@ class OwnerSessionClientTest {
             assertTrue(executionCookie.get()?.startsWith("orient_owner_session=") == true)
             assertEquals("POST", taskMethod.get())
             assertTrue(taskCookie.get()?.startsWith("orient_owner_session=") == true)
+            assertEquals("csrf-test-token", taskCsrf.get())
             assertTrue(taskBody.get()?.contains("test task") == true)
             assertEquals("csrf-test-token", logoutCsrf.get())
             assertTrue(logoutCookie.get()?.startsWith("orient_owner_session=") == true)

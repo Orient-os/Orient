@@ -35,7 +35,7 @@ test('public registration creates a regular account and never grants owner dashb
   }
 
   const registered = await fetch(base + '/api/auth/register', {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { Origin: base, 'content-type': 'application/json' },
     body: JSON.stringify({ username: 'public_user', password: 'long-public-password-123' })
   });
   assert.equal(registered.status, 201);
@@ -61,7 +61,7 @@ test('public registration creates a regular account and never grants owner dashb
   assert.equal(fs.statSync(path.join(dataDir, 'users.json')).mode & 0o777, 0o600);
 
   const logout = await fetch(base + '/api/auth/logout', {
-    method: 'POST', headers: { 'content-type': 'application/json', cookie },
+    method: 'POST', headers: { Origin: base, 'content-type': 'application/json', cookie },
     body: '{}'
   });
   assert.equal(logout.status, 200);
@@ -78,13 +78,13 @@ test('owner alone can open the dashboard after mandatory password replacement', 
   t.after(() => close(instance.server));
 
   const login = await fetch(base + '/api/owner/login', {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { Origin: base, 'content-type': 'application/json' },
     body: JSON.stringify({ username: 'Admin', password: 'temporary-owner-password-9F!x' })
   });
   assert.equal(login.status, 200);
   let cookie = login.headers.get('set-cookie').split(';')[0];
   const secondLogin = await fetch(base + '/api/owner/login', {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { Origin: base, 'content-type': 'application/json' },
     body: JSON.stringify({ username: 'Admin', password: 'temporary-owner-password-9F!x' })
   });
   assert.equal(secondLogin.status, 200);
@@ -100,7 +100,7 @@ test('owner alone can open the dashboard after mandatory password replacement', 
   assert.match(await setupPage.text(), /OWNER CAPABILITIES/);
 
   const changed = await fetch(base + '/api/owner/password', {
-    method: 'POST', headers: { 'content-type': 'application/json', cookie },
+    method: 'POST', headers: { Origin: base, 'content-type': 'application/json', cookie },
     body: JSON.stringify({ password: 'permanent-owner-password-2026!', confirmPassword: 'permanent-owner-password-2026!' })
   });
   assert.equal(changed.status, 200);
@@ -135,7 +135,7 @@ test('owner can disable and re-enable a public account, and disabling revokes it
   t.after(() => close(instance.server));
 
   const registered = await fetch(base + '/api/auth/register', {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { Origin: base, 'content-type': 'application/json' },
     body: JSON.stringify({ username: 'managed_user', password: 'long-public-password-123' })
   });
   assert.equal(registered.status, 201);
@@ -143,25 +143,25 @@ test('owner can disable and re-enable a public account, and disabling revokes it
   const userId = JSON.parse(fs.readFileSync(path.join(dataDir, 'users.json'), 'utf8'))[0].id;
 
   const denied = await fetch(base + '/api/owner/users/' + userId + '/status', {
-    method: 'POST', headers: { 'content-type': 'application/json', cookie: userCookie },
+    method: 'POST', headers: { Origin: base, 'content-type': 'application/json', cookie: userCookie },
     body: JSON.stringify({ disabled: true })
   });
   assert.equal(denied.status, 401);
 
   const ownerLogin = await fetch(base + '/api/owner/login', {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { Origin: base, 'content-type': 'application/json' },
     body: JSON.stringify({ username: 'Admin', password: 'temporary-owner-password-9F!x' })
   });
   let ownerCookie = ownerLogin.headers.get('set-cookie').split(';')[0];
   const passwordChange = await fetch(base + '/api/owner/password', {
-    method: 'POST', headers: { 'content-type': 'application/json', cookie: ownerCookie },
+    method: 'POST', headers: { Origin: base, 'content-type': 'application/json', cookie: ownerCookie },
     body: JSON.stringify({ password: 'permanent-owner-password-2026!', confirmPassword: 'permanent-owner-password-2026!' })
   });
   assert.equal(passwordChange.status, 200);
   ownerCookie = passwordChange.headers.get('set-cookie').split(';')[0];
 
   const disable = await fetch(base + '/api/owner/users/' + userId + '/status', {
-    method: 'POST', headers: { 'content-type': 'application/json', cookie: ownerCookie },
+    method: 'POST', headers: { Origin: base, 'content-type': 'application/json', cookie: ownerCookie },
     body: JSON.stringify({ disabled: true })
   });
   assert.equal(disable.status, 200);
@@ -170,7 +170,7 @@ test('owner can disable and re-enable a public account, and disabling revokes it
   assert.equal(revoked.status, 401);
 
   const enable = await fetch(base + '/api/owner/users/' + userId + '/status', {
-    method: 'POST', headers: { 'content-type': 'application/json', cookie: ownerCookie },
+    method: 'POST', headers: { Origin: base, 'content-type': 'application/json', cookie: ownerCookie },
     body: JSON.stringify({ disabled: false })
   });
   assert.equal(enable.status, 200);
@@ -188,20 +188,20 @@ test('a public user can change their password, rotate the active session, and no
   const oldPassword = 'original-public-password-123';
   const newPassword = 'replacement-public-password-456';
   const registered = await fetch(base + '/api/auth/register', {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { Origin: base, 'content-type': 'application/json' },
     body: JSON.stringify({ username: 'password_user', password: oldPassword })
   });
   assert.equal(registered.status, 201);
   const oldCookie = registered.headers.get('set-cookie').split(';')[0];
 
   const badChange = await fetch(base + '/api/auth/password', {
-    method: 'POST', headers: { 'content-type': 'application/json', cookie: oldCookie },
+    method: 'POST', headers: { Origin: base, 'content-type': 'application/json', cookie: oldCookie },
     body: JSON.stringify({ currentPassword: 'wrong-current-password', password: newPassword, confirmPassword: newPassword })
   });
   assert.equal(badChange.status, 401);
 
   const changed = await fetch(base + '/api/auth/password', {
-    method: 'POST', headers: { 'content-type': 'application/json', cookie: oldCookie },
+    method: 'POST', headers: { Origin: base, 'content-type': 'application/json', cookie: oldCookie },
     body: JSON.stringify({ currentPassword: oldPassword, password: newPassword, confirmPassword: newPassword })
   });
   assert.equal(changed.status, 200);
@@ -211,12 +211,12 @@ test('a public user can change their password, rotate the active session, and no
   assert.equal((await fetch(base + '/api/auth/me', { headers: { cookie: newCookie } })).status, 200);
 
   const oldLogin = await fetch(base + '/api/auth/login', {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { Origin: base, 'content-type': 'application/json' },
     body: JSON.stringify({ username: 'password_user', password: oldPassword })
   });
   assert.equal(oldLogin.status, 401);
   const newLogin = await fetch(base + '/api/auth/login', {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { Origin: base, 'content-type': 'application/json' },
     body: JSON.stringify({ username: 'password_user', password: newPassword })
   });
   assert.equal(newLogin.status, 200);

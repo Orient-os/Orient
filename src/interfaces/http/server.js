@@ -4,6 +4,7 @@ const { URL } = require('url');
 
 const AppError = require('../../core/errors/AppError');
 const logger = require('../../core/logging/logger');
+const isSameOrigin = require('./same-origin');
 const { createAccessAuditEvent } = require('../../core/security/access-audit-event');
 const { createPersistencePrincipal } = require('../../core/security/persistence-principal');
 
@@ -62,18 +63,8 @@ function sendJson(res, statusCode, payload, extraHeaders = {}) {
   res.end(JSON.stringify(payload));
 }
 
-function isSameOrigin(req) {
-  const origin = req.headers.origin;
-  const host = req.headers.host;
-  if (typeof origin !== 'string' || typeof host !== 'string') return false;
-  try {
-    const parsed = new URL(origin);
-    const protocol = req.socket?.encrypted ? 'https:' : 'http:';
-    return parsed.origin === protocol + '//' + host.toLowerCase();
-  } catch (_) {
-    return false;
-  }
-}
+const MEMORY_MUTATIONS = new Set(['/memory/add', '/memory/delete']);
+const RUNTIME_MUTATIONS = new Set(['/api/v1/tasks', '/agent', ...MEMORY_MUTATIONS]);
 
 function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth = null, ownerProfile = null, providerRoutes = null, ownerChatStore = null, ownerChatHistoryResolver = null, websiteHandler = null, userSessionResolver = null, unsandboxedExecution = false, tenantId = 'local', ownerId = 'owner' }) {
   return http.createServer(async (req, res) => {
@@ -672,6 +663,28 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
         authenticationOutcome = 'authenticated';
       }
 
+      let memoryMutationBody;
+      const pathname = requestUrl.pathname;
+      if (req.method === 'POST' &&
+          (RUNTIME_MUTATIONS.has(pathname) || /^\/executions\/[^/]+\/(cancel|resume)$/.test(pathname))) {
+        if (!ownerAuth?.enabled || !ownerSession) {
+          sendJson(res, 401, { ok: false, code: 'OWNER_AUTH_REQUIRED', message: 'يلزم تسجيل دخول المالك.' });
+          return;
+        }
+        let csrfToken = req.headers['x-orient-csrf'];
+        if (MEMORY_MUTATIONS.has(pathname) && csrfToken === undefined &&
+            /^application\/x-www-form-urlencoded(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
+          memoryMutationBody = await readBody(req, 64 * 1024);
+          const formTokens = new URLSearchParams(memoryMutationBody).getAll('_csrf');
+          if (formTokens.length === 1) csrfToken = formTokens[0];
+        }
+        if (!ownerAuth.verifyCsrf(ownerSession, csrfToken)) {
+          authenticationOutcome = 'csrf_rejected';
+          sendJson(res, 403, { ok: false, code: 'OWNER_CSRF_REJECTED', message: 'تم رفض الطلب لأسباب أمنية.' });
+          return;
+        }
+      }
+
       if (req.method === 'POST' && requestUrl.pathname === '/api/v1/tasks') {
         const rawBody = await readBody(req, 8192);
         await agentRoutes.createTask(req, res, rawBody, {
@@ -743,7 +756,7 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
         req.method === 'GET' &&
         (requestUrl.pathname === '/memory' || (requestUrl.pathname === '/' && !websiteHandler))
       ) {
-        memoryRoutes.home(req, res, requestUrl);
+        memoryRoutes.home(req, res, requestUrl, { csrfToken: ownerSession?.csrfToken });
         return;
       }
 
@@ -751,7 +764,7 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
         req.method === 'POST' &&
         requestUrl.pathname === '/memory/add'
       ) {
-        const body = await readBody(req);
+        const body = memoryMutationBody ?? await readBody(req);
         memoryRoutes.add(req, res, body);
         return;
       }
@@ -760,7 +773,7 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
         req.method === 'POST' &&
         requestUrl.pathname === '/memory/delete'
       ) {
-        const body = await readBody(req);
+        const body = memoryMutationBody ?? await readBody(req);
         memoryRoutes.delete(req, res, body);
         return;
       }

@@ -15,7 +15,8 @@ function formatDate(value) {
   }
 }
 
-function renderPage(memories, query, config) {
+function renderPage(memories, query, config, csrfToken) {
+  const csrfField = csrfToken ? `<input type="hidden" name="_csrf" value="${escapeHtml(csrfToken)}">` : '';
   const rows = memories.map(memory => `
     <tr>
       <td>
@@ -25,6 +26,7 @@ function renderPage(memories, query, config) {
       <td>
         <form method="POST" action="/memory/delete" class="delete-form"
               onsubmit="return confirm('تمسح الذاكرة دي؟')">
+          ${csrfField}
           <input type="hidden" name="id" value="${escapeHtml(memory.id)}">
           <button type="submit" class="delete">🗑️</button>
         </form>
@@ -220,6 +222,7 @@ td {
 </div>
 
 <form method="POST" action="/memory/add">
+  ${csrfField}
   <div class="input-row">
     <input
       type="text"
@@ -264,7 +267,7 @@ function createMemoryRoutes(memoryService, config) {
   };
 
   return {
-    home(req, res, url) {
+    home(req, res, url, { csrfToken } = {}) {
       const query = (url.searchParams.get('q') || '').trim();
       const memories = memoryService.list(query, memoryContext);
 
@@ -273,7 +276,7 @@ function createMemoryRoutes(memoryService, config) {
         'X-Content-Type-Options': 'nosniff'
       });
 
-      res.end(renderPage(memories, query, config));
+      res.end(renderPage(memories, query, config, csrfToken));
     },
 
     add(req, res, body) {

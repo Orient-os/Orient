@@ -295,6 +295,9 @@ test('POST v1 task creation requires the owner session and same-origin request',
     },
     ownerAuth: {
       enabled: true,
+      verifyCsrf(session, token) {
+        return session.csrfToken === token;
+      },
       authenticate(token) {
         return token === 'valid-session'
           ? { sessionId: 'session-1', csrfToken: 'csrf-1', expiresAt: Date.now() + 60000 }
@@ -338,6 +341,7 @@ test('POST v1 task creation requires the owner session and same-origin request',
     headers: {
       'Content-Type': 'application/json',
       Origin: origin,
+      'x-orient-csrf': 'csrf-1',
       Cookie: 'orient_owner_session=valid-session'
     },
     body: payload

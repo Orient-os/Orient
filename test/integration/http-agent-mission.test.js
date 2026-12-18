@@ -68,7 +68,7 @@ test('HTTP agent mission completes through runtime and exposes persisted executi
     approvalService
   });
 
-  const { ownerAuth, cookie } = await testOwnerSession();
+  const { ownerAuth, cookie, csrfToken } = await testOwnerSession();
   const runtime = new OrientRuntime({
     toolRegistry,
     agentOrchestrator,
@@ -107,7 +107,7 @@ test('HTTP agent mission completes through runtime and exposes persisted executi
   const baseUrl = `http://127.0.0.1:${address.port}`;
   const response = await fetch(`${baseUrl}/agent`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', Origin: baseUrl, Cookie: cookie },
+    headers: { 'content-type': 'application/json', Origin: baseUrl, Cookie: cookie, 'x-orient-csrf': csrfToken },
     body: JSON.stringify({ input: 'افحص المشروع' })
   });
 

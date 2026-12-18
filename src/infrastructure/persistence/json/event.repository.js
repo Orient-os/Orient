@@ -234,6 +234,9 @@ class EventRepository {
   }
 
   recordScope(event, principal, options = {}) {
+    if (!event || typeof event !== 'object' || Array.isArray(event)) {
+      throw new TypeError('event must be an object');
+    }
     return assertRecordBelongsToPrincipal(event, principal, {
       paths: [['data', 'userId'], ['userId'], ['data', 'metadata', 'userId']],
       ...options

@@ -132,9 +132,11 @@ test('project verifier reports an empty check set as failed, not passed', async 
 });
 
 
-test('owner dashboard is isolated from Runtime approvals and execution data', () => {
+test('owner dashboard visibly renders the truthful concurrency limitation from the approval summary', () => {
   const source = fs.readFileSync(require.resolve('../../../../../src/interfaces/http/owner-dashboard.js'), 'utf8');
-  assert.doesNotMatch(source, /summary\.reviewNotice|\/owner\/approvals|\/owner\/executions|executionId/);
+  assert.match(source, /summary\.reviewNotice/);
+  assert.match(source, /card\.append\(reviewNotice\)/);
+  assert.match(source, /expectedContentSha256 !== 'string' \|\| !\/\^\[a-f0-9\]\{64\}\$\/i\.test/);
 });
 
 

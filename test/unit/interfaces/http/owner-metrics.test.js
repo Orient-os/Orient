@@ -41,9 +41,9 @@ test('owner metrics is owner-only and exposes aggregate counts with independent 
 test('owner metrics fails closed without exposing internal errors',async()=>{
  await withServer({async getSnapshot(){throw Error('PRIVATE_ACCOUNT_SENTINEL');}},async origin=>{const cookie=await login(origin);const r=await fetch(origin+'/owner/metrics',{headers:{Cookie:cookie}});assert.equal(r.status,503);const body=await r.json();assert.deepEqual(body,{ok:false,code:'OWNER_METRICS_UNAVAILABLE'});assert.equal(JSON.stringify(body).includes('PRIVATE_ACCOUNT_SENTINEL'),false);});
 });
-test('dashboard contains only account and server activity metrics',()=>{
+test('dashboard metrics rendering only uses account and server activity counts',()=>{
  const html=fs.readFileSync(path.join(__dirname,'../../../../src/interfaces/http/owner-dashboard.html'),'utf8');const script=fs.readFileSync(path.join(__dirname,'../../../../src/interfaces/http/owner-dashboard.js'),'utf8');
- assert.match(html,/metrics-summary/);assert.match(script,/registeredAccounts/);assert.match(script,/successfulLogins/);assert.doesNotMatch(html,/user-metrics-rows|معرّف المستخدم|مقاييس المستخدمين/);assert.match(script,/request\('\/owner\/metrics'/);assert.doesNotMatch(script,/userMetrics|userId|taskCount|execution/i);
+ assert.match(html,/metrics-summary/);assert.match(script,/registeredAccounts/);assert.match(script,/successfulLogins/);assert.doesNotMatch(html,/user-metrics-rows|معرّف المستخدم|مقاييس المستخدمين/);assert.match(script,/request\('\/owner\/metrics'/);const metrics = script.slice(script.indexOf('  async function loadMetrics()'), script.indexOf('  async function loadApprovals()')); assert.doesNotMatch(metrics,/userMetrics|userId|taskCount|execution/i);
 });
 test('owner activity endpoint exposes only minimal auth and server-error events', async () => {
   await withServer({ async getSnapshot() { throw new Error('internal'); } }, async (origin, events) => {
@@ -154,4 +154,88 @@ test('Runtime logs authentication activity write failures without changing the l
     { level: 'ERROR', message: 'Authentication activity write failed', code: 'AUTHENTICATION_ACTIVITY_WRITE_FAILED' }
   ]);
   assert.equal(JSON.stringify(captured).includes(detail), false);
+});
+
+async function openDashboard(responses) {
+  const vm = require('node:vm');
+  const nodes = new Map();
+  const element = tag => ({
+    tag, children: [], textContent: '', handlers: {},
+    append(...children) { this.children.push(...children); },
+    replaceChildren() { this.children = []; },
+    addEventListener(name, handler) { this.handlers[name] = handler; },
+    classList: { toggle() {} }
+  });
+  const document = {
+    getElementById(id) {
+      if (!nodes.has(id)) nodes.set(id, element('fixture'));
+      return nodes.get(id);
+    },
+    createElement: element
+  };
+  const requests = [];
+  const script = fs.readFileSync(require.resolve('../../../../src/interfaces/http/owner-dashboard.js'), 'utf8');
+  vm.runInNewContext(script, {
+    document, setInterval: () => 1, window: { confirm: () => true },
+    fetch: async (url, options) => {
+      requests.push({ url, options });
+      const response = url === '/owner/session' ? { csrfToken: 'fixture-csrf' } : responses[url];
+      return { ok: true, json: async () => response || {} };
+    }
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  return { requests, nodes };
+}
+
+test('owner dashboard access audit renders request IP, path and HTTP status from its own endpoint', async () => {
+  const { nodes, requests } = await openDashboard({
+    '/owner/audit': { events: [{
+      timestamp: '2026-12-18T12:00:00.000Z', sourceIp: '192.0.2.4', route: '/agent',
+      method: 'POST', statusCode: 403, authenticationOutcome: 'not_evaluated', durationMs: 2
+    }] }
+  });
+  assert.ok(requests.some(request => request.url === '/owner/audit'));
+  assert.ok(!requests.some(request => request.url === '/owner/activity'));
+  const cells = nodes.get('audit-rows').children[0].children.map(cell => cell.textContent);
+  assert.deepEqual(cells.slice(1, 5), ['192.0.2.4', '/agent', 'POST', '403']);
+});
+
+test('owner approvals preview the file and gate resume on hash validation while allowing cancellation', async () => {
+  const html = fs.readFileSync(require.resolve('../../../../src/interfaces/http/owner-dashboard.html'), 'utf8');
+  assert.match(html, /id="approval-items"/);
+  assert.match(html, /سباق الكتابة المتزامنة/);
+  const expected = 'a'.repeat(64);
+  const proposed = 'b'.repeat(64);
+  const change = {
+    action: 'update', path: 'example.txt', expectedContentSha256: expected, proposedContentSha256: proposed,
+    proposedContent: 'review this file content', contentHashValid: true
+  };
+  const summary = {
+    kind: 'file_change', changeCount: 1, changes: [change], reviewNotice: 'Concurrent write warning'
+  };
+  const { nodes, requests } = await openDashboard({
+    '/owner/approvals?limit=50': { approvals: [
+      { executionId: 'valid', approvalId: 'approved-id', summary },
+      { executionId: 'invalid', summary: { ...summary, changes: [{ ...change, contentHashValid: false }] } }
+    ] }
+  });
+  const [valid, invalid] = nodes.get('approval-items').children;
+  const flatten = node => [node, ...node.children.flatMap(flatten)];
+  const visible = flatten(valid).map(node => node.textContent);
+  assert.ok(visible.includes(change.proposedContent));
+  assert.ok(visible.includes(summary.reviewNotice));
+  assert.ok(visible.some(value => value.includes(expected) && value.includes(proposed)));
+  const [approve] = flatten(valid).filter(node => node.tag === 'button');
+  const [blocked, cancel] = flatten(invalid).filter(node => node.tag === 'button');
+  assert.equal(approve.disabled, false);
+  assert.equal(blocked.disabled, true);
+  await approve.handlers.click();
+  await cancel.handlers.click();
+  const mutations = requests.filter(request => request.options.method === 'POST');
+  assert.deepEqual(mutations.map(({ url, options }) => [
+    url, options.headers['X-ORIENT-CSRF'], JSON.parse(options.body)
+  ]), [
+    ['/owner/executions/valid/resume', 'fixture-csrf', { approval: { approvalId: 'approved-id' } }],
+    ['/owner/executions/invalid/cancel', 'fixture-csrf', { reason: 'owner_rejected' }]
+  ]);
 });

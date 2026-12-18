@@ -38,9 +38,9 @@
       <div id="provider-items"></div>
     </div>
     <section class="card">
-      <div class="row"><h2 style="margin:0">سجل نشاط السيرفر</h2><button id="refresh" class="btn secondary" type="button">تحديث السجل</button></div>
+      <div class="row"><h2 style="margin:0">أحداث الوصول الأخيرة</h2><button id="refresh" class="btn secondary" type="button">تحديث السجل</button></div>
       <div id="audit-status" class="muted" role="status">جارٍ تحميل السجل…</div>
-      <div class="table-wrap"><table><thead><tr><th>الوقت</th><th>المسار</th><th>الطريقة</th><th>HTTP</th><th>المصادقة</th><th>المدة</th></tr></thead><tbody id="audit-rows"></tbody></table></div>
+      <div class="table-wrap"><table><thead><tr><th>الوقت</th><th>عنوان IP</th><th>المسار</th><th>الطريقة</th><th>HTTP</th><th>المصادقة</th><th>المدة</th></tr></thead><tbody id="audit-rows"></tbody></table></div>
     </section>
     <div class="card">
       <h2>سجل أفعال الوكيل</h2>
@@ -48,7 +48,14 @@
       <div id="action-audit-status" class="muted" role="status"></div>
       <div class="table-wrap"><table><thead><tr><th>الرقم</th><th>الوقت</th><th>الحدث</th><th>الأداة</th><th>الخطوة</th></tr></thead><tbody id="action-audit-rows"></tbody></table></div>
     </div>
+    <div class="card">
+      <div class="row"><h2 style="margin:0">الموافقات المطلوبة</h2><button id="refresh-approvals" class="btn secondary">تحديث الموافقات</button></div>
+      <p class="muted">لن ينفذ ORIENT تغييرًا عالي الخطورة دون موافقتك الصريحة. راجع الأداة والصلاحية والتنفيذ قبل الموافقة. بصمة الملف الحالي تكشف التغييرات السابقة وقت الفحص فقط؛ لا تمنع سباق الكتابة المتزامنة. لم تُثبت بعد حماية بقفل عابر للعمليات.</p>
+      <div id="approval-status" class="muted" role="status">جارٍ تحميل الموافقات…</div>
+      <div id="approval-items"></div>
+    </div>
   </section>
+  <p class="muted">إجراءات الموافقة والاستئناف والإلغاء محمية بجلسة المالك وفحص المصدر ورمز CSRF. لا تعني الموافقة أن التغيير نجح؛ تُعرض النتيجة التي يعيدها Runtime فقط.</p>
 </main>
 <script src="/owner-dashboard.js" defer></script>
 </body>

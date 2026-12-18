@@ -215,7 +215,8 @@ const accessAuditRepository =
   );
 const ownerActivityRepository =
   new JsonAccessAuditRepository(
-    path.join(websiteDataDir, 'server-activity.jsonl')
+    path.join(websiteDataDir, 'server-activity.jsonl'),
+    { maxFileBytes: 5 * 1024 * 1024, maxArchives: 3 }
   );
 
 const ownerBootstrapPassword = process.env.ORIENT_OWNER_BOOTSTRAP_PASSWORD || process.env.ORIENT_OWNER_PASSWORD;

@@ -109,6 +109,20 @@ jobs:
             exit 1
           fi
 
+      - name: Diagnose HTTP approval restart proof
+        if: matrix.node == 24
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$(mktemp)"
+          trap 'rm -f "$report"' EXIT
+          if ! node --test --test-timeout=120000 --test-reporter=tap test/integration/http-owner-approval-resume-restart.test.js | tee "$report"; then
+            while IFS= read -r detail; do
+              printf '::error title=HTTP approval restart proof::%s\n' "${detail//%/%25}"
+            done < <(grep -E 'not ok|^[[:space:]]+(error:|code:|expected:|actual:|.*http-owner-approval-resume-restart\.test\.js:[0-9]+:)' "$report" | head -30)
+            exit 1
+          fi
+
       - name: Run strict Node test suite
         shell: bash
         run: |
@@ -361,7 +375,15 @@ jobs:
           fi
 
           export ORIENT_BASE_URL="http://127.0.0.1:8080"
-          npm test -- --test-timeout=120000 --test-reporter=spec
+          report="$(mktemp)"
+          if ! npm test -- --test-timeout=120000 --test-reporter=tap | tee "$report"; then
+            while IFS= read -r detail; do
+              printf '::error title=Repository test failure::%s\n' "${detail//%/%25}"
+            done < <(grep -E '^not ok|^[[:space:]]+(error:|code:|expected:|actual:|.*http-owner-approval-resume-restart\.test\.js:[0-9]+:)' "$report" | head -35)
+            rm -f "$report"
+            exit 1
+          fi
+          rm -f "$report"
 
   android-companion:
     name: Android Companion (Gradle 9.6 / JDK 17)

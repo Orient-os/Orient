@@ -9,7 +9,7 @@ const { after, before, test } = require('node:test');
 const { chromium } = require('playwright');
 const { build } = require('../../website-public/build.cjs');
 
-const pages = ['', 'about/', 'install/', 'contact/', 'reports/', 'privacy/', 'terms/'];
+const pages = ['', 'product/', 'approvals/', 'privacy/', 'android/', 'install/', 'about/', 'terms/', 'reports/', 'contact/'];
 const routes = [...pages, ...pages.map(route => 'ar/' + route)];
 const canonicalBase = new URL(process.env.ORIENT_SITE_URL || 'https://orient-os.is-a.dev/');
 if (!canonicalBase.pathname.endsWith('/')) canonicalBase.pathname += '/';
@@ -17,7 +17,8 @@ const canonicalRoot = canonicalBase.href;
 const prefix = '/Orient/';
 const types = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2'
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2',
+  '.js': 'application/javascript', '.webp': 'image/webp', '.mp4': 'video/mp4'
 };
 let temp;
 let artifact;
@@ -56,7 +57,7 @@ before(async () => {
   await new Promise((resolve, reject) => server.listen(0, '127.0.0.1', resolve).once('error', reject));
   base = `http://127.0.0.1:${server.address().port}${prefix}`;
   browser = await chromium.launch(process.env.PUBLIC_TEST_CHROMIUM
-    ? { executablePath: process.env.PUBLIC_TEST_CHROMIUM }
+    ? { executablePath: process.env.PUBLIC_TEST_CHROMIUM, args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'] }
     : {});
 });
 
@@ -66,14 +67,14 @@ after(async () => {
   if (temp) await fs.rm(temp, { recursive: true, force: true });
 });
 
-test('Pages artifact exposes only the fourteen public documents, 404 and public assets', async () => {
+test('Pages artifact exposes only the twenty public documents, 404 and public assets', async () => {
   const files = (await fs.readdir(artifact, { recursive: true, withFileTypes: true }))
     .filter(entry => entry.isFile())
-    .map(entry => path.relative(artifact, path.join(entry.parentPath, entry.name)));
+    .map(entry => path.relative(artifact, path.join(entry.parentPath, entry.name)).split(path.sep).join('/'));
   assert.deepEqual(files.filter(file => file.endsWith('.html')).sort(), ['404.html', ...routes.map(route => route + 'index.html')].sort());
   assert.ok(files.includes('.nojekyll'));
   assert.ok(files.every(file => file === '.nojekyll' || file.endsWith('/index.html') ||
-    file === 'index.html' || file === '404.html' || /^assets\/[\w-]+\.(?:css|png|svg|woff2|txt)$/.test(file)));
+    file === 'index.html' || file === '404.html' || /^assets\/[\w-]+\.(?:css|js|png|svg|webp|mp4|woff2|txt)$/.test(file)));
   for (const route of ['auth', 'account', 'dashboard', 'owner']) {
     for (const variant of [route, route + '/', route + '.html']) {
       assert.equal((await fetch(base + variant)).status, 404, variant);
@@ -94,7 +95,14 @@ test('public documents render without JavaScript and all local links resolve und
       assert.equal(await heading.count(), 1);
       assert.ok(await heading.isVisible(), route);
       assert.ok((await tab.locator('main').innerText()).length > 100, route);
-      assert.equal(await tab.locator('script, form').count(), 0, route);
+      const homepage = route === '' || route === 'ar/';
+      assert.equal(await tab.locator('script').count(), Number(homepage), route);
+      assert.equal(await tab.locator('form').count(), Number(homepage), route);
+      if (homepage) assert.ok(await tab.locator('#request').isDisabled());
+      assert.doesNotMatch(await tab.content(), /ORIENT\s+ONE/iu);
+      assert.equal(await tab.locator('.bar nav a').count(), pages.length);
+      assert.equal(await tab.locator('.site-footer nav a').count(), pages.length);
+      assert.ok(await tab.locator('link[rel=preload][as=font]').count());
       const canonical = await tab.locator('link[rel="canonical"]').getAttribute('href');
       assert.equal(canonical, canonicalRoot + route);
       assert.equal(await tab.locator('meta[property="og:url"]').getAttribute('content'), canonical);
@@ -106,7 +114,7 @@ test('public documents render without JavaScript and all local links resolve und
       for (const [language, alternate] of Object.entries(alternates)) {
         assert.equal(await tab.locator(`link[rel="alternate"][hreflang="${language}"]`).getAttribute('href'), canonicalRoot + alternate);
       }
-      for (const element of await tab.locator('a[href], link[rel="stylesheet"], link[rel="icon"], img[src]').all()) {
+      for (const element of await tab.locator('a[href], link[rel="stylesheet"], link[rel="icon"], link[rel="preload"], img[src], script[src]').all()) {
         const href = await element.getAttribute('href') ?? await element.getAttribute('src');
         const url = new URL(href, address);
         if (url.origin !== new URL(base).origin) {
@@ -126,7 +134,7 @@ test('public documents render without JavaScript and all local links resolve und
       }
     }
     await tab.goto(base);
-    await tab.getByRole('link', { name: 'How to try it' }).click();
+    await tab.locator('.bar nav').getByRole('link', { name: 'Guide', exact: true }).click();
     assert.equal(tab.url(), base + 'install/');
     await tab.getByRole('link', { name: 'العربية' }).click();
     assert.equal(tab.url(), base + 'ar/install/');
@@ -155,31 +163,92 @@ test('public documents render without JavaScript and all local links resolve und
 });
 
 for (const width of [390, 1440]) {
-  test(`Arabic pages use the Arabic font and RTL at ${width}px without JavaScript`, async () => {
+  test(`all localized pages fit and render with self-hosted fonts at ${width}px`, async () => {
     const context = await browser.newContext({ javaScriptEnabled: false, viewport: { width, height: 900 } });
     const tab = await context.newPage();
     try {
-      for (const route of pages) {
-        await tab.goto(base + 'ar/' + route);
-        assert.equal(await tab.locator('html').getAttribute('lang'), 'ar');
-        assert.equal(await tab.locator('html').getAttribute('dir'), 'rtl');
+      for (const route of routes) {
+        const arabic = route.startsWith('ar/');
+        assert.equal((await tab.goto(base + route)).status(), 200);
+        assert.equal(await tab.locator('html').getAttribute('lang'), arabic ? 'ar' : 'en');
+        assert.equal(await tab.locator('html').getAttribute('dir'), arabic ? 'rtl' : 'ltr');
         const headline = tab.getByRole('heading', { level: 1 });
         assert.ok(await headline.isVisible(), route);
-        const metrics = await headline.evaluate(async element => {
+        const metrics = await headline.evaluate(async (element, ar) => {
           await document.fonts.ready;
           const style = getComputedStyle(element);
+          const family = ar ? 'IBM Plex Sans Arabic' : 'Instrument Sans';
           return {
             font: style.fontFamily,
-            loaded: Array.from(document.fonts).some(font => font.family === 'Noto Sans Arabic' && font.status === 'loaded'),
+            loaded: Array.from(document.fonts).some(font => font.family === family && font.status === 'loaded'),
             tracking: style.letterSpacing,
+            color: style.color,
             width: document.documentElement.scrollWidth
           };
-        });
-        assert.match(metrics.font, /Noto Sans Arabic/);
+        }, arabic);
+        assert.match(metrics.font, arabic ? /IBM Plex Sans Arabic/ : /Instrument Sans/);
+        assert.doesNotMatch(metrics.font, /Arial/i);
         assert.equal(metrics.loaded, true, route);
-        assert.equal(metrics.tracking, 'normal', route);
+        assert.equal(metrics.color, 'rgb(23, 25, 26)', route);
+        if (arabic) assert.equal(metrics.tracking, 'normal', route);
         assert.ok(metrics.width <= width, `${route} overflows to ${metrics.width}px`);
       }
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+for (const language of ['en', 'ar']) {
+  test(`browser-only demo completes and declines without duplicate cards or network calls: ${language}`, async () => {
+    const ar = language === 'ar';
+    const context = await browser.newContext({ viewport: { width: 390, height: 900 } });
+    try {
+      const tab = await context.newPage();
+      await tab.goto(base + (ar ? 'ar/' : ''));
+      const requests = [];
+      tab.on('request', request => requests.push(request.url()));
+      let receipt = tab.locator('#receipt');
+      await tab.locator('#request').fill(ar ? 'راجع <img> مثال المشروع' : 'Inspect <img> the sample');
+      await tab.locator('#show-plan').click();
+      assert.equal(await tab.locator('#submitted-request img').count(), 0);
+      assert.match(await tab.locator('#submitted-request').innerText(), /<img>/);
+      assert.equal(await tab.locator('#approval-card').count(), 1);
+      assert.equal(await tab.locator('#steps [data-step-state=pending]').count(), 3);
+      assert.equal(await receipt.isVisible(), false);
+      await tab.locator('#approve').click();
+      await tab.locator('#steps [data-step-state=running]').waitFor();
+      await tab.locator('#steps [data-step-state=done]').first().waitFor();
+      await receipt.waitFor();
+      assert.equal(await tab.locator('#steps [data-step-state=done]').count(), 3);
+      assert.equal(await receipt.getAttribute('data-outcome'), 'completed');
+      assert.equal(await receipt.getAttribute('data-completed'), '3');
+      assert.equal(await tab.locator('#approval-card').count(), 1);
+      await tab.locator('#reset').click();
+      await tab.locator('[data-example=docs]').click();
+      await tab.locator('#deny').click();
+      assert.equal(await tab.locator('#steps [data-step-state=skipped]').count(), 3);
+      assert.equal(await receipt.getAttribute('data-outcome'), 'denied');
+      assert.equal(await receipt.getAttribute('data-completed'), '0');
+      assert.equal(await tab.evaluate(() => document.documentElement.scrollWidth), 390);
+      assert.deepEqual(requests, []);
+      await tab.locator('#reset').click();
+      await tab.locator('[data-example=audit]').click();
+      await tab.locator('#approve').click();
+      await tab.locator('#reset').click();
+      await tab.waitForTimeout(475);
+      assert.equal(await receipt.isVisible(), false);
+      await tab.locator('#open-recording').click();
+      assert.equal(await tab.locator('dialog').evaluate(dialog => dialog.open), true);
+      const source = await tab.locator('video').getAttribute('src');
+      assert.equal((await fetch(new URL(source, tab.url()))).headers.get('content-type'), 'video/mp4');
+      await tab.keyboard.press('Escape');
+      assert.equal(await tab.locator('dialog').evaluate(dialog => dialog.open), false);
+      await tab.waitForFunction(
+        () => document.querySelector('video')?.getAttribute('src') === null,
+        null,
+        { timeout: 1000 }
+      );
     } finally {
       await context.close();
     }

@@ -26,6 +26,7 @@ const AuthorizationService = require('../../src/core/agent/authorization/authori
 const JsonPersistence = require('../../src/infrastructure/persistence/json-persistence');
 const verifiedJsonPersistenceCapabilities = require('../helpers/json-persistence-capabilities');
 const AgentService = require('../../src/application/agent/agent.service');
+const { createPersistencePrincipal } = require('../../src/core/security/persistence-principal');
 const ApprovalService = require('../../src/core/agent/approval/approval-service');
 const OwnerAuthService = require('../../src/core/security/owner-auth-service');
 const createAgentRoutes = require('../../src/interfaces/http/routes/agent.routes');
@@ -197,10 +198,17 @@ test('owner HTTP decision resumes the same high-risk mission after runtime resta
     });
     assert.equal(decision.status, 200, await decision.text());
 
+    const persistencePrincipal = createPersistencePrincipal({
+      tenantId: TENANT,
+      userId: 'owner',
+      role: 'owner',
+      sessionId: ownerAuth.authenticate(cookie.split('=')[1]).sessionId
+    });
     const storedDecision = await runtime.approvalService.getApprovedForExecution({
       approvalId: challenge.approvalId,
       executionId: challenge.executionId,
-      tenantId: TENANT
+      tenantId: TENANT,
+      persistencePrincipal
     });
     assert.equal(storedDecision.decision.actorId, ownerAuth.authenticate(cookie.split('=')[1]).sessionId);
 
@@ -232,7 +240,7 @@ test('owner HTTP decision resumes the same high-risk mission after runtime resta
     assert.equal(resumed.execution.status, 'completed');
     assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).scripts.test, 'node --test');
 
-    const persisted = await persistence.approvals.findById(challenge.approvalId, { tenantId: TENANT });
+    const persisted = await persistence.approvals.findById(challenge.approvalId, { tenantId: TENANT, persistencePrincipal });
     assert.ok(persisted, 'approval record must remain durable after the resume consumes it');
     assert.equal(persisted.decision.status, 'approved');
     assert.equal(persisted.decision.actorId, ownerAuth.authenticate(cookie.split('=')[1]).sessionId);

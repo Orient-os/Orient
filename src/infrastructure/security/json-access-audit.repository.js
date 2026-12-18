@@ -144,23 +144,75 @@ class JsonAccessAuditRepository {
     await fs.rename(this.filePath, this.filePath + '.1');
   }
 
+  recordAuthenticationOutcome(outcome, timestamp = Date.now()) {
+    if (!['user_login_success','user_login_failed','owner_login_success','owner_login_failed'].includes(outcome)) return Promise.reject(new TypeError('Invalid authentication outcome'));
+    if (!Number.isFinite(timestamp)) return Promise.reject(new TypeError('Invalid activity timestamp'));
+    return this.record({ schemaVersion:1, eventId:require('node:crypto').randomUUID(), eventType:'authentication', outcome, timestamp:new Date(timestamp).toISOString() });
+  }
+
+  recordServerError(timestamp = Date.now()) {
+    if (!Number.isFinite(timestamp)) return Promise.reject(new TypeError('Invalid activity timestamp'));
+    return this.record({ schemaVersion:1, eventId:require('node:crypto').randomUUID(), eventType:'server_error', timestamp:new Date(timestamp).toISOString() });
+  }
+
+  async getMetricsSnapshot({ since, until } = {}) {
+    const start = typeof since === 'string' ? Date.parse(since) : NaN;
+    const end = typeof until === 'string' ? Date.parse(until) : NaN;
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start > end) throw new TypeError('Valid activity window required');
+    await this.queue; await this.initialize();
+    const { records } = await this.readVerifiedRecords();
+    const result = { successfulLogins:0, failedLogins:0, serverErrors:0 };
+    for (const { event } of records) {
+      const at=Date.parse(event.timestamp); if(!Number.isFinite(at)||at<start||at>end)continue;
+      if(event.eventType==='authentication'){
+        if(event.outcome==='user_login_success'||event.outcome==='owner_login_success')result.successfulLogins++;
+        if(event.outcome==='user_login_failed'||event.outcome==='owner_login_failed')result.failedLogins++;
+      } else if(event.eventType==='server_error') result.serverErrors++;
+    }
+    return result;
+  }
+
   async listRecent(limit = 100) {
     const boundedLimit = Number.isInteger(limit) ? Math.max(1, Math.min(limit, 200)) : 100;
     await this.queue;
     await this.initialize();
     const { records } = await this.readVerifiedRecords();
-    return records.slice(-boundedLimit).reverse().map(({ event }) => ({
-      eventId: event.eventId,
-      requestId: event.requestId,
-      timestamp: event.timestamp,
-      sourceIp: event.sourceIp,
-      method: event.method,
-      route: event.route,
-      statusCode: event.statusCode,
-      userAgent: event.userAgent,
-      durationMs: event.durationMs,
-      authenticationOutcome: event.authenticationOutcome
-    }));
+    return records.slice(-boundedLimit).reverse().map(({ event }) => {
+      if (event.eventType === 'authentication') {
+        return {
+          eventId: event.eventId,
+          timestamp: event.timestamp,
+          route: '/authentication',
+          method: 'AUTH',
+          statusCode: 0,
+          durationMs: 0,
+          authenticationOutcome: event.outcome
+        };
+      }
+      if (event.eventType === 'server_error') {
+        return {
+          eventId: event.eventId,
+          timestamp: event.timestamp,
+          route: '/server-error',
+          method: 'SERVER',
+          statusCode: 500,
+          durationMs: 0,
+          authenticationOutcome: 'not_evaluated'
+        };
+      }
+      return {
+        eventId: event.eventId,
+        requestId: event.requestId,
+        timestamp: event.timestamp,
+        sourceIp: event.sourceIp,
+        method: event.method,
+        route: event.route,
+        statusCode: event.statusCode,
+        userAgent: event.userAgent,
+        durationMs: event.durationMs,
+        authenticationOutcome: event.authenticationOutcome
+      };
+    });
   }
 
   record(event) {

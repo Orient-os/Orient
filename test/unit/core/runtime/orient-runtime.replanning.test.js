@@ -1,4 +1,5 @@
 const test = require('node:test');
+const { testExecutionOptions } = require('../../../helpers/execution-principal');
 const assert = require('node:assert/strict');
 
 const OrientRuntime =
@@ -148,7 +149,7 @@ test('runtime executes a validated replan instead of only recording the decision
     }
   });
 
-  const result = await runtime.execute('start the task');
+  const result = await runtime.execute('start the task', testExecutionOptions(runtime));
 
   assert.deepEqual(
     calls,

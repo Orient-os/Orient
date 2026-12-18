@@ -1,5 +1,5 @@
 const AppError = require('../../core/errors/AppError');
-const { assertPersistencePrincipal } = require('../../core/security/persistence-principal');
+const { resolvePersistenceRequestScope } = require('../../core/security/persistence-principal');
 const {
   finalAnswerOperationId,
   normalizeFinalAnswer,
@@ -53,7 +53,7 @@ function assertTaskExecutionIdentity(execution, executionId, tenantId, persisten
   if (!execution || execution.executionId !== executionId ||
       (tenantId !== 'local' && persistedTenantId !== tenantId) ||
       (tenantId === 'local' && persistedTenantId && persistedTenantId !== 'local') ||
-      (persistencePrincipal && persistedOwnerId !== persistencePrincipal.ownerId)) {
+      persistedOwnerId !== persistencePrincipal.userId) {
     throw new AppError(
       'Persisted execution identity, tenant, or owner does not match the idempotency reservation',
       502,
@@ -117,23 +117,13 @@ class AgentService {
       await this.runtime.assertOwnerSessionContext(ownerSessionContext);
     }
 
-    if (ownerSessionContext !== null && persistencePrincipal === null) {
-      throw new AppError('A trusted persistence principal is required for owner execution', 401, 'PERSISTENCE_PRINCIPAL_REQUIRED');
+    const scope = resolvePersistenceRequestScope({ tenantId: this.runtime.tenantId, persistencePrincipal });
+    if (ownerSessionContext !== null && (persistencePrincipal.role !== 'owner' ||
+        persistencePrincipal.sessionId !== ownerSessionContext.sessionId ||
+        scope.userId !== this.runtime.userId)) {
+      throw new AppError('Persistence principal does not match the authenticated task context', 403, 'PERSISTENCE_PRINCIPAL_MISMATCH');
     }
-
-    if (persistencePrincipal !== null) {
-      let principal;
-      try {
-        principal = assertPersistencePrincipal(persistencePrincipal);
-      } catch (_) {
-        throw new AppError('A trusted persistence principal is required', 401, 'PERSISTENCE_PRINCIPAL_REQUIRED');
-      }
-      if (!ownerSessionContext || principal.sessionId !== ownerSessionContext.sessionId ||
-          principal.tenantId !== (this.runtime.tenantId || 'local') ||
-          principal.ownerId !== (this.runtime.userId || 'local')) {
-        throw new AppError('Persistence principal does not match the authenticated task context', 403, 'PERSISTENCE_PRINCIPAL_MISMATCH');
-      }
-    }
+    return scope;
   }
 
   async startTask({ goal, idempotencyKey, ownerSessionContext = null, persistencePrincipal = null } = {}) {
@@ -148,7 +138,7 @@ class AgentService {
       throw new AppError('مفتاح منع التكرار غير صالح', 400, 'IDEMPOTENCY_KEY_REQUIRED');
     }
 
-    await this.assertOwnerPersistenceContext(ownerSessionContext, persistencePrincipal);
+    const { tenantId, userId } = await this.assertOwnerPersistenceContext(ownerSessionContext, persistencePrincipal);
 
     const repository = this.runtime.persistence?.idempotency;
     if (!repository || typeof repository.begin !== 'function' ||
@@ -158,11 +148,9 @@ class AgentService {
     }
 
     const crypto = require('node:crypto');
-    const tenantId = this.runtime.tenantId || 'local';
-    const ownerId = persistencePrincipal?.ownerId || this.runtime.userId || 'local';
     const digest = crypto.createHash('sha256').update(idempotencyKey, 'utf8').digest('hex');
     const ownerScopeDigest = crypto.createHash('sha256')
-      .update(JSON.stringify([tenantId, ownerId, digest]), 'utf8')
+      .update(JSON.stringify([tenantId, userId, digest]), 'utf8')
       .digest('hex');
     const requestDigest = crypto.createHash('sha256').update(clean, 'utf8').digest('hex');
     const operationId = 'api-v1-task-create:' + tenantId + ':' + ownerScopeDigest;

@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
+const { testOwnerSession } = require('../helpers/execution-principal');
 
 const AgentRegistry = require('../../src/core/agent/boundary/agent-registry');
 const { registerDefaultAgents } = require('../../src/core/agent/catalog/default-agents');
@@ -67,6 +68,7 @@ test('HTTP agent mission completes through runtime and exposes persisted executi
     approvalService
   });
 
+  const { ownerAuth, cookie } = await testOwnerSession();
   const runtime = new OrientRuntime({
     toolRegistry,
     agentOrchestrator,
@@ -75,10 +77,14 @@ test('HTTP agent mission completes through runtime and exposes persisted executi
     persistence,
     persistenceCapabilities: verifiedJsonPersistenceCapabilities(persistence),
     tenantId: 'tenant-http-mission',
+    userId: 'owner',
+    ownerSessionAuthorizer: sessionId => ownerAuth.isActiveSession(sessionId),
     agentRegistry
   });
 
   const server = createServer({
+    ownerAuth,
+    tenantId: 'tenant-http-mission',
     memoryRoutes: { home() {}, add() {}, delete() {} },
     agentRoutes: createAgentRoutes(new AgentService(runtime))
   });
@@ -98,9 +104,10 @@ test('HTTP agent mission completes through runtime and exposes persisted executi
   const address = server.address();
   assert.ok(address && typeof address === 'object');
 
-  const response = await fetch(`http://127.0.0.1:${address.port}/agent`, {
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  const response = await fetch(`${baseUrl}/agent`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', Origin: baseUrl, Cookie: cookie },
     body: JSON.stringify({ input: 'افحص المشروع' })
   });
 
@@ -114,7 +121,7 @@ test('HTTP agent mission completes through runtime and exposes persisted executi
   assert.ok(result.execution.executionId);
 
   const statusResponse = await fetch(
-    `http://127.0.0.1:${address.port}/executions/${encodeURIComponent(result.execution.executionId)}`
+    `http://127.0.0.1:${address.port}/executions/${encodeURIComponent(result.execution.executionId)}`, { headers: { Cookie: cookie } }
   );
   assert.equal(statusResponse.status, 200);
   const status = await statusResponse.json();
@@ -123,7 +130,7 @@ test('HTTP agent mission completes through runtime and exposes persisted executi
   assert.equal(status.tenantId, 'tenant-http-mission');
 
   const approvalsResponse = await fetch(
-    `http://127.0.0.1:${address.port}/executions/${encodeURIComponent(result.execution.executionId)}/approvals`
+    `http://127.0.0.1:${address.port}/executions/${encodeURIComponent(result.execution.executionId)}/approvals`, { headers: { Cookie: cookie } }
   );
   assert.equal(approvalsResponse.status, 200);
   assert.deepEqual(await approvalsResponse.json(), []);

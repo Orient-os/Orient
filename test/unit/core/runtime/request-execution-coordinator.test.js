@@ -1,4 +1,6 @@
 const test = require('node:test');
+const AgentService = require('../../../../src/application/agent/agent.service');
+const { testExecutionOptions } = require('../../../helpers/execution-principal');
 const assert = require('node:assert/strict');
 
 const RequestExecutionCoordinator = require('../../../../src/core/runtime/request-execution-coordinator');
@@ -177,7 +179,7 @@ test('forwards request-local approval collection to execution without corrupting
   });
 
   const approvals = { 1: { approvalId: 'approval-1' } };
-  await coordinator.execute('run approved tool', { approvals });
+  await coordinator.execute('run approved tool', testExecutionOptions(coordinator, { approvals }));
 
   assert.strictEqual(received.approvals, approvals);
   assert.equal(received.requestId.length > 0, true);
@@ -432,7 +434,7 @@ test('execute returns durable cancellation when cancellation wins terminal compl
     maxInputChars: 1000
   });
 
-  const result = await coordinator.execute('run the task');
+  const result = await coordinator.execute('run the task', testExecutionOptions(coordinator));
 
   assert.equal(result.type, 'execution_cancelled');
   assert.equal(result.execution.status, 'cancelled');
@@ -490,7 +492,7 @@ test('durable cancellation takes precedence over a concurrent tool failure', asy
     maxInputChars: 1000
   });
 
-  const result = await coordinator.execute('run the task');
+  const result = await coordinator.execute('run the task', testExecutionOptions(coordinator));
 
   assert.equal(result.type, 'execution_cancelled');
   assert.equal(result.execution.status, 'cancelled');
@@ -763,9 +765,9 @@ test('records only the verified owner session identity in execution metadata', a
   });
 
   await assert.rejects(
-    coordinator.execute('run task', {
+    coordinator.execute('run task', testExecutionOptions(coordinator, {
       ownerSessionContext: { sessionId: 'active-session' }
-    }),
+    })),
     /stop after metadata assertion/
   );
 
@@ -819,9 +821,9 @@ test('cancels before the next tool step when the owner session is revoked mid-ex
     }
   });
 
-  const result = await coordinator.execute('run task', {
+  const result = await coordinator.execute('run task', testExecutionOptions(coordinator, {
     ownerSessionContext: { sessionId: 'session-revoked-after-admission' }
-  });
+  }));
 
   assert.equal(result.type, 'execution_cancelled');
   assert.equal(sessionChecks, 2);
@@ -910,7 +912,7 @@ test('rejects approval challenges that claim a tenant different from the active 
   });
 
   await assert.rejects(
-    coordinator.execute('perform guarded action'),
+    coordinator.execute('perform guarded action', testExecutionOptions(coordinator)),
     error => error.code === 'APPROVAL_TENANT_MISMATCH' && error.statusCode === 403
   );
 
@@ -921,10 +923,8 @@ test('rejects approval challenges that claim a tenant different from the active 
 
 
 test('preserves the owner persistence principal when cancellation wins after failure recovery', async () => {
-  const principal = Object.freeze({
-    kind: 'owner', tenantId: 'tenant-a', ownerId: 'owner-a',
-    sessionId: 'session-a', issuedAt: Date.now()
-  });
+  const { persistencePrincipal: principal } = testExecutionOptions({ tenantId: 'tenant-a', userId: 'owner-a' });
+  let insertedUserId;
   let lookupCount = 0;
   const lookupOptions = [];
   const persistCalls = [];
@@ -958,7 +958,10 @@ test('preserves the owner persistence principal when cancellation wins after fai
     },
     persistenceCoordinator: {
       persistExecution: async (context, mode, receivedPrincipal) => {
-        if (mode === 'insert') return context.snapshot();
+        if (mode === 'insert') {
+          insertedUserId = context.userId;
+          return context.snapshot();
+        }
         persistCalls.push(['execution', mode, receivedPrincipal]);
         return { status: 'cancelled', cancellationRequested: true };
       },
@@ -974,12 +977,17 @@ test('preserves the owner persistence principal when cancellation wins after fai
     quotaService: { assertTenant: () => {}, assertInputSize: () => {} },
     quotaPolicy: { toJSON: () => ({}) },
     tenantId: 'tenant-a',
-    userId: 'owner-a',
+    userId: 'runtime-default',
     workspaceId: 'workspace-a',
     maxInputChars: 1000
   });
 
-  const result = await coordinator.execute('run task', { persistencePrincipal: principal });
+  const service = new AgentService({
+    tenantId: coordinator.tenantId,
+    execute: coordinator.execute.bind(coordinator)
+  });
+  const result = await service.execute('run task', { persistencePrincipal: principal });
+  assert.equal(insertedUserId, principal.userId);
 
   assert.equal(result.type, 'execution_cancelled');
   assert.equal(lookupCount, 2);
@@ -1143,9 +1151,9 @@ test('uses the reserved execution identity as the durable ExecutionContext ident
     maxInputChars: 1000
   });
 
-  const result = await coordinator.execute('execute one operation', {
+  const result = await coordinator.execute('execute one operation', testExecutionOptions(coordinator, {
     executionId: 'reserved-execution-identity-0001'
-  });
+  }));
   assert.equal(observedExecutionId, 'reserved-execution-identity-0001');
   assert.equal(result.execution.executionId, 'reserved-execution-identity-0001');
 });

@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const { once } = require('node:events');
 
 const createServer = require('../../../../src/interfaces/http/server');
+const { createPersistencePrincipal } = require('../../../../src/core/security/persistence-principal');
 const createAgentRoutes = require('../../../../src/interfaces/http/routes/agent.routes');
 const {
   assertPersistencePrincipal
@@ -356,4 +357,20 @@ test('a user principal remains blocked from Runtime even when owner authenticati
 
   assert.equal(runtimeCalls, 0);
   assert.equal(memoryCalls, 0);
+});
+
+
+test('task streaming rejects missing and mismatched persistence scopes before reading any execution', async () => {
+  const routes = createAgentRoutes({
+    runtime: { tenantId: 'tenant-a' },
+    getExecutionStatus() { assert.fail('invalid scope must not read execution status'); }
+  });
+  const foreignPrincipal = createPersistencePrincipal({
+    tenantId: 'tenant-b', userId: 'owner', role: 'owner', sessionId: 'session-a'
+  });
+  await assert.rejects(routes.taskStream({}, {}, 'execution-a'), { code: 'PERSISTENCE_PRINCIPAL_REQUIRED' });
+  await assert.rejects(
+    routes.taskStream({}, {}, 'execution-a', foreignPrincipal),
+    { code: 'TENANT_PERSISTENCE_MISMATCH' }
+  );
 });

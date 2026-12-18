@@ -282,3 +282,24 @@ test('forwards a validated persistence principal through legacy owner execution'
   assert.equal(result.execution.executionId, 'legacy-principal-bound');
   assert.strictEqual(forwardedOptions.persistencePrincipal, persistencePrincipal);
 });
+
+
+test('AgentService rejects missing and wrong-tenant principals before Runtime execution or task reservation', async () => {
+  const service = new AgentService({
+    tenantId: 'tenant-a',
+    get persistence() { assert.fail('invalid scope must not reach persistence'); },
+    execute() { assert.fail('invalid scope must not reach Runtime'); }
+  });
+  const foreignPrincipal = createPersistencePrincipal({
+    tenantId: 'tenant-b', userId: 'user-a', role: 'user', sessionId: 'session-a'
+  });
+  for (const [principal, code] of [
+    [undefined, 'PERSISTENCE_PRINCIPAL_REQUIRED'],
+    [foreignPrincipal, 'TENANT_PERSISTENCE_MISMATCH']
+  ]) {
+    await assert.rejects(service.execute('run a task', { persistencePrincipal: principal }), { code });
+    await assert.rejects(service.startTask({
+      goal: 'run a task', idempotencyKey: 'scope-rejection-test', persistencePrincipal: principal
+    }), { code });
+  }
+});

@@ -1,6 +1,7 @@
 'use strict';
 
 const test = require('node:test');
+const { testExecutionOptions } = require('../../../helpers/execution-principal');
 const assert = require('node:assert/strict');
 const AgentService = require('../../../../src/application/agent/agent.service');
 
@@ -51,12 +52,12 @@ function createRuntime({ execute, status = 'completed', userId = 'owner-test' } 
         result = execute ? await execute(goal, options) : { execution: { executionId: options.executionId || 'execution-1' } };
       } catch (error) {
         if (error?.code === 'APPROVAL_REQUIRED' && error.executionContext?.executionId) {
-          durableExecutions.set(error.executionContext.executionId, true);
+          durableExecutions.set(error.executionContext.executionId, options.persistencePrincipal.userId);
         }
         throw error;
       }
       const id = result?.execution?.executionId || result?.executionId;
-      if (id) durableExecutions.set(id, true);
+      if (id) durableExecutions.set(id, options.persistencePrincipal.userId);
       return result;
     },
     async getExecutionStatus(id) {
@@ -72,12 +73,15 @@ function createRuntime({ execute, status = 'completed', userId = 'owner-test' } 
         completedAt: status === 'completed' ? '2026-10-10T10:00:02.000Z' : null,
         cancellationRequested: false,
         agentLifecycle: status === 'awaiting_approval' ? 'paused' : 'completed',
-        tenantId: 'tenant-test'
+        tenantId: 'tenant-test',
+        userId: durableExecutions.get(id)
       };
     }
   };
+  const service = new AgentService(runtime);
   return {
-    service: new AgentService(runtime),
+    createTask: args => service.createTask({ ...testExecutionOptions(runtime, args) }),
+    startTask: args => service.startTask({ ...testExecutionOptions(runtime, args) }),
     runtime,
     records,
     setStatus(nextStatus) { currentStatus = nextStatus; },
@@ -87,11 +91,11 @@ function createRuntime({ execute, status = 'completed', userId = 'owner-test' } 
 
 test('unified task creation is durably idempotent and returns a sanitized task summary', async () => {
   const fixture = createRuntime();
-  const first = await fixture.service.createTask({
+  const first = await fixture.createTask({
     goal: '  summarize my tasks  ',
     idempotencyKey: 'request-key-0001'
   });
-  const replay = await fixture.service.createTask({
+  const replay = await fixture.createTask({
     goal: 'summarize my tasks',
     idempotencyKey: 'request-key-0001'
   });
@@ -107,9 +111,9 @@ test('unified task creation is durably idempotent and returns a sanitized task s
 
 test('unified task creation rejects reuse of one idempotency key for a different goal', async () => {
   const fixture = createRuntime();
-  await fixture.service.createTask({ goal: 'first goal', idempotencyKey: 'request-key-0002' });
+  await fixture.createTask({ goal: 'first goal', idempotencyKey: 'request-key-0002' });
   await assert.rejects(
-    fixture.service.createTask({ goal: 'different goal', idempotencyKey: 'request-key-0002' }),
+    fixture.createTask({ goal: 'different goal', idempotencyKey: 'request-key-0002' }),
     error => error.code === 'IDEMPOTENCY_KEY_REUSED'
   );
   assert.equal(fixture.executions, 1);
@@ -136,7 +140,7 @@ test('existing reservation is not redispatched when durable execution lookup is 
   };
 
   await assert.rejects(
-    fixture.service.createTask({ goal: 'still running', idempotencyKey: 'request-key-0003' }),
+    fixture.createTask({ goal: 'still running', idempotencyKey: 'request-key-0003' }),
     error => error.code === 'TASK_EXECUTION_RECONCILIATION_REQUIRED'
   );
   assert.equal(fixture.executions, 0);
@@ -149,7 +153,7 @@ test('unified task creation requires durable idempotency storage', async () => {
     async execute() { assert.fail('must not execute without durable idempotency'); }
   });
   await assert.rejects(
-    service.createTask({ goal: 'run safely', idempotencyKey: 'request-key-0004' }),
+    service.createTask(testExecutionOptions(service.runtime, { goal: 'run safely', idempotencyKey: 'request-key-0004' })),
     error => error.code === 'TASK_IDEMPOTENCY_STORAGE_REQUIRED'
   );
 });
@@ -168,10 +172,10 @@ test('ambiguous runtime failure retains the reserved execution identity for safe
     }
   });
   await assert.rejects(
-    fixture.service.createTask({ goal: 'a task', idempotencyKey: 'request-key-0005' }),
+    fixture.createTask({ goal: 'a task', idempotencyKey: 'request-key-0005' }),
     error => error.code === 'RUNTIME_UNAVAILABLE'
   );
-  const recovered = await fixture.service.createTask({ goal: 'a task', idempotencyKey: 'request-key-0005' });
+  const recovered = await fixture.createTask({ goal: 'a task', idempotencyKey: 'request-key-0005' });
   assert.equal(recovered.replayed, true);
   assert.equal(recovered.task.id, seenExecutionIds[0]);
   assert.equal(seenExecutionIds[1], seenExecutionIds[0]);
@@ -196,7 +200,7 @@ test('a stale approval-required signal cannot override a terminal durable execut
       });
       setStatus = fixture.setStatus;
 
-      const result = await fixture.service.createTask({
+      const result = await fixture.createTask({
         goal: 'run a task with a concurrent approval resolution',
         idempotencyKey: 'approval-terminal-race-' + terminalStatus + '-001'
       });
@@ -219,11 +223,11 @@ test('approval-required execution is accepted as a durable task and does not ret
     }
   });
 
-  const first = await fixture.service.createTask({
+  const first = await fixture.createTask({
     goal: 'inspect and propose a project change, then execute it with owner approval',
     idempotencyKey: 'request-key-approval-0001'
   });
-  const replay = await fixture.service.createTask({
+  const replay = await fixture.createTask({
     goal: 'inspect and propose a project change, then execute it with owner approval',
     idempotencyKey: 'request-key-approval-0001'
   });
@@ -253,6 +257,7 @@ test('task reconciliation distinguishes an authorized resume from a newer pendin
       status: 'running',
       currentStep: 1,
       tenantId: 'tenant-test',
+      userId: fixture.runtime.userId,
       metadata: {
         planRevision: 1,
         pendingStepInputs: { 1: { tool: 'danger.write', operationId: 'operation-1' } }
@@ -264,7 +269,7 @@ test('task reconciliation distinguishes an authorized resume from a newer pendin
     });
 
     await assert.rejects(
-      fixture.service.createTask({ goal: 'resume an approved task', idempotencyKey: 'approval-resume-authorized-001' }),
+      fixture.createTask({ goal: 'resume an approved task', idempotencyKey: 'approval-resume-authorized-001' }),
       error => error.code === 'TASK_EXECUTION_IN_PROGRESS'
     );
     assert.equal(fixture.executions, 1, 'a resumed active execution must not be redispatched');
@@ -285,6 +290,7 @@ test('task reconciliation distinguishes an authorized resume from a newer pendin
       status: 'running',
       currentStep: 2,
       tenantId: 'tenant-test',
+      userId: fixture.runtime.userId,
       metadata: {
         planRevision: 1,
         pendingStepInputs: {
@@ -299,7 +305,7 @@ test('task reconciliation distinguishes an authorized resume from a newer pendin
       ]
     });
 
-    const result = await fixture.service.createTask({
+    const result = await fixture.createTask({
       goal: 'resume and request a second approval',
       idempotencyKey: 'approval-resume-next-challenge-001'
     });
@@ -309,12 +315,12 @@ test('task reconciliation distinguishes an authorized resume from a newer pendin
 
 test('task idempotency keys are isolated between owners in the same tenant', async () => {
   const fixture = createRuntime();
-  const first = await fixture.service.createTask({
+  const first = await fixture.createTask({
     goal: 'same owner-independent goal',
     idempotencyKey: 'same-key-across-owners'
   });
   fixture.runtime.userId = 'different-owner';
-  const second = await fixture.service.createTask({
+  const second = await fixture.createTask({
     goal: 'same owner-independent goal',
     idempotencyKey: 'same-key-across-owners'
   });
@@ -341,7 +347,7 @@ test('legacy tenant-only idempotency reservation fails closed instead of creatin
   });
 
   await assert.rejects(
-    fixture.service.createTask({ goal: 'legacy task', idempotencyKey: 'legacy-key-0001' }),
+    fixture.createTask({ goal: 'legacy task', idempotencyKey: 'legacy-key-0001' }),
     error => error.code === 'TASK_LEGACY_IDEMPOTENCY_KEY_UNRESOLVED'
   );
   assert.equal(fixture.executions, 0);
@@ -351,11 +357,11 @@ test('legacy tenant-only idempotency reservation fails closed instead of creatin
 test('active durable execution remains recoverable and is never redispatched', async () => {
   const fixture = createRuntime({ status: 'running' });
   await assert.rejects(
-    fixture.service.createTask({ goal: 'long-running task', idempotencyKey: 'running-task-key-001' }),
+    fixture.createTask({ goal: 'long-running task', idempotencyKey: 'running-task-key-001' }),
     error => error.code === 'TASK_EXECUTION_IN_PROGRESS'
   );
   await assert.rejects(
-    fixture.service.createTask({ goal: 'long-running task', idempotencyKey: 'running-task-key-001' }),
+    fixture.createTask({ goal: 'long-running task', idempotencyKey: 'running-task-key-001' }),
     error => error.code === 'TASK_EXECUTION_IN_PROGRESS'
   );
   assert.equal(fixture.executions, 1);
@@ -367,7 +373,7 @@ test('runtime cannot substitute a different execution ID for the reserved task i
     execute: async () => ({ execution: { executionId: 'different-runtime-execution-id' } })
   });
   await assert.rejects(
-    fixture.service.createTask({ goal: 'identity-bound task', idempotencyKey: 'identity-mismatch-key-001' }),
+    fixture.createTask({ goal: 'identity-bound task', idempotencyKey: 'identity-mismatch-key-001' }),
     error => error.code === 'TASK_EXECUTION_ID_MISMATCH'
   );
   assert.equal(fixture.executions, 1);
@@ -377,7 +383,7 @@ test('runtime cannot substitute a different execution ID for the reserved task i
 
 test('createTask keeps its legacy result shape and executes immediately', async () => {
   const fixture = createRuntime();
-  const result = await fixture.service.createTask({
+  const result = await fixture.createTask({
     goal: 'legacy compatibility contract',
     idempotencyKey: 'request-key-0006'
   });
@@ -390,7 +396,7 @@ test('createTask keeps its legacy result shape and executes immediately', async 
 
 test('startTask reserves the execution identity without executing until run', async () => {
   const fixture = createRuntime();
-  const started = await fixture.service.startTask({
+  const started = await fixture.startTask({
     goal: 'deferred execution',
     idempotencyKey: 'deferred-start-key-001'
   });
@@ -419,7 +425,7 @@ test('startTask run returns one shared promise and dispatches execute once', asy
       return { execution: { executionId: options.executionId } };
     }
   });
-  const started = await fixture.service.startTask({
+  const started = await fixture.startTask({
     goal: 'single run promise',
     idempotencyKey: 'single-run-key-001'
   });
@@ -437,12 +443,12 @@ test('startTask run returns one shared promise and dispatches execute once', asy
 
 test('startTask completed replay uses result id and never executes again', async () => {
   const fixture = createRuntime();
-  const created = await fixture.service.createTask({
+  const created = await fixture.createTask({
     goal: 'completed replay identity',
     idempotencyKey: 'completed-replay-key-001'
   });
   const record = fixture.records.values().next().value;
-  const started = await fixture.service.startTask({
+  const started = await fixture.startTask({
     goal: 'completed replay identity',
     idempotencyKey: 'completed-replay-key-001'
   });
@@ -453,14 +459,14 @@ test('startTask completed replay uses result id and never executes again', async
   assert.deepEqual(result, { task: record.result, replayed: true });
   assert.deepEqual(result, { task: created.task, replayed: true });
   delete record.result.id;
-  const fallback = await fixture.service.startTask({
+  const fallback = await fixture.startTask({
     goal: 'completed replay identity',
     idempotencyKey: 'completed-replay-key-001'
   });
   assert.equal(fallback.executionId, record.executionId);
   assert.deepEqual(await fallback.run(), { task: record.result, replayed: true });
   record.executionId = undefined;
-  const missingIdentity = await fixture.service.startTask({
+  const missingIdentity = await fixture.startTask({
     goal: 'completed replay identity',
     idempotencyKey: 'completed-replay-key-001'
   });
@@ -471,7 +477,7 @@ test('startTask completed replay uses result id and never executes again', async
 
 test('startTask reconciles an existing persisted execution before returning run', async () => {
   const fixture = createRuntime({ status: 'completed' });
-  const created = await fixture.service.createTask({
+  const created = await fixture.createTask({
     goal: 'reconcile before run',
     idempotencyKey: 'reconcile-before-run-001'
   });
@@ -479,7 +485,7 @@ test('startTask reconciles an existing persisted execution before returning run'
   record.status = 'running';
   record.result = null;
 
-  const started = await fixture.service.startTask({
+  const started = await fixture.startTask({
     goal: 'reconcile before run',
     idempotencyKey: 'reconcile-before-run-001'
   });
@@ -512,7 +518,7 @@ test('startTask preserves reconciliation-unavailable failure before returning ru
   };
 
   await assert.rejects(
-    fixture.service.startTask({
+    fixture.startTask({
       goal: 'unavailable reconciliation',
       idempotencyKey: 'start-reconcile-503-001'
     }),
@@ -524,15 +530,15 @@ test('startTask preserves reconciliation-unavailable failure before returning ru
 test('startTask preserves validation failures before creating a reservation', async () => {
   const fixture = createRuntime();
   await assert.rejects(
-    fixture.service.startTask({ goal: '   ', idempotencyKey: 'invalid-goal-key-001' }),
+    fixture.startTask({ goal: '   ', idempotencyKey: 'invalid-goal-key-001' }),
     error => error.code === 'TASK_GOAL_REQUIRED'
   );
   await assert.rejects(
-    fixture.service.startTask({ goal: 'x'.repeat(5001), idempotencyKey: 'request-key-0007' }),
+    fixture.startTask({ goal: 'x'.repeat(5001), idempotencyKey: 'request-key-0007' }),
     error => error.code === 'AGENT_INPUT_TOO_LONG'
   );
   await assert.rejects(
-    fixture.service.startTask({ goal: 'valid goal', idempotencyKey: 'short' }),
+    fixture.startTask({ goal: 'valid goal', idempotencyKey: 'short' }),
     error => error.code === 'IDEMPOTENCY_KEY_REQUIRED'
   );
   assert.equal(fixture.records.size, 0);

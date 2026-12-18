@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
+const { testOwnerSession } = require('../helpers/execution-principal');
 
 const AgentRegistry = require('../../src/core/agent/boundary/agent-registry');
 const { registerDefaultAgents } = require('../../src/core/agent/catalog/default-agents');
@@ -80,6 +81,7 @@ test('HTTP memory task persists across repository restart and remains tenant-sco
     recoveryEngine: new RecoveryEngine()
   });
   const persistence = new JsonPersistence({ rootDir: runtimeState });
+  const { ownerAuth, cookie } = await testOwnerSession();
   const runtime = new OrientRuntime({
     toolRegistry,
     agentOrchestrator,
@@ -88,11 +90,15 @@ test('HTTP memory task persists across repository restart and remains tenant-sco
     persistence,
     persistenceCapabilities: verifiedJsonPersistenceCapabilities(persistence),
     tenantId,
+    userId: 'owner',
+    ownerSessionAuthorizer: sessionId => ownerAuth.isActiveSession(sessionId),
     agentRegistry
   });
 
   const config = { appName: 'ORIENT ONE', version: '0.12.0', defaultTenantId: tenantId };
   const server = createServer({
+    ownerAuth,
+    tenantId: tenantId,
     memoryRoutes: createMemoryRoutes(memoryService, config),
     agentRoutes: createAgentRoutes(new AgentService(runtime))
   });
@@ -115,7 +121,7 @@ test('HTTP memory task persists across repository restart and remains tenant-sco
 
   const response = await fetch(`${baseUrl}/agent`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', Origin: baseUrl, Cookie: cookie },
     body: JSON.stringify({ input: 'احفظ أنني أختبر ORIENT ONE' })
   });
   assert.equal(response.status, 200);
@@ -124,7 +130,7 @@ test('HTTP memory task persists across repository restart and remains tenant-sco
   assert.equal(result.execution.status, 'completed');
   assert.equal(result.result.text, 'أنني أختبر ORIENT ONE');
 
-  const homeResponse = await fetch(baseUrl);
+  const homeResponse = await fetch(baseUrl, { headers: { Cookie: cookie } });
   assert.equal(homeResponse.status, 200);
   assert.match(await homeResponse.text(), /أنني أختبر ORIENT ONE/);
 

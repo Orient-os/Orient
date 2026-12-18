@@ -22,3 +22,22 @@ test('resolves tenant and user scope only from the validated principal', () => {
     { tenantId: 'tenant-a', userId: 'user-a' }
   );
 });
+
+
+test('rejects missing and forged principals and fails on an explicit tenant mismatch', () => {
+  const principal = createPersistencePrincipal({
+    tenantId: 'tenant-a', userId: 'user-a', role: 'user', sessionId: 'session-a'
+  });
+  assert.throws(
+    () => resolvePersistenceRequestScope({ tenantId: 'tenant-a' }),
+    { code: 'PERSISTENCE_PRINCIPAL_REQUIRED' }
+  );
+  assert.throws(
+    () => resolvePersistenceRequestScope({ persistencePrincipal: { ...principal } }),
+    { code: 'PERSISTENCE_PRINCIPAL_REQUIRED' }
+  );
+  assert.throws(
+    () => resolvePersistenceRequestScope({ tenantId: 'tenant-b', persistencePrincipal: principal }),
+    { code: 'TENANT_PERSISTENCE_MISMATCH' }
+  );
+});

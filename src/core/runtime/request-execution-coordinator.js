@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const ExecutionContext = require('../execution/execution-context');
 const AgentState = require('../agent/state/agent-state');
 const AppError = require('../errors/AppError');
+const { resolvePersistenceRequestScope } = require('../security/persistence-principal');
 
 function createApprovalSummary(tool, input) {
   if (tool !== 'project.execute_change') {
@@ -200,7 +201,11 @@ class RequestExecutionCoordinator {
       };
     }
 
-    this.quotaService.assertTenant(this.tenantId);
+    const { tenantId, userId } = resolvePersistenceRequestScope({
+      tenantId: this.tenantId,
+      persistencePrincipal
+    });
+    this.quotaService.assertTenant(tenantId);
     this.quotaService.assertInputSize(text);
 
     if (executionId !== null && (typeof executionId !== 'string' || !executionId.trim() || executionId.length > 200)) {
@@ -211,8 +216,8 @@ class RequestExecutionCoordinator {
       requestId,
       input: text,
       ...(executionId ? { executionId } : {}),
-      tenantId: this.tenantId,
-      userId: this.userId,
+      tenantId,
+      userId,
       workspaceId: this.workspaceId,
       metadata: ownerSessionContext ? { ownerSessionId: ownerSessionContext.sessionId } : {}
     });

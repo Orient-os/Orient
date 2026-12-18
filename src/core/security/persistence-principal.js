@@ -1,5 +1,7 @@
 'use strict';
 
+const AppError = require('../errors/AppError');
+
 const issuedPrincipals = new WeakSet();
 
 function validateIdentifier(value, field) {
@@ -66,22 +68,16 @@ function assertPersistencePrincipal(principal) {
 }
 
 function resolvePersistenceRequestScope({ tenantId = null, persistencePrincipal = null } = {}) {
-  if (!persistencePrincipal) {
-    return { tenantId: tenantId || null, userId: null };
+  let principal;
+  try {
+    principal = assertPersistencePrincipal(persistencePrincipal);
+  } catch {
+    throw new AppError('A validated persistence principal is required', 401, 'PERSISTENCE_PRINCIPAL_REQUIRED');
   }
-
-  const principal = assertPersistencePrincipal(persistencePrincipal);
-  const effectiveTenant = tenantId || principal.tenantId;
-  if (effectiveTenant !== principal.tenantId) {
-    throw Object.assign(new Error('Persistence principal tenant mismatch'), {
-      code: 'TENANT_PERSISTENCE_MISMATCH'
-    });
+  if (tenantId !== null && tenantId !== principal.tenantId) {
+    throw new AppError('Persistence principal tenant mismatch', 403, 'TENANT_PERSISTENCE_MISMATCH');
   }
-
-  return {
-    tenantId: effectiveTenant,
-    userId: principal.userId
-  };
+  return { tenantId: principal.tenantId, userId: principal.userId };
 }
 
 module.exports = {

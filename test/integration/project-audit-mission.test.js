@@ -1,4 +1,5 @@
 const test = require('node:test');
+const { testExecutionOptions } = require('../helpers/execution-principal');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -90,13 +91,13 @@ function createRuntime(root, { secure = false, approvalService = null, projectPo
 }
 test('project audit mission completes through canonical runtime without write or command access', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-mission-')); fs.mkdirSync(path.join(root, 'src')); fs.mkdirSync(path.join(root, 'test')); fs.writeFileSync(path.join(root, 'AGENT.md'), '# test'); fs.writeFileSync(path.join(root, 'package.json'), '{"name":"mission-fixture"}');
-  const runtime = createRuntime(root); const result = await runtime.execute('افحص المشروع');
+  const runtime = createRuntime(root); const result = await runtime.execute('افحص المشروع', testExecutionOptions(runtime));
   assert.equal(result.type, 'tool_result'); assert.equal(result.result.status, 'healthy'); assert.equal(result.result.score, 100); assert.equal(result.result.recommendation, 'safe-to-proceed'); assert.equal(result.result.definitionOfDone.satisfied, true); assert.equal(result.result.audit.modificationAllowed, false); assert.equal(result.result.audit.commandExecutionAllowed, false); assert.equal(result.execution.status, 'completed');
   runtime.shutdown({ cancelQueued: false }); fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(runtime.projectDoctorTestStateRoot, { recursive: true, force: true });
 });
 test('project change-proposal mission finds a real issue and never executes the proposal', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-proposal-')); fs.mkdirSync(path.join(root, 'test')); const manifestPath = path.join(root, 'package.json'); const original = '{"name":"proposal-fixture"}\n'; fs.writeFileSync(manifestPath, original);
-  const runtime = createRuntime(root); const result = await runtime.execute('حلل المشروع واكتشف مشكلة واقترح تغييرًا آمنًا');
+  const runtime = createRuntime(root); const result = await runtime.execute('حلل المشروع واكتشف مشكلة واقترح تغييرًا آمنًا', testExecutionOptions(runtime));
   assert.equal(result.type, 'tool_result'); assert.equal(result.result.status, 'actionable'); assert.equal(result.result.execution.allowed, false); assert.equal(result.result.execution.performed, false); assert.equal(result.result.findings[0].id, 'missing-test-script'); assert.equal(result.result.proposals.length, 1); assert.equal(result.result.proposals[0].action, 'update'); assert.equal(result.result.proposals[0].path, 'package.json'); assert.match(result.result.proposals[0].content, /"test": "node --test"/); assert.equal(fs.readFileSync(manifestPath, 'utf8'), original);
   runtime.shutdown({ cancelQueued: false }); fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(runtime.projectDoctorTestStateRoot, { recursive: true, force: true });
 });
@@ -111,7 +112,7 @@ test('project change mission executes the proposal in the bounded workspace and 
   fs.writeFileSync(manifestPath, original);
 
   const runtime = createRuntime(root, { projectPolicy: { allowCommands: true, allowedCommands: ['node'] } });
-  const result = await runtime.execute('حلل المشروع واكتشف مشكلة واقترح تغييرًا آمنًا ثم نفذ التغيير وتحقق منه');
+  const result = await runtime.execute('حلل المشروع واكتشف مشكلة واقترح تغييرًا آمنًا ثم نفذ التغيير وتحقق منه', testExecutionOptions(runtime));
 
   assert.equal(result.type, 'tool_result');
   assert.equal(result.result.status, 'verified', JSON.stringify(result.result));
@@ -135,7 +136,7 @@ test('verification failure rolls the project back to its pre-execution state', a
   fs.writeFileSync(manifestPath, original);
 
   const runtime = createRuntime(root, { projectPolicy: { allowCommands: true, allowedCommands: ['node'] } });
-  const result = await runtime.execute('حلل المشروع واكتشف مشكلة واقترح تغييرًا آمنًا ثم نفذ التغيير وتحقق منه');
+  const result = await runtime.execute('حلل المشروع واكتشف مشكلة واقترح تغييرًا آمنًا ثم نفذ التغيير وتحقق منه', testExecutionOptions(runtime));
 
   assert.equal(result.type, 'tool_result');
   assert.equal(result.result.status, 'failed', JSON.stringify(result.result));
@@ -154,7 +155,7 @@ test('project change precondition blocks stale proposals after external mutation
   fs.writeFileSync(manifestPath, '{"name":"precondition-fixture"}\n');
 
   const runtime = createRuntime(root);
-  const proposal = await runtime.execute('حلل المشروع واكتشف مشكلة واقترح تغييرًا آمنًا');
+  const proposal = await runtime.execute('حلل المشروع واكتشف مشكلة واقترح تغييرًا آمنًا', testExecutionOptions(runtime));
   assert.equal(proposal.result.proposals.length, 1);
 
   fs.writeFileSync(manifestPath, '{"name":"externally-modified"}\n');
@@ -180,7 +181,7 @@ test('project change reconciliation fails closed when the post-state has no dura
   fs.writeFileSync(manifestPath, '{"name":"reconcile-fixture"}\n');
 
   const runtime = createRuntime(root);
-  const proposal = await runtime.execute('حلل المشروع واكتشف مشكلة واقترح تغييرًا آمنًا');
+  const proposal = await runtime.execute('حلل المشروع واكتشف مشكلة واقترح تغييرًا آمنًا', testExecutionOptions(runtime));
   const tool = runtime.toolRegistry.get('project.execute_change');
   const reconciledInput = proposal.result;
 
@@ -210,7 +211,7 @@ test('project change reconciliation refuses an unexpected external state', async
   fs.writeFileSync(manifestPath, '{"name":"reconcile-conflict"}\n');
 
   const runtime = createRuntime(root);
-  const proposal = await runtime.execute('حلل المشروع واكتشف مشكلة واقترح تغييرًا آمنًا');
+  const proposal = await runtime.execute('حلل المشروع واكتشف مشكلة واقترح تغييرًا آمنًا', testExecutionOptions(runtime));
   const tool = runtime.toolRegistry.get('project.execute_change');
 
   fs.writeFileSync(manifestPath, '{"name":"unexpected-external-change"}\n');
@@ -244,7 +245,7 @@ test('high-risk project execution requires a real approval, then executes throug
 
   let challenge;
   await assert.rejects(
-    runtime.execute('حلل المشروع واكتشف مشكلة واقترح تغييرًا آمنًا ثم نفذ التغيير وتحقق منه'),
+    runtime.execute('حلل المشروع واكتشف مشكلة واقترح تغييرًا آمنًا ثم نفذ التغيير وتحقق منه', testExecutionOptions(runtime)),
     error => {
       assert.equal(error.code, 'APPROVAL_REQUIRED');
       challenge = error.executionContext;

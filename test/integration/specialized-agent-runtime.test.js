@@ -1,4 +1,5 @@
 const test = require('node:test');
+const { testExecutionOptions } = require('../helpers/execution-principal');
 const assert = require('node:assert/strict');
 
 const AgentRegistry = require('../../src/core/agent/boundary/agent-registry');
@@ -96,7 +97,7 @@ test('specialized agent completes a real end-to-end model-planned task through c
     }
   });
 
-  const result = await runtime.execute('ابحث عن القاهرة');
+  const result = await runtime.execute('ابحث عن القاهرة', testExecutionOptions(runtime));
 
   assert.equal(result.type, 'memory_result');
   assert.equal(result.result.query, 'القاهرة');

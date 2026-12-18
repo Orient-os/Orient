@@ -1,4 +1,5 @@
 const test = require('node:test');
+const { testExecutionOptions } = require('../helpers/execution-principal');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -105,7 +106,7 @@ function createRuntime(root, { approvalService = null, persistence: persisted = 
 async function approveChallenge(runtime, approvals, root) {
   let challenge;
   await assert.rejects(
-    runtime.execute('حلل المشروع واكتشف مشكلة واقترح تغييرًا آمنًا ثم نفذ التغيير وتحقق منه'),
+    runtime.execute('حلل المشروع واكتشف مشكلة واقترح تغييرًا آمنًا ثم نفذ التغيير وتحقق منه', testExecutionOptions(runtime)),
     error => {
       assert.equal(error.code, 'APPROVAL_REQUIRED');
       challenge = error.executionContext;

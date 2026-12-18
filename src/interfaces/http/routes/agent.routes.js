@@ -1,3 +1,4 @@
+const { resolvePersistenceRequestScope } = require('../../../core/security/persistence-principal');
 const AppError = require('../../../core/errors/AppError');
 const logger = require('../../../core/logging/logger');
 const { createRuntimeResponseV1, MAX_ASSISTANT_TEXT_CHARS } = require('../contracts/runtime-response.v1');
@@ -172,9 +173,11 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
       let finalAnswerCallbackCalled = false;
       const finished = new Promise(resolve => { resolveFinished = resolve; });
       const abortController = new AbortController();
-      const tenantId = persistencePrincipal?.tenantId || agentService.runtime?.tenantId || 'local';
-      const ownerId = persistencePrincipal?.ownerId || 'owner';
-      const ownerKey = JSON.stringify([tenantId, ownerId]);
+      const { tenantId, userId } = resolvePersistenceRequestScope({
+        tenantId: agentService.runtime?.tenantId,
+        persistencePrincipal
+      });
+      const ownerKey = JSON.stringify([tenantId, userId]);
 
       const releaseSlot = () => {
         if (!slotAcquired || slotReleased) return;

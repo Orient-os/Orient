@@ -80,8 +80,57 @@ function resolvePersistenceRequestScope({ tenantId = null, persistencePrincipal 
   return { tenantId: principal.tenantId, userId: principal.userId };
 }
 
+function assertUserPersistencePrincipal(persistencePrincipal) {
+  const principal = assertPersistencePrincipal(persistencePrincipal);
+  if (typeof principal.userId !== 'string' || !principal.userId) {
+    throw Object.assign(new TypeError('A user persistence principal is required'), {
+      code: 'PERSISTENCE_USER_PRINCIPAL_REQUIRED'
+    });
+  }
+  return principal;
+}
+
+function resolveRecordUserId(record, paths = [['userId'], ['metadata', 'userId']]) {
+  const values = paths
+    .map(path => path.reduce((value, key) => value?.[key], record))
+    .filter(value => value !== undefined && value !== null && value !== '');
+  const unique = [...new Set(values)];
+  if (unique.length > 1) {
+    throw Object.assign(new Error('Record contains conflicting user identities'), {
+      code: 'PERSISTENCE_IDENTITY_CONFLICT'
+    });
+  }
+  return unique[0] || null;
+}
+
+function assertRecordBelongsToPrincipal(record, persistencePrincipal, options = {}) {
+  const principal = assertUserPersistencePrincipal(persistencePrincipal);
+  const userId = resolveRecordUserId(record, options.paths);
+  if (!userId) {
+    if (options.allowUnowned === true) return null;
+    if (options.forWrite === true) {
+      throw Object.assign(new Error('Unowned records cannot be written through a user scope'), {
+        code: 'PERSISTENCE_USER_MISMATCH'
+      });
+    }
+    return false;
+  }
+  if (userId !== principal.userId) {
+    if (options.forWrite === true) {
+      throw Object.assign(new Error('Record user identity does not match persistence principal'), {
+        code: 'PERSISTENCE_USER_MISMATCH'
+      });
+    }
+    return false;
+  }
+  return userId;
+}
+
 module.exports = {
   createPersistencePrincipal,
   assertPersistencePrincipal,
-  resolvePersistenceRequestScope
+  resolvePersistenceRequestScope,
+  assertUserPersistencePrincipal,
+  resolveRecordUserId,
+  assertRecordBelongsToPrincipal
 };

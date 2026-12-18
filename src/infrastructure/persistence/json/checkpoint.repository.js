@@ -3,7 +3,8 @@ const path = require('path');
 const crypto = require('crypto');
 const {
   assertUserPersistencePrincipal,
-  assertRecordBelongsToPrincipal
+  assertRecordBelongsToPrincipal,
+  assertPrincipalTenant
 } = require('../../../core/security/persistence-principal');
 
 class CheckpointRepository {
@@ -141,7 +142,8 @@ class CheckpointRepository {
   }
 
   save(snapshot, { reason = 'step_completed', tenantId = null, persistencePrincipal } = {}) {
-    const principal = assertUserPersistencePrincipal(persistencePrincipal);
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     if (!snapshot || typeof snapshot !== 'object') throw new TypeError('snapshot must be an object');
     if (!snapshot.executionId) throw new TypeError('snapshot.executionId is required');
     assertRecordBelongsToPrincipal(snapshot, principal, {
@@ -184,7 +186,8 @@ class CheckpointRepository {
   }
 
   acquireResumeLease(executionId, { tenantId = null, leaseDurationMs = 30000, persistencePrincipal } = {}) {
-    const principal = assertUserPersistencePrincipal(persistencePrincipal);
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     if (!executionId) throw new TypeError('executionId is required');
     if (!Number.isInteger(leaseDurationMs) || leaseDurationMs <= 0) {
       throw new TypeError('leaseDurationMs must be a positive integer');
@@ -229,7 +232,8 @@ class CheckpointRepository {
   }
 
   renewResumeLease(executionId, leaseId, { tenantId = null, leaseDurationMs = 30000, persistencePrincipal } = {}) {
-    const principal = assertUserPersistencePrincipal(persistencePrincipal);
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     if (!executionId || !leaseId) return null;
     if (!Number.isInteger(leaseDurationMs) || leaseDurationMs <= 0) {
       throw new TypeError('leaseDurationMs must be a positive integer');
@@ -265,7 +269,8 @@ class CheckpointRepository {
   }
 
   releaseResumeLease(executionId, leaseId, { tenantId = null, persistencePrincipal } = {}) {
-    const principal = assertUserPersistencePrincipal(persistencePrincipal);
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     if (!executionId || !leaseId) return false;
 
     return this.withLock(() => {
@@ -290,7 +295,8 @@ class CheckpointRepository {
   }
 
   findLatest(executionId, { verify = true, tenantId = null, persistencePrincipal, includeUnowned = false } = {}) {
-    const principal = assertUserPersistencePrincipal(persistencePrincipal);
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     if (!executionId) return null;
     const checkpoint = this.read()[executionId] || null;
     if (!checkpoint) return null;
@@ -311,7 +317,8 @@ class CheckpointRepository {
   }
 
   delete(executionId, { tenantId = null, persistencePrincipal } = {}) {
-    const principal = assertUserPersistencePrincipal(persistencePrincipal);
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     return this.withLock(() => {
       const records = this.read();
       if (!records[executionId]) return false;

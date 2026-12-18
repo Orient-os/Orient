@@ -1,15 +1,27 @@
-# User data deletion inventory
+# User data deletion
 
-`orient-data delete inspect --all` and `orient-data delete inspect --tenant <id>` report the stores in scope for the configured persistence mode. The command reads no records, opens no database connection, and makes no changes. The output describes repository schemas. It does not certify that those stores exist or that they contain only the selected tenant's data.
+Run this maintenance command on the installation host as the Runtime operating-system user. Stop the Runtime, standalone website and workers first. Use the same persistence and owner-directory configuration as the Runtime. The integrated owner account must have completed its initial password change.
 
-The inventory distinguishes database tenant columns, ownership asserted in records, ownership requiring a legacy or related record, installation-wide data, and recovery artifacts. It includes file-backed memory in PostgreSQL deployments and the owner files used by JSON and SQLite. Store copies left from a previous persistence mode, database backups and replication archives, external application data, and files the user created in a workspace are outside this inventory.
+```sh
+npm run --silent orient-data -- delete inspect --tenant example-tenant
+npm run --silent orient-data -- delete apply --tenant example-tenant --confirm DELETE:example-tenant
+npm run --silent orient-data -- delete apply --all --confirm DELETE:ALL
+```
 
-## Required deletion boundaries
+Use one scope per operation. Inspection is a schema inventory. Applying the operation requires the scope-specific confirmation and the current owner password entered in a hidden interactive prompt. The command checks ownership and prepares the full plan before modifying user data.
 
-- The owner must authenticate, review the scope, and confirm the specific operation. Session records in `owner.json` and sessions held by the Runtime and website need explicit handling.
-- Tenant deletion must prove ownership before changing any data. SQLite does not have tenant columns on executions, checkpoints, approvals, events, idempotency, or workflow leases. Prove ownership from authoritative records or require an owner-approved reassignment. A missing identity must block deletion. Website accounts and access audit rows also lack a tenant identifier and cannot be assigned to a tenant just from the deployment default.
-- The maintenance lock protects the local integrated Runtime. Standalone website processes and workers on other hosts need to stop or use a shared maintenance barrier. Recovery journals, transaction logs and temporary files may retain before-images and must be included in verification.
-- A destructive operation must record its start in the action ledger before changing data. Its resumable journal must persist the confirmed scope and verified progress through the stores without copying deleted content. Runtime startup should block until all intended stores have been verified. The result should list stores and counts, with no record contents.
-- Existing backup archives and the metadata-only action ledger survive user-data deletion. Installing the application again or restoring an existing archive is a separate operation. Secure media erasure is outside the deletion contract.
+## Scope and verification
 
-The inventory is the preflight portion of #428. There is no destructive command or promise of tenant erasure until these ownership and recovery boundaries are enforced.
+- **JSON** includes memory, memory audit, executions, events, checkpoints, approvals and idempotency. Ownership comes from the explicit tenant identity and the associated execution, where available. Conflicting or missing ownership blocks selective deletion.
+- **SQLite** includes memories, memory audit, executions, events, idempotency, checkpoints, approvals, workflows and workflow leases. Explicit ownership and related execution or workflow records establish scope. A default `local` event column alone is insufficient for legacy events. The command uses a transaction and truncates the SQLite write-ahead log after verifying the selected rows are gone.
+- **PostgreSQL** includes executions, events, idempotency, checkpoints, approvals, workflows, resume and workflow leases, dispatch claims, worker registrations, tenant quotas, owner chat and work profiles. The command selects by the stored tenant column under exclusive locks on the ORIENT tables. All other clients of that database must disconnect. File-backed ORIENT memory, memory audit and operation receipts are also checked.
+- **Shared installation stores** include website accounts, access and activity logs and archives, local owner chat and work preferences, and provider settings. `--all` removes their user data. Tenant deletion covers tenant-owned records so the shared installation files are retained where tenant identity is unavailable. This includes website registrations whose records lack tenant provenance. The administrator's identity and password verifier remain available for recovery and future maintenance.
+- Both scopes revoke persisted owner sessions. Stopping the Runtime and website expires in-memory user sessions. The command records its start and completion in the metadata-only action ledger. Existing backups, copies from previous persistence modes, external systems, database replication and backup archives, and user-created workspace files are outside the deletion scope. Secure media erasure is also out of scope.
+
+The result contains the operation ID, selected scope, stores and removal counts. File-backed stores are verified against expected content hashes. Database stores are checked for remaining matching rows in the deletion transaction. Installation audit files and operation receipts are counted as files. Existing backup files and the action ledger are preserved.
+
+## Interrupted operations
+
+An unfinished deletion journal blocks Runtime startup and other maintenance mutations. Resume with the same engine, scope, confirmation and owner password by adding `--resume` to the original apply command. The journal contains the scope, counts and fingerprints. Each retry checks the current files against the original or resulting fingerprints and verifies ownership before any further changes. A source changed outside the operation causes the command to stop. A database transaction that rolled back can be applied again. A committed operation with no remaining scoped rows proceeds to verification.
+
+If the process was killed, recover only its stale maintenance lock using the existing explicit `maintenance-lock recover` command, then resume the deletion. Keep the deletion journal in place. The action ledger may contain repeated lifecycle entries for an operation retried across a crash.

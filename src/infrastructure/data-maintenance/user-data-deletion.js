@@ -1,0 +1,179 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const ActionAuditLedger = require('../security/action-audit-ledger');
+const { assertDataRootLayout } = require('../backup/data-export-service');
+const { verifyOwnerPasswordReadOnly } = require('../backup/data-restore-service');
+const { acquireMaintenanceLock } = require('../backup/maintenance-lock');
+const { fail, read, readJson, bytes, digest, writeDurably, fileTargets, references } = require('./deletion-files');
+const openDeletionDatabase = require('./deletion-database');
+
+const JOURNAL_NAME = 'deletion-journal.json';
+const SHA256 = /^[a-f0-9]{64}$/;
+
+function pendingDeletion(config) {
+  const file = path.join(config.agentDataDirectory, JOURNAL_NAME);
+  try { fs.lstatSync(file); return true; }
+  catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+}
+
+function assertRecoveryClean(config, ownerDataRoot) {
+  for (const directory of [config.agentDataDirectory, path.dirname(config.dataFile), ownerDataRoot]) {
+    const names = fs.readdirSync(directory);
+    if (names.some(name => /^(?:restore-journal\.json|memory-transaction-journal\.json|execution-aggregate(?:-journal\.json|\.lock))/.test(name) ||
+        /^(?:memories|memory-audit|owner|users|owner-chat-conversation|owner-work-profile|executions|events|approvals|checkpoints|idempotency|provider-consent|provider-models)\.json\.(?:tmp\.|txn\.|init\.|restore\.|lock(?:$|\.))/.test(name) ||
+        /^(?:owner|owner-chat-conversation|owner-work-profile)\.json\..*\.tmp$/.test(name) ||
+        (name.endsWith('.orient-delete-stage') && name !== JOURNAL_NAME + '.orient-delete-stage' && !pendingDeletion(config)))) {
+      fail('DATA_DELETE_RECOVERY_REQUIRED', 'Resolve repository recovery artifacts before deleting user data');
+    }
+  }
+}
+
+function planFile(target, current, scope, owners) {
+  return current === null ? { removed: 0, contents: null } : target.transform(current, scope, owners);
+}
+
+function verifyPlan(journal, scope, config, ownerDataRoot, database) {
+  if (journal?.version !== 1 || typeof journal.id !== 'string' ||
+      !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(journal.id) ||
+      !Array.isArray(journal.files) || !Array.isArray(journal.tables) ||
+      !['prepared', 'started'].includes(journal.phase)) {
+    fail('DATA_DELETE_PLAN_INVALID', 'Deletion journal is invalid');
+  }
+  if (journal.scope?.kind !== scope.kind || journal.scope?.tenantId !== scope.tenantId ||
+      journal.mode !== config.persistenceMode || journal.ownerDataRoot !== ownerDataRoot ||
+      journal.database !== (database?.identity || null)) {
+    fail('DATA_DELETE_PLAN_MISMATCH', 'The requested scope or storage does not match the pending deletion');
+  }
+  const validDigest = value => value === null || (typeof value === 'string' && SHA256.test(value));
+  if (journal.files.some(entry => !entry || typeof entry.id !== 'string' ||
+      !validDigest(entry.before) || !validDigest(entry.after) ||
+      !Number.isSafeInteger(entry.removed) || entry.removed < 0) ||
+      new Set(journal.files.map(entry => entry.id)).size !== journal.files.length ||
+      journal.tables.some(row => !row || typeof row.name !== 'string' || !Number.isSafeInteger(row.count) ||
+        row.count < 0 || typeof row.fingerprint !== 'string' || !SHA256.test(row.fingerprint)) ||
+      new Set(journal.tables.map(row => row.name)).size !== journal.tables.length) {
+    fail('DATA_DELETE_PLAN_INVALID', 'Deletion plan contains invalid store metadata');
+  }
+}
+
+async function deleteUserData({
+  repoRoot, config, ownerDataRoot, scope, confirmation, password, resume = false,
+  actionAudit = null, afterWrite = null
+}) {
+  if (process.platform !== 'linux') fail('DATA_DELETE_PLATFORM_UNSUPPORTED', 'Data deletion requires Linux maintenance locking');
+  if (!['json', 'sqlite', 'postgres'].includes(config?.persistenceMode) ||
+      config.agentDataDirectory !== path.join(repoRoot, 'data', 'agent') ||
+      config.dataFile !== path.join(repoRoot, 'data', 'memories.json')) {
+    fail('DATA_DELETE_MODE_UNSUPPORTED', 'Data deletion requires a supported engine and the installation data layout');
+  }
+  const selective = scope?.kind === 'tenant' && typeof scope.tenantId === 'string' &&
+    /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(scope.tenantId);
+  if (!selective && (scope?.kind !== 'all' || scope.tenantId !== undefined)) {
+    fail('DATA_DELETE_SCOPE_INVALID', 'Select exactly one tenant or all installation user data');
+  }
+  if (confirmation !== (selective ? 'DELETE:' + scope.tenantId : 'DELETE:ALL')) {
+    fail('DATA_DELETE_CONFIRMATION_REQUIRED', 'The confirmation must match the requested deletion scope');
+  }
+
+  assertDataRootLayout(repoRoot, ownerDataRoot);
+  const lock = acquireMaintenanceLock({ repoRoot, kind: 'maintenance' });
+  const journalFile = path.join(config.agentDataDirectory, JOURNAL_NAME);
+  let database;
+  try {
+    const owner = verifyOwnerPasswordReadOnly({ ownerDataRoot, password });
+    const pending = read(journalFile);
+    if (Boolean(pending) !== resume) {
+      fail(pending ? 'DATA_DELETE_RESUME_REQUIRED' : 'DATA_DELETE_PLAN_MISSING',
+        pending ? 'A deletion is pending; resume the confirmed scope' : 'There is no pending deletion to resume');
+    }
+    assertRecoveryClean(config, ownerDataRoot);
+    const targets = fileTargets({ config, ownerDataRoot, scope });
+    if (digest(read(owner.stateFile)) !== owner.identitySha256) {
+      fail('DATA_DELETE_OWNER_CHANGED', 'Owner authentication changed during deletion preflight');
+    }
+    const owners = references(targets, scope);
+    database = await openDeletionDatabase(config, scope);
+    const databaseRows = database ? await database.collect() : [];
+    const tablePlan = databaseRows.map(({ name, count, fingerprint }) => ({ name, count, fingerprint }));
+
+    let journal;
+    if (pending) {
+      journal = readJson(pending);
+      verifyPlan(journal, scope, config, ownerDataRoot, database);
+      if (journal.tables.length !== tablePlan.length || tablePlan.some((row, index) =>
+        row.name !== journal.tables[index].name || (row.count !== 0 &&
+          (row.count !== journal.tables[index].count || row.fingerprint !== journal.tables[index].fingerprint)))) {
+        fail('DATA_DELETE_PLAN_DIVERGED', 'Database contents changed after deletion was approved');
+      }
+    } else {
+      const files = [...targets.entries].map(([id, target]) => {
+        const current = read(target.file);
+        const result = planFile(target, current, scope, owners);
+        return { id, before: digest(current), after: digest(result.contents), removed: result.removed };
+      });
+      journal = {
+        version: 1, id: randomUUID(), scope, mode: config.persistenceMode, ownerDataRoot,
+        database: database?.identity || null, phase: 'prepared', files, tables: tablePlan
+      };
+      writeDurably(journalFile, bytes(journal));
+    }
+
+    // Verify every still-present source against the approved plan before the next write.
+    const plannedIds = new Set(journal.files.map(entry => entry.id));
+    if ([...targets.entries.keys()].some(id => !plannedIds.has(id))) {
+      fail('DATA_DELETE_PLAN_DIVERGED', 'A new source appeared after deletion was approved');
+    }
+    const changes = journal.files.map(entry => {
+      const target = targets.resolve(entry.id);
+      const current = read(target.file);
+      const actual = digest(current);
+      if (actual === entry.after) return null;
+      if (actual !== entry.before) fail('DATA_DELETE_PLAN_DIVERGED', 'A file changed after deletion was approved');
+      const result = planFile(target, current, scope, owners);
+      if (digest(result.contents) !== entry.after || result.removed !== entry.removed) {
+        fail('DATA_DELETE_PLAN_DIVERGED', 'File ownership no longer matches the deletion plan');
+      }
+      return { target, entry, result };
+    }).filter(Boolean);
+
+    const ledger = actionAudit || new ActionAuditLedger(ActionAuditLedger.runtimeFile({ projectRoot: repoRoot, ownerDataRoot }));
+    if (journal.phase === 'prepared') {
+      await ledger.record({ type: 'data.deletion.started', actionId: journal.id });
+      journal.phase = 'started';
+      writeDurably(journalFile, bytes(journal));
+    }
+    for (const { target, entry, result } of changes) {
+      if (digest(read(target.file)) !== entry.before) fail('DATA_DELETE_PLAN_DIVERGED', 'A file changed before its scheduled deletion');
+      writeDurably(target.file, result.contents);
+      await afterWrite?.(entry.id);
+    }
+
+    if (journal.files.some(entry => digest(read(targets.resolve(entry.id).file)) !== entry.after)) {
+      fail('DATA_DELETE_VERIFICATION_FAILED', 'A file failed the deletion verification pass');
+    }
+    if (database) {
+      await database.remove(databaseRows);
+      if ((await database.collect()).some(row => row.count !== 0)) {
+        fail('DATA_DELETE_VERIFICATION_FAILED', 'Database rows remained in the selected scope');
+      }
+      await database.commit();
+    }
+    await ledger.record({ type: 'data.deletion.completed', actionId: journal.id });
+    writeDurably(journalFile, null);
+    return {
+      ok: true, operationId: journal.id, scope, verified: true,
+      stores: [
+        ...journal.files.filter(entry => entry.removed).map(({ id, removed }) => ({ store: id, removed })),
+        ...journal.tables.filter(entry => entry.count).map(({ name, count }) => ({ store: name, removed: count }))
+      ],
+      installationOwnerRetained: true
+    };
+  } finally {
+    try { await database?.close(); } finally { lock.release(); }
+  }
+}
+
+module.exports = { deleteUserData, pendingDeletion };

@@ -39,9 +39,11 @@ function deletionInventory(persistence, scope) {
     ...describe(engine.legacyRecords || [], persistence, 'legacy-or-related-record', requiresOwnership),
     ...describe(engine.recovery || [], persistence, 'recovery-artifact', 'resolve-before-delete'),
     ...describe(engine.schema || [], persistence, 'schema', 'preserve'),
-    ...filesystem(['users.json', 'owner.json'], 'installation', requiresOwnership),
-    ...filesystem(['access-audit.jsonl', 'provider-consent.json', 'provider-models.json',
-      'Project operation receipts'], 'installation', requiresOwnership),
+    ...filesystem(['users.json'], 'installation', requiresOwnership),
+    ...filesystem(['owner.json'], 'installation', 'revoke'),
+    ...filesystem(['access-audit.jsonl', 'server-activity.jsonl', 'provider-consent.json', 'provider-models.json'],
+      'installation', requiresOwnership),
+    ...filesystem(['Project operation receipts'], 'record-identity', requiresOwnership),
     ...describe(['Runtime and website sessions'], 'process', 'account', 'revoke'),
     ...filesystem(['Agent action ledger', 'Existing backup archives'], 'installation', 'preserve')
   ];

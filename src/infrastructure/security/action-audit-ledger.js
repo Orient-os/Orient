@@ -9,6 +9,7 @@ const ensurePrivateStorageDirectory = require('../filesystem/private-storage-dir
 
 const TYPES = new Set([
   'action.started', 'action.succeeded', 'action.failed', 'action.denied',
+  'data.deletion.started', 'data.deletion.completed',
   'approval.requested', 'approval.granted', 'approval.denied', 'approval.expired'
 ]);
 const CAPACITY_BYTES = 16 * 1024 * 1024;

@@ -93,6 +93,7 @@
     const labels = {
       'action.started': 'بدأ الإجراء', 'action.succeeded': 'نجح الإجراء',
       'action.failed': 'فشل الإجراء', 'action.denied': 'رُفض الإجراء',
+      'data.deletion.started': 'بدأ حذف البيانات', 'data.deletion.completed': 'اكتمل حذف البيانات',
       'approval.requested': 'طُلبت الموافقة', 'approval.granted': 'تمت الموافقة',
       'approval.denied': 'رُفضت الموافقة', 'approval.expired': 'انتهت الموافقة'
     };

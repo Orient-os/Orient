@@ -61,7 +61,7 @@ function readHiddenPassword() {
     const onData = chunk => {
       for (const character of chunk.toString('utf8')) {
         if (character === '\u0003' || character === '\u0004') {
-          return finish(Object.assign(new Error('Restore cancelled'), { code: 'BACKUP_RESTORE_CANCELLED' }));
+          return finish(Object.assign(new Error('Owner password entry cancelled'), { code: 'BACKUP_RESTORE_CANCELLED' }));
         }
         if (character === '\r' || character === '\n') return finish(null, answer);
         if (character === '\u007f' || character === '\b') {
@@ -106,14 +106,22 @@ function parseArgs(argv) {
     return { command: 'memory-journal-recover', confirmation: rest[2], reason: rest[4] };
   }
   if (command === 'inspect' && rest.length === 0) return { command };
-  if (command === 'delete' && rest[0] === 'inspect') {
-    if (rest.length === 2 && rest[1] === '--all') {
-      return { command: 'delete-inspect', scope: { kind: 'all' } };
+  if (command === 'delete') {
+    const [mode, ...options] = rest;
+    const selective = options[0] === '--tenant';
+    const width = selective ? 2 : 1;
+    const tenantId = options[1];
+    if ((mode === 'inspect' || mode === 'apply') &&
+        (options[0] === '--all' || (selective && typeof tenantId === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(tenantId)))) {
+      const scope = selective ? { kind: 'tenant', tenantId } : { kind: 'all' };
+      const flags = options.slice(width);
+      if (mode === 'inspect' && flags.length === 0) return { command: 'delete-inspect', scope };
+      if (mode === 'apply' && flags[0] === '--confirm' && flags[1] &&
+          (flags.length === 2 || (flags.length === 3 && flags[2] === '--resume'))) {
+        return { command: 'delete-apply', scope, confirmation: flags[1], resume: flags.length === 3 };
+      }
     }
-    if (rest.length === 3 && rest[1] === '--tenant' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(rest[2])) {
-      return { command: 'delete-inspect', scope: { kind: 'tenant', tenantId: rest[2] } };
-    }
-    fail('BACKUP_USAGE', 'Usage: orient-data delete inspect (--all | --tenant <id>)');
+    fail('BACKUP_USAGE', 'Usage: orient-data delete inspect (--all | --tenant <id>) or orient-data delete apply (--all | --tenant <id>) --confirm <DELETE:ALL|DELETE:tenant-id> [--resume]');
   }
   if (command === 'reassign' && rest.length === 8 &&
       rest[0] && rest[1] && rest[2] && rest[3] && rest[4] === '--confirm' &&
@@ -154,6 +162,7 @@ function parseArgs(argv) {
     'Usage:',
     '  orient-data inspect',
     '  orient-data delete inspect (--all | --tenant <id>)  (read-only store inventory)',
+    '  orient-data delete apply (--all | --tenant <id>) --confirm <DELETE:ALL|DELETE:tenant-id> [--resume]',
     '  orient-data reassign <executions|events|approvals|checkpoints> <absolute-json-file> <record-id> <user-id> --confirm REASSIGN:<record-id>:<user-id> --reason "reason"',
     '  orient-data export <archive-file>',
     '  orient-data restore <archive-file>  (Linux only; requires an interactive owner-password prompt)',
@@ -171,6 +180,32 @@ function main(argv = process.argv.slice(2)) {
     const report = deletionInventory(process.env.ORIENT_PERSISTENCE || 'json', args.scope);
     process.stdout.write(JSON.stringify(report, null, 2) + '\n');
     return;
+  }
+  if (args.command === 'delete-apply') {
+    assertLinuxPlatform();
+    const expected = args.scope.kind === 'all' ? 'DELETE:ALL' : 'DELETE:' + args.scope.tenantId;
+    if (args.confirmation !== expected) {
+      fail('DATA_DELETE_CONFIRMATION_REQUIRED', 'The confirmation must match the requested deletion scope');
+    }
+    if (!process.stdin.isTTY || typeof process.stdin.setRawMode !== 'function') {
+      fail('DATA_DELETE_OWNER_PASSWORD_TTY_REQUIRED', 'Deletion requires interactive owner authentication');
+    }
+    return readHiddenPassword().then(async password => {
+      const { resolveOwnerDataRoot } = require('../src/core/config/owner-data-root');
+      const config = require('../src/core/config');
+      const { deleteUserData } = require('../src/infrastructure/data-maintenance/user-data-deletion');
+      const result = await deleteUserData({
+        repoRoot, config, ownerDataRoot: resolveOwnerDataRoot({ repoRoot }),
+        scope: args.scope, confirmation: args.confirmation, resume: args.resume, password
+      });
+      process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+    });
+  }
+  if (['json-reassign', 'memory-journal-recover', 'export'].includes(args.command)) {
+    try {
+      fs.lstatSync(path.join(repoRoot, 'data', 'agent', 'deletion-journal.json'));
+      fail('DATA_DELETE_RESUME_REQUIRED', 'Resume user-data deletion before other maintenance operations');
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
   if (args.command === 'json-reassign') {
     const { reassignJsonRecord } = require('../src/infrastructure/persistence/json/json-user-reassignment');

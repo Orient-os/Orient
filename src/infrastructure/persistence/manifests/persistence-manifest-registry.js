@@ -43,7 +43,7 @@ const MANIFESTS = Object.freeze({
       'workflow.durable': capability(UNSUPPORTED),
       'workflow.ephemeral': capability(DEGRADED, ['workflow.persistence.ephemeral']),
       'execution.cancellation': capability(SUPPORTED, ['execution.cancellation.durability'], ['executions.requestCancellation']),
-      'execution.atomicCommit': capability(SUPPORTED, ['execution.aggregate.atomicity'], ['persistence.commitExecutionAggregate'])
+      'execution.atomicCommit': capability(DEGRADED, ['execution.aggregate.atomicity'], ['persistence.commitExecutionAggregate'])
     })
   }),
   sqlite: Object.freeze({

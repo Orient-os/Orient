@@ -10,6 +10,7 @@ const JsonCheckpointRepository = require('../../../../src/infrastructure/persist
 const SqlitePersistence = require('../../../../src/infrastructure/persistence/sqlite/sqlite-persistence');
 const { PostgresPersistence } = require('../../../../src/infrastructure/persistence/postgres/postgres-persistence');
 const { resolvePersistenceCapabilities } = require('../../../../src/core/persistence/contracts/persistence-capability-validator');
+const { MANIFESTS } = require('../../../../src/infrastructure/persistence/manifests/persistence-manifest-registry');
 
 function createAggregateContext() {
   return {
@@ -109,6 +110,102 @@ test('SQLite adapter reads no partial aggregate after checkpoint commit failure'
   }
 });
 
+
+test('adapter declaring execution.atomicCommit SUPPORTED without commitExecutionAggregate fails closed', async () => {
+  const capabilities = resolvePersistenceCapabilities({
+    adapter: 'sqlite',
+    profile: 'local'
+  });
+  assert.equal(capabilities.capabilities['execution.atomicCommit'].status, 'SUPPORTED');
+
+  const calls = [];
+  const persistence = {
+    executions: {
+      async update(executionId, snapshot) {
+        calls.push(['execution', executionId]);
+        return snapshot;
+      }
+    },
+    events: {
+      async appendMany(events) {
+        calls.push(['events', events.length]);
+        return events;
+      }
+    },
+    checkpoints: {
+      async save(snapshot) {
+        calls.push(['checkpoint', snapshot.executionId]);
+        return snapshot;
+      }
+    }
+  };
+  assert.equal(typeof persistence.commitExecutionAggregate, 'undefined');
+
+  const context = createAggregateContext();
+  const coordinator = new ExecutionPersistenceCoordinator({
+    persistence,
+    tenantId: context.tenantId,
+    persistenceCapabilities: capabilities
+  });
+
+  await assert.rejects(
+    coordinator.checkpoint(context),
+    error => error.code === 'ATOMIC_EXECUTION_COMMIT_UNSUPPORTED'
+  );
+  assert.deepEqual(calls, []);
+  assert.equal(coordinator.persistedEventOffsets.get(context), undefined);
+});
+
+test('JSON with manifest-declared SUPPORTED atomic commit contract commits through commitExecutionAggregate', async t => {
+  assert.equal(MANIFESTS.json.capabilities['execution.atomicCommit'].status, 'SUPPORTED');
+
+  const capabilities = resolvePersistenceCapabilities({
+    adapter: 'json',
+    profile: 'local'
+  });
+  assert.equal(capabilities.capabilities['execution.atomicCommit'].status, 'SUPPORTED');
+
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-json-atomic-contract-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+
+  const persistence = new JsonPersistence({ dataDirectory: directory });
+  const context = createAggregateContext();
+  persistence.executions.insert({
+    ...context.snapshot(),
+    status: 'created'
+  }, { tenantId: context.tenantId });
+
+  let aggregateCalls = 0;
+  const commitExecutionAggregate = persistence.commitExecutionAggregate.bind(persistence);
+  persistence.commitExecutionAggregate = async input => {
+    aggregateCalls += 1;
+    return commitExecutionAggregate(input);
+  };
+
+  const coordinator = new ExecutionPersistenceCoordinator({
+    persistence,
+    tenantId: context.tenantId,
+    persistenceCapabilities: capabilities
+  });
+
+  const result = await coordinator.checkpoint(context);
+
+  assert.equal(aggregateCalls, 1);
+  assert.equal(result.snapshot.executionId, context.executionId);
+  assert.equal(result.eventCount, 1);
+  assert.equal(result.checkpoint.snapshot.executionId, context.executionId);
+  assert.equal(
+    persistence.executions.findById(context.executionId, { tenantId: context.tenantId })?.status,
+    'running'
+  );
+  assert.equal(
+    persistence.events.findByExecutionId(context.executionId, { tenantId: context.tenantId }).length,
+    1
+  );
+  assert.ok(
+    persistence.checkpoints.findLatest(context.executionId, { tenantId: context.tenantId })
+  );
+});
 
 test('Postgres adapter without atomic aggregate capability uses the legacy checkpoint path', async () => {
   const persistence = new PostgresPersistence({

@@ -51,6 +51,57 @@ test('action ledger appends across restart and verifies and exports an intact ch
   await assert.rejects(() => restarted.record({ type: 'action.failed', actionId, tool: 'project.audit' }));
 });
 
+test('audit rotates at a byte limit without restarting sequences or losing archived entries', async t => {
+  const file = await fixture(t);
+  const ActionAuditLedger = require('../../src/infrastructure/security/action-audit-ledger');
+  const first = new ActionAuditLedger(file, { segmentBytes: 400 });
+  await first.record({ type: 'action.started' });
+  const restarted = new ActionAuditLedger(file, { segmentBytes: 400 });
+  await restarted.record({ type: 'action.succeeded' });
+  await restarted.record({ type: 'action.started' });
+
+  const archive = file + '.segment-1';
+  const original = await fs.readFile(archive, 'utf8');
+  assert.equal(JSON.parse(original.trim()).sequence, 1);
+  assert.deepEqual((await restarted.listRecent()).map(row => row.sequence), [3, 2, 1]);
+  assert.equal((await restarted.export()).trim().split('\n').length, 3);
+
+  await fs.rename(file, file + '.segment-3');
+  assert.deepEqual(await restarted.verify(), { ok: true, records: 3 });
+  assert.equal((await restarted.record({ type: 'action.failed' })).sequence, 4);
+  await fs.writeFile(archive, original.replace('action.started', 'action.denied'));
+  assert.deepEqual(await restarted.verify(), { ok: false, sequence: 1, reason: 'HASH_MISMATCH' });
+});
+
+test('an independently saved checkpoint detects a truncated tail or a replacement chain', async t => {
+  const file = await fixture(t);
+  const audit = ledger(file);
+  await audit.record({ type: 'action.started' });
+  await audit.record({ type: 'action.succeeded' });
+  const command = path.resolve(__dirname, '../../bin/orient-action-audit.js');
+  const checkpoint = await run(process.execPath, [command, 'checkpoint', file]);
+  const checkpointFile = path.join(path.dirname(file), 'external-checkpoint.json');
+  await fs.writeFile(checkpointFile, checkpoint.stdout);
+  const verifyArgs = [command, 'verify', file, '--checkpoint', checkpointFile];
+  await audit.record({ type: 'action.started' });
+  assert.equal(JSON.parse((await run(process.execPath, verifyArgs)).stdout).records, 3);
+
+  const [first] = (await audit.export()).split('\n');
+  await fs.writeFile(file, first + '\n');
+  await assert.rejects(() => run(process.execPath, verifyArgs), error => {
+    assert.deepEqual(JSON.parse(error.stdout), { ok: false, sequence: 2, reason: 'CHECKPOINT_RECORD_MISSING' });
+    return error.code === 1;
+  });
+
+  await fs.unlink(file);
+  await audit.record({ type: 'action.failed' });
+  await audit.record({ type: 'action.denied' });
+  await assert.rejects(() => run(process.execPath, verifyArgs), error => {
+    assert.deepEqual(JSON.parse(error.stdout), { ok: false, sequence: 2, reason: 'CHECKPOINT_HASH_MISMATCH' });
+    return error.code === 1;
+  });
+});
+
 test('audit command reports the first invalid record and exports verified records', async t => {
   const file = await fixture(t);
   await fs.writeFile(file, '\n', { mode: 0o600 });

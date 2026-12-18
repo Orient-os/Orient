@@ -544,3 +544,15 @@ test('SQLite mission events preserve workflow creation and approval reconstructi
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('SQLite persists minimized reconciliation events and replays the original task input', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-sqlite-reconciliation-'));
+  const persistence = new SqlitePersistence({ filePath: path.join(directory, 'runtime.db') });
+  t.after(() => {
+    persistence.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  await require('../../helpers/mission-reconciliation-policy')(persistence.events, {
+    tenantId: 'sqlite-reconciliation', workflowId: 'sqlite-mission'
+  });
+});

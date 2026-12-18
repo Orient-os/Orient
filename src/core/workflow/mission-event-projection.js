@@ -138,7 +138,7 @@ class MissionEventProjection {
         }
         let replacement;
         try {
-          replacement = WorkflowInstance.fromJSON(data.snapshot);
+          replacement = WorkflowInstance.fromJSON({ input: instance.input, ...data.snapshot });
         } catch (error) {
           const wrapped = projectionError('Replacement workflow snapshot is corrupt', 'MISSION_SNAPSHOT_CORRUPT');
           wrapped.cause = error;

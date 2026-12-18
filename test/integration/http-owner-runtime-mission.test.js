@@ -21,6 +21,7 @@ const createProjectTools = require('../../src/application/tools/project.tools');
 const CapabilityMapper = require('../../src/core/agent/capability/capability-mapper');
 const PolicyEngine = require('../../src/core/agent/policy/policy-engine');
 const AuthorizationService = require('../../src/core/agent/authorization/authorization-service');
+const { createPersistencePrincipal } = require('../../src/core/security/persistence-principal');
 const ApprovalService = require('../../src/core/agent/approval/approval-service');
 const JsonPersistence = require('../../src/infrastructure/persistence/json-persistence');
 const verifiedJsonPersistenceCapabilities = require('../helpers/json-persistence-capabilities');
@@ -124,12 +125,19 @@ test('authenticated dashboard request completes a harmless mission through the r
   // Exercise the real owner decision endpoint, not only its route handler.
   // The actor field is deliberately spoofed in the request body; identity must
   // come from the authenticated server-side owner session.
+  const persistencePrincipal = createPersistencePrincipal({
+    tenantId: 'tenant-owner-runtime',
+    userId: 'owner',
+    role: 'owner',
+    sessionId: ownerAuth.authenticate(cookie.split('=')[1]).sessionId
+  });
   const httpApproval = await approvalService.issue({
     executionId: 'http-approval-execution',
     step: 1,
     tool: 'calendar.create',
     capability: 'calendar.write',
     tenantId: 'tenant-owner-runtime',
+    persistencePrincipal,
     ttlMs: 60000
   });
   const decisionUrl = origin + '/owner/approvals/' + encodeURIComponent(httpApproval.approvalId) + '/decision';
@@ -209,7 +217,8 @@ test('authenticated dashboard request completes a harmless mission through the r
   const persistedApproved = await approvalService.getApprovedForExecution({
     approvalId: httpApproval.approvalId,
     executionId: 'http-approval-execution',
-    tenantId: 'tenant-owner-runtime'
+    tenantId: 'tenant-owner-runtime',
+    persistencePrincipal
   });
   const authenticatedSessionId = ownerAuth.authenticate(cookie.split('=')[1]).sessionId;
   assert.equal(persistedApproved?.decision?.actorId, authenticatedSessionId,
@@ -225,7 +234,8 @@ test('authenticated dashboard request completes a harmless mission through the r
   const recoveredApproval = await restartedApprovals.getApprovedForExecution({
     approvalId: httpApproval.approvalId,
     executionId: 'http-approval-execution',
-    tenantId: 'tenant-owner-runtime'
+    tenantId: 'tenant-owner-runtime',
+    persistencePrincipal
   });
   assert.equal(recoveredApproval?.decision?.status, 'approved');
   assert.equal(recoveredApproval?.decision?.actorId, authenticatedSessionId);
@@ -262,7 +272,7 @@ test('authenticated dashboard request completes a harmless mission through the r
 
   const response = await fetch(origin + '/agent', {
     method: 'POST',
-    headers: { 'content-type': 'application/json', Origin: origin, Cookie: cookie },
+    headers: { 'content-type': 'application/json', Origin: origin, Cookie: cookie, 'x-orient-csrf': loginPayload.csrfToken },
     body: JSON.stringify({ input: 'افحص المشروع' })
   });
   assert.equal(response.status, 200);
@@ -288,6 +298,7 @@ test('authenticated dashboard request completes a harmless mission through the r
     'content-type': 'application/json',
     Origin: origin,
     Cookie: cookie,
+    'x-orient-csrf': loginPayload.csrfToken,
     'Idempotency-Key': 'owner-runtime-task-key-0001'
   };
   const taskResponse = await fetch(origin + '/api/v1/tasks', {
@@ -307,7 +318,8 @@ test('authenticated dashboard request completes a harmless mission through the r
   const authenticatedOwner = ownerAuth.authenticate(cookie.slice(cookie.indexOf('=') + 1));
   assert.ok(authenticatedOwner?.sessionId);
   const durableTask = await persistence.executions.findById(created.task.id, {
-    tenantId: 'tenant-owner-runtime'
+    tenantId: 'tenant-owner-runtime',
+    persistencePrincipal
   });
   assert.equal(durableTask.metadata.ownerSessionId, authenticatedOwner.sessionId);
   assert.notEqual(durableTask.metadata.ownerSessionId, 'attacker-forged-session');
@@ -317,7 +329,8 @@ test('authenticated dashboard request completes a harmless mission through the r
     headers: {
       'content-type': 'application/json',
       Origin: origin,
-      Cookie: cookie
+      Cookie: cookie,
+      'x-orient-csrf': loginPayload.csrfToken
     },
     body: JSON.stringify({
       input: 'افحص المشروع',
@@ -329,7 +342,7 @@ test('authenticated dashboard request completes a harmless mission through the r
   assert.ok(legacyExecutionResult.execution?.executionId);
   const legacyDurableExecution = await persistence.executions.findById(
     legacyExecutionResult.execution.executionId,
-    { tenantId: 'tenant-owner-runtime' }
+    { tenantId: 'tenant-owner-runtime', persistencePrincipal }
   );
   assert.equal(legacyDurableExecution.metadata.ownerSessionId, authenticatedOwner.sessionId);
   assert.notEqual(legacyDurableExecution.metadata.ownerSessionId, 'legacy-forged-session');

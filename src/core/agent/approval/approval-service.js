@@ -103,6 +103,7 @@ class ApprovalService {
       tool, capability, scope: { ...scope },
       issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + ttlMs).toISOString(),
       used: false, tenantId,
+      ...(persistencePrincipal?.userId ? { userId: persistencePrincipal.userId } : {}),
       metadata: {
         ...metadata,
         ...(tenantId ? { tenantId } : {}),

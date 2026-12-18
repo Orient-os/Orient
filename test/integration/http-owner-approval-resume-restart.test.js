@@ -105,6 +105,7 @@ async function startServer(runtime, ownerAuth) {
   const server = createServer({
     memoryRoutes: { home() {}, add() {}, delete() {} },
     agentRoutes: createAgentRoutes(new AgentService(runtime)),
+    tenantId: TENANT,
     ownerAuth
   });
   server.listen(0, '127.0.0.1');
@@ -154,9 +155,12 @@ test('owner HTTP decision resumes the same high-risk mission after runtime resta
     const loginBody = await login.json();
     assert.equal(typeof loginBody.csrfToken, 'string');
 
+    const ownerSessionContext = { sessionId: ownerAuth.authenticate(cookie.split('=')[1]).sessionId };
+    const executionOptions = testExecutionOptions(runtime, { ownerSessionContext });
+    const { persistencePrincipal } = executionOptions;
     let challenge;
     await assert.rejects(
-      runtime.execute('حلل المشروع واكتشف مشكلة واقترح تغييرًا آمنًا ثم نفذ التغيير وتحقق منه', testExecutionOptions(runtime)),
+      runtime.execute('حلل المشروع واكتشف مشكلة واقترح تغييرًا آمنًا ثم نفذ التغيير وتحقق منه', executionOptions),
       error => {
         assert.equal(error.code, 'APPROVAL_REQUIRED');
         challenge = error.executionContext;
@@ -200,7 +204,8 @@ test('owner HTTP decision resumes the same high-risk mission after runtime resta
     const storedDecision = await runtime.approvalService.getApprovedForExecution({
       approvalId: challenge.approvalId,
       executionId: challenge.executionId,
-      tenantId: TENANT
+      tenantId: TENANT,
+      persistencePrincipal
     });
     assert.equal(storedDecision.decision.actorId, ownerAuth.authenticate(cookie.split('=')[1]).sessionId);
 
@@ -232,7 +237,7 @@ test('owner HTTP decision resumes the same high-risk mission after runtime resta
     assert.equal(resumed.execution.status, 'completed');
     assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).scripts.test, 'node --test');
 
-    const persisted = await persistence.approvals.findById(challenge.approvalId, { tenantId: TENANT });
+    const persisted = await persistence.approvals.findById(challenge.approvalId, { tenantId: TENANT, persistencePrincipal });
     assert.ok(persisted, 'approval record must remain durable after the resume consumes it');
     assert.equal(persisted.decision.status, 'approved');
     assert.equal(persisted.decision.actorId, ownerAuth.authenticate(cookie.split('=')[1]).sessionId);

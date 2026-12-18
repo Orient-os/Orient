@@ -51,6 +51,11 @@
     node.classList.toggle('success', kind === 'success');
   }
   async function request(path, options = {}) {
+    if (options.method === 'POST') {
+      const session = await request('/owner/session');
+      if (!session.csrfToken) throw new Error('يلزم تسجيل دخول المالك.');
+      options = { ...options, headers: { ...options.headers, 'X-ORIENT-CSRF': session.csrfToken } };
+    }
     const response = await fetch(path, {
       ...options,
       cache: 'no-store',

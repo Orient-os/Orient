@@ -36,3 +36,6 @@ orient-one/
 *.pre-*
 *.old
 ORIENT-ONE-AUDIT-PACKAGE*.md
+
+# Generated public site
+/dist-pages/

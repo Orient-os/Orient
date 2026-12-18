@@ -19,7 +19,7 @@ async function testOwnerSession() {
   const password = 'temporary-runtime-owner-fixture';
   const ownerAuth = new OwnerAuthService({ password });
   const login = await ownerAuth.login({ password });
-  return { ownerAuth, cookie: 'orient_owner_session=' + login.token };
+  return { ownerAuth, cookie: 'orient_owner_session=' + login.token, csrfToken: login.csrfToken };
 }
 
 module.exports = { testExecutionOptions, testOwnerSession };

@@ -454,6 +454,23 @@ class JsonPersistence {
     });
   }
 
+  async countUnowned({ tenantId = null, persistencePrincipal } = {}) {
+    return {
+      executions: this.executions.count({
+        tenantId, persistencePrincipal, includeUnowned: true
+      }),
+      events: this.events.count({
+        tenantId, persistencePrincipal, includeUnowned: true
+      }),
+      approvals: await this.approvals.count({
+        tenantId, persistencePrincipal, includeUnowned: true
+      }),
+      checkpoints: this.checkpoints.count({
+        persistencePrincipal, includeUnowned: true
+      })
+    };
+  }
+
   health() {
     return {
       adapter: 'json',

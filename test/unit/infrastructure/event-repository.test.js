@@ -4,8 +4,10 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const EventRepository =
-  require('../../../src/infrastructure/persistence/json/event.repository');
+const { principalizedRepository } = require('../../helpers/json-persistence-principal');
+const EventRepository = principalizedRepository(
+  require('../../../src/infrastructure/persistence/json/event.repository')
+);
 
 test('event persistence is replay-safe by event id', () => {
   const directory = fs.mkdtempSync(
@@ -362,9 +364,9 @@ test('findByAggregateId filters the requested aggregate and sorts by sequence', 
   const repository = new EventRepository(path.join(directory, 'events.json'));
 
   repository.write([
-    { id: 'aggregate-a-2', aggregateId: 'aggregate-a', sequence: 2, type: 'mission.progressed', data: { tenantId: 'tenant-a' } },
-    { id: 'aggregate-b-1', aggregateId: 'aggregate-b', sequence: 1, type: 'mission.started', data: { tenantId: 'tenant-a' } },
-    { id: 'aggregate-a-1', aggregateId: 'aggregate-a', sequence: 1, type: 'mission.started', data: { tenantId: 'tenant-a' } }
+    { id: 'aggregate-a-2', aggregateId: 'aggregate-a', sequence: 2, type: 'mission.progressed', data: { tenantId: 'tenant-a', userId: 'user-a' } },
+    { id: 'aggregate-b-1', aggregateId: 'aggregate-b', sequence: 1, type: 'mission.started', data: { tenantId: 'tenant-a', userId: 'user-a' } },
+    { id: 'aggregate-a-1', aggregateId: 'aggregate-a', sequence: 1, type: 'mission.started', data: { tenantId: 'tenant-a', userId: 'user-a' } }
   ]);
 
   assert.deepEqual(

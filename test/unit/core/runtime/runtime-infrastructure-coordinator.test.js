@@ -316,7 +316,10 @@ test('ephemeral-only runtime never writes workflow events through the persistenc
   const result = await runtime.executeWorkflow('ephemeral workflow request');
 
   assert.deepEqual(result, { completed: true });
-  assert.deepEqual(persistenceRuntime.adapter.events.findAll(), []);
+  const { jsonPrincipal } = require('../../../helpers/json-persistence-principal');
+  const persistencePrincipal = jsonPrincipal('local', 'local');
+  assert.deepEqual(persistenceRuntime.adapter.events.findAll({ persistencePrincipal }), []);
+  assert.deepEqual(persistenceRuntime.adapter.events.read(), []);
   assert.equal(persistenceRuntime.adapter.workflows, undefined);
   assert.equal(persistenceRuntime.adapter.workflowLeases, undefined);
 });

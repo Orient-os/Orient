@@ -1,6 +1,11 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const {
+  assertUserPersistencePrincipal,
+  assertRecordBelongsToPrincipal,
+  assertPrincipalTenant
+} = require('../../../core/security/persistence-principal');
 
 function matchesTenant(record, tenantId) {
   const primaryTenantId = record?.tenantId;
@@ -152,8 +157,11 @@ class ApprovalRepository {
     }
   }
 
-  async save(approval, { tenantId = null } = {}) {
+  async save(approval, { tenantId = null, persistencePrincipal } = {}) {
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     if (!approval?.approvalId) throw new TypeError('approval.approvalId is required');
+    assertRecordBelongsToPrincipal(approval, principal, { forWrite: true });
     if (!matchesTenant(approval, tenantId)) {
       throw Object.assign(new Error('Approval tenant mismatch'), { code: 'APPROVAL_TENANT_MISMATCH' });
     }
@@ -161,6 +169,7 @@ class ApprovalRepository {
     return this.withLock(() => {
       const records = this.read();
       const existing = records[approval.approvalId];
+      if (existing) assertRecordBelongsToPrincipal(existing, principal, { forWrite: true });
       if (existing && !matchesTenant(existing, tenantId)) {
         throw Object.assign(new Error('Approval tenant collision'), { code: 'APPROVAL_TENANT_MISMATCH' });
       }
@@ -175,10 +184,16 @@ class ApprovalRepository {
     });
   }
 
-  async findPending({ tenantId = null, limit = 100, now = Date.now() } = {}) {
+  async findPending({ tenantId = null, limit = 100, now = Date.now(), persistencePrincipal, includeUnowned = false } = {}) {
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     const boundedLimit = Number.isInteger(limit) ? Math.max(1, Math.min(limit, 100)) : 100;
     return Object.values(this.read())
       .filter(record => record && !record.used)
+      .filter(record => {
+        const owner = assertRecordBelongsToPrincipal(record, principal, { allowUnowned: includeUnowned });
+        return owner === principal.userId || (includeUnowned && owner === null);
+      })
       .filter(record => matchesTenant(record, tenantId))
       .filter(record => !record.expiresAt || now < Date.parse(record.expiresAt))
       .sort((a, b) => Date.parse(a.issuedAt || 0) - Date.parse(b.issuedAt || 0))
@@ -186,10 +201,16 @@ class ApprovalRepository {
       .map(record => JSON.parse(JSON.stringify(record)));
   }
 
-  async findByExecution({ executionId, step = null, tool = null, planRevision = null, tenantId = null } = {}) {
+  async findByExecution({ executionId, step = null, tool = null, planRevision = null, tenantId = null, persistencePrincipal, includeUnowned = false } = {}) {
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     if (!executionId) return [];
     return Object.values(this.read())
       .filter(record => record && record.executionId === String(executionId))
+      .filter(record => {
+        const owner = assertRecordBelongsToPrincipal(record, principal, { allowUnowned: includeUnowned });
+        return owner === principal.userId || (includeUnowned && owner === null);
+      })
       .filter(record => matchesTenant(record, tenantId))
       .filter(record => step === null || Number(record.step) === Number(step))
       .filter(record => tool === null || record.tool === tool)
@@ -198,16 +219,22 @@ class ApprovalRepository {
       .map(record => JSON.parse(JSON.stringify(record)));
   }
 
-  async findById(approvalId, { tenantId = null } = {}) {
+  async findById(approvalId, { tenantId = null, persistencePrincipal, includeUnowned = false } = {}) {
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     if (!approvalId) return null;
     const record = this.read()[approvalId] || null;
     if (!record) return null;
+    const owner = assertRecordBelongsToPrincipal(record, principal, { allowUnowned: includeUnowned });
+    if (owner !== principal.userId && !(includeUnowned && owner === null)) return null;
     if (!matchesTenant(record, tenantId)) return null;
     return JSON.parse(JSON.stringify(record));
   }
 
 
-  async recordDecision(approvalId, decision, tenantId = null, now = () => Date.now()) {
+  async recordDecision(approvalId, decision, tenantId = null, now = () => Date.now(), persistencePrincipal = null) {
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     if (!approvalId) throw new TypeError('approvalId is required');
     if (!decision || !['approved', 'rejected'].includes(decision.status) ||
         typeof decision.actorId !== 'string' || !decision.actorId.trim() ||
@@ -219,6 +246,7 @@ class ApprovalRepository {
       const records = this.read();
       const record = records[approvalId];
       if (!record) throw Object.assign(new Error('Approval not found'), { code: 'APPROVAL_NOT_FOUND' });
+      assertRecordBelongsToPrincipal(record, principal, { forWrite: true });
       if (!matchesTenant(record, tenantId)) {
         throw Object.assign(new Error('Approval tenant mismatch'), { code: 'APPROVAL_TENANT_MISMATCH' });
       }
@@ -243,13 +271,19 @@ class ApprovalRepository {
   }
 
 
-  async consume(approvalId, usedAt, tenantId = null) {
+  async consume(approvalId, usedAt, tenantId = null, persistencePrincipal = null) {
+    if (persistencePrincipal && !persistencePrincipal.userId && persistencePrincipal.persistencePrincipal) {
+      persistencePrincipal = persistencePrincipal.persistencePrincipal;
+    }
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     if (!approvalId) return false;
 
     return this.withLock(() => {
       const records = this.read();
       const record = records[approvalId];
       if (!record) return false;
+      assertRecordBelongsToPrincipal(record, principal, { forWrite: true });
       if (!matchesTenant(record, tenantId)) return false;
       if (record.used) return false;
 
@@ -261,6 +295,16 @@ class ApprovalRepository {
       this.write(records);
       return true;
     });
+  }
+
+  async count({ tenantId = null, persistencePrincipal, includeUnowned = false } = {}) {
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
+    return Object.values(this.read()).filter(record => {
+      const owner = assertRecordBelongsToPrincipal(record, principal, { allowUnowned: includeUnowned });
+      return (owner === principal.userId || (includeUnowned && owner === null)) &&
+        matchesTenant(record, tenantId);
+    }).length;
   }
 }
 

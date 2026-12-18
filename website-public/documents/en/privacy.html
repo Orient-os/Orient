@@ -58,7 +58,7 @@
         <table>
           <thead><tr><th>Data</th><th>Where</th><th>Kept for</th></tr></thead>
           <tbody>
-            
+
             <tr><td>Account record</td><td>Installation data directory, <code>users.json</code></td><td>Until the operator deletes it. No automatic expiry.</td></tr>
             <tr><td>Sign-in session</td><td>Server memory</td><td>8 hours, sign-out, restart, or account disable</td></tr>
             <tr><td>Access log</td><td>Data directory, <code>access-audit.jsonl</code></td><td>Rotated by size: 5 MiB per file, 3 previous files kept, oldest overwritten. No time-based deletion.</td></tr>

@@ -73,6 +73,32 @@
     }
   }
 
+  async function loadActionAudit() {
+    const status = document.getElementById('action-audit-status');
+    const rows = document.getElementById('action-audit-rows');
+    if (!status || !rows) return;
+    status.textContent = 'جارٍ تحميل سجل الأفعال…';
+    rows.replaceChildren();
+    const labels = {
+      'action.started': 'بدأ الإجراء', 'action.succeeded': 'نجح الإجراء',
+      'action.failed': 'فشل الإجراء', 'action.denied': 'رُفض الإجراء',
+      'approval.requested': 'طُلبت الموافقة', 'approval.granted': 'تمت الموافقة',
+      'approval.denied': 'رُفضت الموافقة', 'approval.expired': 'انتهت الموافقة'
+    };
+    try {
+      const { events } = await request('/owner/action-audit');
+      for (const event of events) {
+        const row = document.createElement('tr');
+        row.append(textCell(event.sequence), textCell(event.timestamp),
+          textCell(labels[event.type]), textCell(event.tool), textCell(event.step));
+        rows.append(row);
+      }
+      status.textContent = events.length ? '' : 'لا توجد أفعال مسجلة بعد.';
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  }
+
   async function loadApprovals() {
     approvalStatus.textContent = 'جارٍ تحميل الموافقات…';
     approvalItems.replaceChildren();
@@ -177,7 +203,7 @@
               { method: 'POST', body: JSON.stringify({ approval: { approvalId: approval.approvalId } }) }
             );
             approvalStatus.textContent = 'تم إرسال الموافقة. حالة Runtime: ' + String(response.status || 'تمت معالجة الطلب');
-            await Promise.all([loadApprovals(), loadAudit()]);
+            await Promise.all([loadApprovals(), loadAudit(), loadActionAudit()]);
           } catch (error) {
             approvalStatus.textContent = error.message;
             if (error.status === 401) {
@@ -200,7 +226,7 @@
               { method: 'POST', body: JSON.stringify({ reason: 'owner_rejected' }) }
             );
             approvalStatus.textContent = 'تم إرسال طلب الإلغاء.';
-            await Promise.all([loadApprovals(), loadAudit()]);
+            await Promise.all([loadApprovals(), loadAudit(), loadActionAudit()]);
           } catch (error) {
             approvalStatus.textContent = error.message;
             if (error.status === 401) {
@@ -374,13 +400,13 @@
         return;
       }
       setLoggedIn(true);
-      await Promise.all([loadAudit(), loadApprovals(), loadProviders()]);
+      await Promise.all([loadAudit(), loadActionAudit(), loadApprovals(), loadProviders()]);
     } catch (error) {
       loginStatus.textContent = error.message;
     }
   });
 
-  document.getElementById('refresh').addEventListener('click', loadAudit);
+  document.getElementById('refresh').addEventListener('click', () => Promise.all([loadAudit(), loadActionAudit()]));
   document.getElementById('refresh-approvals').addEventListener('click', loadApprovals);
   document.getElementById('logout').addEventListener('click', async () => {
     try {
@@ -406,7 +432,7 @@
         return;
       }
       setLoggedIn(true);
-      await Promise.all([loadAudit(), loadApprovals(), loadProviders()]);
+      await Promise.all([loadAudit(), loadActionAudit(), loadApprovals(), loadProviders()]);
     } catch (error) {
       if (error.status === 503) {
         loginStatus.textContent = 'مصادقة المالك غير مهيأة. اضبط ORIENT_OWNER_PASSWORD محليًا ثم أعد تشغيل الخدمة.';

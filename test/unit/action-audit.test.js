@@ -31,6 +31,7 @@ function ledger(file) {
 test('action ledger appends across restart and verifies and exports an intact chain', async t => {
   const file = await fixture(t);
   const actionId = randomUUID();
+  assert.deepEqual(await ledger(file).verify(), { ok: false, sequence: 1, reason: 'LEDGER_MISSING' });
   await ledger(file).record({ type: 'action.started', actionId, tool: 'project.audit', input: privateText });
   const restarted = ledger(file);
   await restarted.record({ type: 'action.succeeded', actionId, tool: 'project.audit', output: privateText });
@@ -103,7 +104,10 @@ test('registry and approval events retain outcomes but omit request data and cre
 test('owner action-audit read rejects unauthenticated calls and provides the authenticated view', async t => {
   const server = createServer({
     ownerAuth: { enabled: true, authenticate: token => token === 'valid' ? { sessionId: 'owner' } : null },
-    actionAudit: { async listRecent() { return [{ sequence: 1, type: 'action.started' }]; } }
+    actionAudit: {
+      async listRecent() { return [{ sequence: 1, type: 'action.started' }]; },
+      async export() { return '{"sequence":1,"type":"action.started"}\n'; }
+    }
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
@@ -113,6 +117,11 @@ test('owner action-audit read rejects unauthenticated calls and provides the aut
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('cache-control'), 'no-store');
   assert.deepEqual((await response.json()).events, [{ sequence: 1, type: 'action.started' }]);
+  assert.equal((await fetch(url + '/export')).status, 401);
+  const exported = await fetch(url + '/export', { headers: { cookie: 'orient_owner_session=valid' } });
+  assert.equal(exported.status, 200);
+  assert.match(exported.headers.get('content-disposition'), /attachment/);
+  assert.equal((await exported.text()).split('\n').filter(Boolean).length, 1);
 });
 
 test('event text minimization preserves workflow replay inputs and machine diagnostics', () => {
@@ -141,4 +150,31 @@ test('event text minimization preserves workflow replay inputs and machine diagn
   ]);
   assert.deepEqual(projected.input, input);
   assert.equal(projected.steps.work.error.code, 'TOOL_TIMEOUT');
+});
+
+test('storage capacity and competing writers fail closed without modifying retained evidence', async t => {
+  const file = await fixture(t);
+  const audit = ledger(file);
+  const started = { type: 'action.started', actionId: randomUUID(), tool: 'project.write' };
+  await audit.record(started);
+  const saved = await audit.export();
+  await fs.writeFile(file + '.lock', 'operator recovery marker', { mode: 0o600, flag: 'wx' });
+  await assert.rejects(() => audit.record(started), { code: 'EEXIST' });
+  assert.equal(await fs.readFile(file, 'utf8'), saved);
+  await fs.unlink(file + '.lock');
+  await fs.truncate(file, 16 * 1024 * 1024 + 1);
+  await assert.rejects(() => audit.record(started), { code: 'ACTION_AUDIT_CAPACITY' });
+  assert.equal((await fs.stat(file)).size, 16 * 1024 * 1024 + 1);
+});
+
+test('a final audit write failure cannot turn a completed mutation into a retryable error', async () => {
+  let attempts = 0;
+  let executed = 0;
+  const registry = new ToolRegistry({
+    actionAudit: { async record() { if (++attempts > 1) throw new Error(privateText); } }
+  });
+  registry.register({ name: 'project.write', effects: 'local_mutation', execute: () => ++executed });
+  assert.equal(await registry.execute('project.write'), 1);
+  await assert.rejects(() => registry.execute('project.write'), { code: 'ACTION_AUDIT_UNAVAILABLE' });
+  assert.equal(executed, 1);
 });

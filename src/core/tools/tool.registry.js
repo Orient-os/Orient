@@ -1,3 +1,5 @@
+const { randomUUID } = require('node:crypto');
+const logger = require('../logging/logger');
 const AppError = require('../errors/AppError');
 const { createToolExecutionAuthorizer } = require('./tool-execution-authorization');
 
@@ -17,7 +19,10 @@ const TOOL_IDEMPOTENCY = new Set([
 ]);
 
 class ToolRegistry {
-  constructor() {
+  #actionAudit;
+
+  constructor({ actionAudit = null } = {}) {
+    this.#actionAudit = actionAudit;
     this.tools = new Map();
     this.authorizationRequired = false;
     this.sealed = false;
@@ -66,6 +71,7 @@ class ToolRegistry {
     const registeredTool = Object.freeze({
       ...tool,
       execute: (input, context = {}) => {
+        if (this.#actionAudit) return this.#executeAudited(tool, effects, execute, input, context);
         this.assertExecutionAuthorized(tool.name, context);
         return execute(input, context);
       },
@@ -122,6 +128,7 @@ class ToolRegistry {
     const tool = this.get(name);
 
     if (!tool) {
+      await this.recordDenied(name, context.step);
       throw new AppError(
         `الأداة "${name}" غير موجودة`,
         404,
@@ -129,8 +136,54 @@ class ToolRegistry {
       );
     }
 
-    this.assertExecutionAuthorized(name, context);
     return tool.execute(input, context);
+  }
+
+  async #writeAudit(event, required = false) {
+    if (!this.#actionAudit) return;
+    try {
+      await this.#actionAudit.record(event);
+    } catch {
+      logger.error('Action audit write failed', { code: 'ACTION_AUDIT_UNAVAILABLE' });
+      if (required) throw new AppError('Action audit is unavailable', 503, 'ACTION_AUDIT_UNAVAILABLE');
+    }
+  }
+
+  recordDenied(tool, step) {
+    return this.#writeAudit({
+      type: 'action.denied',
+      actionId: randomUUID(),
+      tool: this.has(tool) ? tool : null,
+      step
+    });
+  }
+
+  async #executeAudited(tool, effects, execute, input, context) {
+    try {
+      this.assertExecutionAuthorized(tool.name, context);
+    } catch (error) {
+      await this.recordDenied(tool.name, context.step);
+      throw error;
+    }
+    const authorization = this.authorizationRequired ? this.executionAuthorizer.decisionFor(context) : null;
+    const risky = effects !== 'read_only' || [tool.risk, authorization?.risk].some(risk =>
+      ['high', 'critical'].includes(risk)) || authorization?.requiresApproval === true;
+    const identity = {
+      actionId: randomUUID(), tool: tool.name, step: context.step,
+      approvalId: authorization?.approvalId
+    };
+    await this.#writeAudit({ ...identity, type: 'action.started' }, risky);
+    let result;
+    try {
+      result = await execute(input, context);
+    } catch (error) {
+      await this.#writeAudit({ ...identity, type: 'action.failed' });
+      throw error;
+    }
+    // The durable start remains the evidence of an attempt if finalization fails.
+    // Preserve the real outcome so callers cannot retry a completed side effect.
+    await this.#writeAudit({ ...identity, type: 'action.succeeded' });
+    return result;
   }
 
   assertExecutionAuthorized(name, context = {}) {

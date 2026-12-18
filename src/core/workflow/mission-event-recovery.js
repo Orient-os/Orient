@@ -2,6 +2,7 @@ const AppError = require('../errors/AppError');
 const { isDeepStrictEqual } = require('node:util');
 const MissionEventProjection = require('./mission-event-projection');
 const WorkflowInstance = require('./workflow-instance');
+const { sanitizeWorkflowStepError } = require('../security/event-data-policy');
 
 function recoveryError(message, code = 'MISSION_RECOVERY_INVALID', status = 409) {
   return new AppError(message, status, code);
@@ -75,7 +76,8 @@ class MissionEventRecovery {
     };
     const comparable = value => ({
       state: value.state,
-      steps: value.steps,
+      steps: Object.fromEntries(Object.entries(value.steps).map(([id, step]) =>
+        [id, { ...step, error: sanitizeWorkflowStepError(step.error) }])),
       retry: value.retry,
       cancelRequested: value.cancelRequested,
       deadlineAt: value.deadlineAt,

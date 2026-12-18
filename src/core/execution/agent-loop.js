@@ -255,13 +255,13 @@ class AgentLoop {
         context
       });
 
-      const agentAuthorization = this.authorizeAgentStep({
-        step,
-        stepNumber,
-        plan,
-        runtimeContext,
-        context
-      });
+      let agentAuthorization;
+      try {
+        agentAuthorization = this.authorizeAgentStep({ step, stepNumber, plan, runtimeContext, context });
+      } catch (error) {
+        await this.toolRegistry.recordDenied?.(step.tool, stepNumber);
+        throw error;
+      }
 
       let agentInvocation = null;
 
@@ -288,6 +288,7 @@ class AgentLoop {
             agentInvocation
           );
         } catch (error) {
+          await this.toolRegistry.recordDenied?.(step.tool, stepNumber);
           context.record(
             'agent.invocation.denied',
             {
@@ -318,6 +319,7 @@ class AgentLoop {
             risk: governance.risk
           });
         } catch (error) {
+          await this.toolRegistry.recordDenied?.(step.tool, stepNumber);
           context.record('capability.governance.denied', {
             step: stepNumber,
             agentId: agentAuthorization?.agentId || 'ORIENT_RUNTIME',
@@ -342,6 +344,7 @@ class AgentLoop {
       }
 
       if (!this.toolRegistry.has(step.tool)) {
+        await this.toolRegistry.recordDenied?.(step.tool, stepNumber);
         const error = new AppError(
           `الأداة "${step.tool}" غير مسجلة`,
           500,
@@ -375,6 +378,7 @@ class AgentLoop {
           : JSON.stringify(resolvedInput ?? null).length;
 
       if (resolvedInputSize > this.maxToolInputChars) {
+        await this.toolRegistry.recordDenied?.(step.tool, stepNumber);
         throw new AppError(
           'حجم مدخلات الأداة يتجاوز الحد المسموح',
           413,
@@ -467,6 +471,7 @@ class AgentLoop {
           )
           executionAuthorization = authorization;;
         } catch (error) {
+          await this.toolRegistry.recordDenied?.(step.tool, stepNumber);
           context.record(
             'authorization.failed',
             {

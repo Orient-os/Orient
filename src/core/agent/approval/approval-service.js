@@ -1,3 +1,4 @@
+const logger = require('../../logging/logger');
 const crypto = require('crypto');
 
 function isApprovalExpired(expiresAt, now) {
@@ -67,13 +68,25 @@ function publicApprovalSummary(value) {
 }
 
 class ApprovalService {
-  constructor({ clock = () => Date.now(), repository = null, tenantId = null, decisionAuthorizer = null } = {}) {
+  #actionAudit;
+
+  constructor({ actionAudit = null, clock = () => Date.now(), repository = null, tenantId = null, decisionAuthorizer = null } = {}) {
+    this.#actionAudit = actionAudit;
     this.clock = clock;
     this.repository = repository;
     this.tenantId = tenantId;
     this.decisionAuthorizer = decisionAuthorizer;
     this.approvals = new Map();
     this.decisionLocks = new Map();
+  }
+
+  async #recordAudit(type, approval) {
+    if (!this.#actionAudit) return;
+    try {
+      await this.#actionAudit.record({ type, approvalId: approval.approvalId, tool: approval.tool, step: approval.step });
+    } catch {
+      logger.error('Approval action audit write failed', { code: 'ACTION_AUDIT_UNAVAILABLE' });
+    }
   }
 
   async issue({
@@ -99,6 +112,7 @@ class ApprovalService {
     };
     if (this.repository?.save) await this.repository.save(value, { tenantId, ...(persistencePrincipal ? { persistencePrincipal } : {}) });
     this.approvals.set(value.approvalId, value);
+    await this.#recordAudit('approval.requested', value);
     return { ...value };
   }
 
@@ -113,7 +127,10 @@ class ApprovalService {
     if (!stored) return { allowed: false, reason: 'APPROVAL_NOT_FOUND' };
     if (!matchesApprovalTenant(stored, tenantId)) return { allowed: false, reason: 'APPROVAL_TENANT_MISMATCH' };
     if (stored.used) return { allowed: false, reason: 'APPROVAL_ALREADY_USED' };
-    if (isApprovalExpired(stored.expiresAt, this.clock())) return { allowed: false, reason: 'APPROVAL_EXPIRED' };
+    if (isApprovalExpired(stored.expiresAt, this.clock())) {
+      await this.#recordAudit('approval.expired', stored);
+      return { allowed: false, reason: 'APPROVAL_EXPIRED' };
+    }
     if (stored.executionId !== String(executionId) || stored.step !== step || stored.planRevision !== planRevision || stored.tool !== tool || stored.capability !== capability) return { allowed: false, reason: 'APPROVAL_SCOPE_MISMATCH' };
     if (agentId && stored.metadata?.agentId !== agentId) return { allowed: false, reason: 'APPROVAL_AGENT_MISMATCH' };
     if (operationId && stored.metadata?.operationId !== operationId) return { allowed: false, reason: 'APPROVAL_OPERATION_MISMATCH' };
@@ -261,6 +278,7 @@ class ApprovalService {
       throw Object.assign(new Error('Approval has already been consumed'), { code: 'APPROVAL_ALREADY_USED' });
     }
     if (isApprovalExpired(stored.expiresAt, this.clock())) {
+      await this.#recordAudit('approval.expired', stored);
       throw Object.assign(new Error('Approval has expired'), { code: 'APPROVAL_EXPIRED' });
     }
 
@@ -286,6 +304,7 @@ class ApprovalService {
       this.approvals.set(approvalId, updated);
     }
 
+    await this.#recordAudit(decision === 'approved' ? 'approval.granted' : 'approval.denied', updated);
     return {
       approvalId,
       executionId: updated.executionId,

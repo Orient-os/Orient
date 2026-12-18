@@ -59,6 +59,7 @@ class OrientRuntime {
     agentOrchestrator,
     authorizationService = null,
     approvalService = null,
+    actionAudit = null,
     persistence = null,
     workflowScheduler = null,
     tenantId = 'local',
@@ -130,6 +131,7 @@ class OrientRuntime {
       (durableApprovalEnabled && persistence?.approvals
         ? new ApprovalService({
             repository: persistence.approvals,
+            actionAudit,
             tenantId: tenantId || 'local',
             decisionAuthorizer: authorizeApprovalDecision
           })

@@ -70,7 +70,7 @@ after(async () => {
 test('Pages artifact exposes only the twenty public documents, 404 and public assets', async () => {
   const files = (await fs.readdir(artifact, { recursive: true, withFileTypes: true }))
     .filter(entry => entry.isFile())
-    .map(entry => path.relative(artifact, path.join(entry.parentPath, entry.name)));
+    .map(entry => path.relative(artifact, path.join(entry.parentPath, entry.name)).split(path.sep).join('/'));
   assert.deepEqual(files.filter(file => file.endsWith('.html')).sort(), ['404.html', ...routes.map(route => route + 'index.html')].sort());
   assert.ok(files.includes('.nojekyll'));
   assert.ok(files.every(file => file === '.nojekyll' || file.endsWith('/index.html') ||
@@ -244,7 +244,11 @@ for (const language of ['en', 'ar']) {
       assert.equal((await fetch(new URL(source, tab.url()))).headers.get('content-type'), 'video/mp4');
       await tab.keyboard.press('Escape');
       assert.equal(await tab.locator('dialog').evaluate(dialog => dialog.open), false);
-      assert.equal(await tab.locator('video').getAttribute('src'), null);
+      await tab.waitForFunction(
+        () => document.querySelector('video')?.getAttribute('src') === null,
+        null,
+        { timeout: 1000 }
+      );
     } finally {
       await context.close();
     }

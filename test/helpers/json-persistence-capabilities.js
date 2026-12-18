@@ -9,7 +9,7 @@ function verifiedJsonPersistenceCapabilities(persistence) {
   const resolved = resolvePersistenceCapabilities({
     adapter: 'json',
     profile: 'local',
-    enabledCapabilities: ['approval.durable']
+    enabledCapabilities: ['approval.durable', 'execution.resumeLease']
   });
   return verifyPersistenceAdapter({
     adapter: 'json',

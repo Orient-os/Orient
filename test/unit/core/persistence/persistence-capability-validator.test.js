@@ -50,15 +50,36 @@ test('JSON durable approvals are opt-in and declare immutable decision interface
   );
 });
 
+test('JSON resume leases are opt-in and declare owner-scoped checkpoint interfaces', () => {
+  const { MANIFESTS } = require('../../../../src/infrastructure/persistence/manifests/persistence-manifest-registry');
+  const declaration = MANIFESTS.json.capabilities['execution.resumeLease'];
+  assert.equal(declaration.status, 'SUPPORTED');
+  assert.ok(declaration.guarantees.includes('execution.resume.lease-ownership'));
+  assert.deepEqual(declaration.interfaces, [
+    'checkpoints.acquireResumeLease', 'checkpoints.renewResumeLease',
+    'checkpoints.releaseResumeLease'
+  ]);
+  const resolved = resolvePersistenceCapabilities({
+    adapter: 'json',
+    profile: 'local',
+    enabledCapabilities: ['execution.resumeLease']
+  });
+  assert.equal(resolved.capabilities['execution.resumeLease'].enabled, true);
+  assert.ok(
+    resolved.capabilities['execution.resumeLease']
+      .guaranteeEvidence['execution.resume.lease-ownership'].length > 0
+  );
+});
+
 test('unsupported optional capabilities cannot be enabled', () => {
   assert.throws(
     () => resolvePersistenceCapabilities({
       adapter: 'json',
       profile: 'local',
-      enabledCapabilities: ['execution.resumeLease']
+      enabledCapabilities: ['worker.fencing']
     }),
     error => error.code === 'PERSISTENCE_CAPABILITY_MISSING' &&
-      error.capability === 'execution.resumeLease'
+      error.capability === 'worker.fencing'
   );
 });
 

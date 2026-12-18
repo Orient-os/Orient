@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const AgentService = require('../../../../src/application/agent/agent.service');
+const { createAgentService, jsonPrincipal } = require('../../../helpers/json-persistence-principal');
 
 function fixture({ tenantId = 'tenant-a', modelResult = { text: 'تمت مراجعة الطلب بناءً على الأدلة المتاحة.' }, modelError = null, executionStatus = 'completed' } = {}) {
   const records = new Map();
@@ -55,7 +55,7 @@ function fixture({ tenantId = 'tenant-a', modelResult = { text: 'تمت مراج
       }
     }
   };
-  return { service: new AgentService(runtime), records, calls };
+  return { service: createAgentService(runtime, jsonPrincipal('user-a', tenantId)), records, calls };
 }
 
 test('generates and durably replays a final answer without calling the model twice', async () => {

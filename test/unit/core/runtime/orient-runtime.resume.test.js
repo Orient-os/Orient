@@ -35,7 +35,8 @@ test('runtime resumes from the durable checkpoint without re-running completed s
     new ExecutionContext({
       requestId: 'request-1',
       input: 'resume task',
-      executionId: 'execution-1'
+      executionId: 'execution-1',
+      userId: 'local'
     });
 
   context.start();

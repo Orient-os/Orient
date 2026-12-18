@@ -284,13 +284,20 @@ class ExecutionRepository {
     }
   }
 
-  findAll({ tenantId = null } = {}) {
+  findAll({ tenantId = null, userId = null, includeUnowned = false } = {}) {
     return this.readRaw().map(execution => this.normalize(execution))
-      .filter(execution => !tenantId || execution.metadata?.tenantId === tenantId || (tenantId === 'local' && !execution.metadata?.tenantId));
+      .filter(execution => {
+        if (tenantId && execution.metadata?.tenantId !== tenantId && !(tenantId === 'local' && !execution.metadata?.tenantId)) return false;
+        if (!userId) return true;
+        const resolvedUserId = execution.userId ?? execution.metadata?.userId;
+        return resolvedUserId === null || resolvedUserId === undefined
+          ? includeUnowned
+          : String(resolvedUserId) === String(userId);
+      });
   }
 
-  findById(executionId, { tenantId = null } = {}) {
-    return this.findAll({ tenantId }).find(
+  findById(executionId, { tenantId = null, userId = null } = {}) {
+    return this.findAll({ tenantId, userId }).find(
       execution => execution.executionId === executionId || execution.id === executionId
     ) || null;
   }
@@ -328,7 +335,7 @@ class ExecutionRepository {
     });
   }
 
-  update(executionId, patch, { tenantId = null } = {}) {
+  update(executionId, patch, { tenantId = null, userId = null } = {}) {
     if (!executionId) {
       throw new TypeError('executionId is required');
     }
@@ -354,6 +361,10 @@ class ExecutionRepository {
       assertExecutionIdentityUnchanged(current, patch);
 
       if (tenantId && current.metadata?.tenantId !== tenantId && !(tenantId === 'local' && !current.metadata?.tenantId)) return null;
+      const currentUserIds = [current.userId, current.metadata?.userId]
+        .filter(value => value !== null && value !== undefined && value !== '');
+      if (userId && (currentUserIds.length === 0 ||
+          currentUserIds.some(value => String(value) !== String(userId)))) return null;
       if (tenantId && patch.metadata?.tenantId && patch.metadata.tenantId !== tenantId) throw new Error('Execution tenant mismatch');
 
       // The lock makes this read/decision/write one atomic terminal transition.
@@ -390,7 +401,9 @@ class ExecutionRepository {
     });
   }
 
-  requestCancellation(executionId, reason = 'Execution cancellation requested', { tenantId = null } = {}) {
+  requestCancellation(executionId, reason = 'Execution cancellation requested', {
+    tenantId = null, userId = null, recoveryWriteFailureCode = null
+  } = {}) {
     if (!executionId) throw new TypeError('executionId is required');
 
     return this.withLock(() => {
@@ -400,6 +413,10 @@ class ExecutionRepository {
 
       const current = this.normalize(executions[index]);
       if (tenantId && current.metadata?.tenantId !== tenantId && !(tenantId === 'local' && !current.metadata?.tenantId)) return null;
+      const currentUserIds = [current.userId, current.metadata?.userId]
+        .filter(value => value !== null && value !== undefined && value !== '');
+      if (userId && (currentUserIds.length === 0 ||
+          currentUserIds.some(value => String(value) !== String(userId)))) return null;
 
       if (['completed', 'failed', 'cancelled'].includes(current.status)) {
         return current;
@@ -409,6 +426,9 @@ class ExecutionRepository {
         ...current,
         cancellationRequested: true,
         cancellationReason: String(reason || 'Execution cancellation requested'),
+        metadata: recoveryWriteFailureCode
+          ? { ...(current.metadata || {}), approvalRecoveryWriteFailureCode: String(recoveryWriteFailureCode) }
+          : current.metadata,
         updatedAt: new Date().toISOString()
       });
       executions[index] = updated;

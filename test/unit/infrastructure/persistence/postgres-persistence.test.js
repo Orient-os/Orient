@@ -600,7 +600,7 @@ test('Postgres principal-scoped reads derive a non-local tenant and reject an ex
 
   await executions.findAll({ persistencePrincipal: principal });
   assert.deepEqual(db.calls[0].values, ['tenant-a', 'owner-a']);
-  assert.match(db.calls[0].text, /WHERE tenant_id=\$1 AND payload->>'userId'=\$2/);
+  assert.match(db.calls[0].text, /WHERE tenant_id=\$1 AND COALESCE\(payload->>'userId', payload->'metadata'->>'userId'\)=\$2/);
 
   await assert.rejects(
     executions.findById('exec-other', { tenantId: 'tenant-b', persistencePrincipal: principal }),
@@ -733,4 +733,120 @@ test('Postgres execution identity cannot be rebound by updates', async () => {
     error => error.code === 'EXECUTION_IDENTITY_CONFLICT' && error.field === 'requestId'
   );
   assert.equal(db.calls.length, 1);
+});
+
+
+test('Postgres workflow save rejects a userId-scoped update to a foreign workflow', async () => {
+  const foreign = {
+    workflowId: 'workflow-user-b', tenantId: 'tenant-a', userId: 'user-b',
+    state: 'WAITING', metadata: { userId: 'user-b' }
+  };
+  const db = fakeDb([
+    { rows: [{ payload: foreign }], rowCount: 1 },
+    { rows: [], rowCount: 0 },
+    { rows: [{ workflow_id: 'workflow-user-b' }], rowCount: 1 }
+  ]);
+  const repo = new PostgresWorkflowRepository(db);
+  await assert.rejects(
+    () => repo.save({
+      ...foreign, userId: 'user-a', metadata: { userId: 'user-a' }, state: 'COMPLETED',
+      toJSON() { return this; }
+    }, 'tenant-a', { userId: 'user-a' }),
+    error => error.code === 'WORKFLOW_USER_ID_MISMATCH'
+  );
+  assert.equal(db.calls.length, 1, 'existing ownership must be checked under the locked workflow row before any update');
+});
+
+test('Postgres workflow user filtering includes legacy metadata.userId when payload.userId is absent', async () => {
+  const legacy = {
+    workflowId: 'workflow-legacy-user', tenantId: 'tenant-a',
+    state: 'WAITING', metadata: { userId: 'user-a' }
+  };
+  const db = fakeDb([{ rows: [{ payload: legacy }], rowCount: 1 }]);
+  const repo = new PostgresWorkflowRepository(db);
+  const rows = await repo.findAll({ tenantId: 'tenant-a', userId: 'user-a' });
+  assert.deepEqual(rows, [legacy]);
+  assert.match(db.calls[0].text, /COALESCE\(NULLIF\(payload->>'userId', ''\), NULLIF\(payload->'metadata'->>'userId', ''\)\)/);
+});
+
+
+test('Postgres approval workflow lookup applies userId scope with the legacy metadata fallback', async () => {
+  const legacy = {
+    workflowId: 'workflow-legacy-approval', tenantId: 'tenant-a',
+    state: 'WAITING',
+    metadata: { userId: 'user-a', approvalBlocked: true, approvalExecutionId: 'execution-legacy' }
+  };
+  const db = fakeDb([{ rows: [{ payload: legacy }], rowCount: 1 }]);
+  const repo = new PostgresWorkflowRepository(db);
+  const found = await repo.findByApprovalExecutionId({
+    executionId: 'execution-legacy', tenantId: 'tenant-a', userId: 'user-a'
+  });
+  assert.deepEqual(found, legacy);
+  assert.match(db.calls[0].text, /COALESCE\(NULLIF\(payload->>'userId', ''\), NULLIF\(payload->'metadata'->>'userId', ''\)\)/);
+  assert.match(db.calls[0].text, /tenant_id=\$2/);
+  assert.deepEqual(db.calls[0].values, ['execution-legacy', 'tenant-a', 'user-a']);
+});
+
+
+test('Postgres workflow enumeration includes unowned rows but excludes foreign users for recovery', async () => {
+  const owned = { workflowId: 'owned', userId: 'user-a', tenantId: 'tenant-a', metadata: { userId: 'user-a' } };
+  const legacy = { workflowId: 'legacy-metadata-owner', tenantId: 'tenant-a', metadata: { userId: 'user-a' } };
+  const unowned = { workflowId: 'unowned', tenantId: 'tenant-a', metadata: {} };
+  const db = fakeDb([{ rows: [{ payload: owned }, { payload: legacy }, { payload: unowned }], rowCount: 3 }]);
+  const repo = new PostgresWorkflowRepository(db);
+  const rows = await repo.findAll({ tenantId: 'tenant-a', userId: 'user-a', includeUnowned: true });
+  assert.deepEqual(rows, [owned, legacy, unowned]);
+  assert.match(db.calls[0].text, /OR COALESCE\(NULLIF\(payload->>'userId', ''\), NULLIF\(payload->'metadata'->>'userId', ''\)\) IS NULL/);
+});
+
+
+test('Postgres execution userId-scoped update refuses an unowned execution', async () => {
+  const db = fakeDb([{ rows: [], rowCount: 0 }]);
+  const repo = new PostgresExecutionRepository(db);
+  const updated = await repo.update('unowned', {
+    metadata: { tenantId: 'tenant-a', recovery: { status: 'recovery_blocked' } }
+  }, { tenantId: 'tenant-a', userId: 'user-a' });
+  assert.equal(updated, null);
+  assert.equal(db.calls.length, 1);
+  assert.match(db.calls[0].text, /COALESCE\(payload->>'userId', payload->'metadata'->>'userId'\)=\$3/);
+});
+
+
+test('Postgres approval workflow lookup redacts a foreign workflow while reporting identity mismatch', async () => {
+  const foreign = {
+    workflowId: 'workflow-user-b', tenantId: 'tenant-a', userId: 'user-b',
+    state: 'WAITING', metadata: { userId: 'user-b', approvalBlocked: true, approvalExecutionId: 'execution-user-b' }
+  };
+  const db = fakeDb([{ rows: [{ payload: null, identity_failure_code: 'WORKFLOW_USER_ID_MISMATCH' }], rowCount: 1 }]);
+  const repo = new PostgresWorkflowRepository(db);
+  const result = await repo.findByApprovalExecutionId({
+    executionId: 'execution-user-b', tenantId: 'tenant-a', userId: 'user-a'
+  });
+  assert.deepEqual(result, { identityFailureCode: 'WORKFLOW_USER_ID_MISMATCH' });
+  assert.equal(JSON.stringify(result).includes('user-b'), false);
+  assert.match(db.calls[0].text, /CASE WHEN/);
+});
+
+
+test('Postgres cancellation fallback stores the write failure separately from the original recovery reason', async () => {
+  const updated = {
+    executionId: 'execution-a', userId: 'user-a', status: 'running',
+    cancellationRequested: true,
+    cancellationReason: 'approval_recovery_blocked:APPROVAL_STORE_READ_FAILED',
+    metadata: { tenantId: 'tenant-a', userId: 'user-a', approvalRecoveryWriteFailureCode: 'EXECUTION_WRITE_FAILED' }
+  };
+  const db = fakeDb([{ rows: [{ payload: updated }], rowCount: 1 }]);
+  const repo = new PostgresExecutionRepository(db);
+  const result = await repo.requestCancellation(
+    'execution-a',
+    'approval_recovery_blocked:APPROVAL_STORE_READ_FAILED',
+    { tenantId: 'tenant-a', userId: 'user-a', recoveryWriteFailureCode: 'EXECUTION_WRITE_FAILED' }
+  );
+  assert.equal(result.metadata.approvalRecoveryWriteFailureCode, 'EXECUTION_WRITE_FAILED');
+  assert.match(db.calls[0].text, /approvalRecoveryWriteFailureCode/);
+  assert.deepEqual(db.calls[0].values.slice(0, 3), [
+    'execution-a', 'tenant-a', 'approval_recovery_blocked:APPROVAL_STORE_READ_FAILED'
+  ]);
+  assert.equal(db.calls[0].values[4], 'EXECUTION_WRITE_FAILED');
+  assert.equal(db.calls[0].values[5], 'user-a');
 });

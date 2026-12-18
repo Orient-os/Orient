@@ -153,7 +153,7 @@ test('execution update and cancellation remain owner-scoped inside one transacti
   });
   assert.equal(cancelled.cancellationRequested, true);
   assert.equal(harness.transactions, 2);
-  assert.ok(harness.calls.some(call => call.sql.includes("payload->>'userId'=$3")));
+  assert.ok(harness.calls.some(call => call.sql.includes("COALESCE(payload->>'userId', payload->'metadata'->>'userId')=$3")));
 });
 
 test('event appendMany verifies execution ownership before writing events', async () => {

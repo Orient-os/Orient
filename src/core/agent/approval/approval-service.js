@@ -314,6 +314,28 @@ class ApprovalService {
     return { ...stored };
   }
 
+  async getDecisionForExecution({ approvalId, executionId, tenantId = this.tenantId, persistencePrincipal = null } = {}) {
+    if (typeof approvalId !== 'string' || !approvalId || !executionId) return null;
+    let stored;
+    try {
+      stored = this.repository?.findById
+        ? await this.repository.findById(approvalId, { tenantId, ...(persistencePrincipal ? { persistencePrincipal } : {}) })
+        : this.approvals.get(approvalId);
+    } catch (error) {
+      if (['APPROVAL_NOT_FOUND', 'APPROVAL_TENANT_MISMATCH'].includes(error?.code)) return null;
+      throw error;
+    }
+    if (!stored || stored.executionId !== String(executionId) || !matchesApprovalTenant(stored, tenantId)) return null;
+    return {
+      approvalId: stored.approvalId,
+      executionId: stored.executionId,
+      tenantId: stored.tenantId || tenantId || null,
+      decision: stored.decision ? { ...stored.decision } : null,
+      used: stored.used === true,
+      expiresAt: stored.expiresAt
+    };
+  }
+
   async consume(approvalId, tenantId = this.tenantId, persistencePrincipal = null) {
     const stored = this.repository?.findById
       ? await this.repository.findById(approvalId, { tenantId, ...(persistencePrincipal ? { persistencePrincipal } : {}) })

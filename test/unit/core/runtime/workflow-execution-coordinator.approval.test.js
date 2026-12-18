@@ -382,3 +382,57 @@ test('approval resume appends a replayable snapshot event before durable state r
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+
+test('approval workflow reconcile, expiry and cancellation reject a foreign workflow owner', async () => {
+  const foreign = new WorkflowInstance({
+    definition: new WorkflowDefinition({
+      id: 'orient.request.execution', version: 1, name: 'ORIENT Request Execution',
+      steps: [{ id: 'agent-runtime', agent: 'ORIENT_RUNTIME' }]
+    }),
+    workflowId: 'workflow-user-b', tenantId: 'tenant-a', userId: 'user-b',
+    input: { text: 'foreign approval' }
+  });
+  foreign.transition('QUEUED');
+  foreign.transition('RUNNING');
+  foreign.transition('WAITING');
+  foreign.metadata = {
+    userId: 'user-b', approvalBlocked: true,
+    approvalExecutionId: 'execution-user-b', approvalId: 'approval-user-b'
+  };
+  const calls = [];
+  const repository = {
+    async findByApprovalExecutionId(options) {
+      calls.push({ kind: 'lookup', options });
+      return foreign.toJSON();
+    },
+    async findAll(options) {
+      calls.push({ kind: 'enumerate', options });
+      return [foreign.toJSON()];
+    },
+    async save(value, tenantId, options) {
+      calls.push({ kind: 'save', value, tenantId, options });
+      return value;
+    }
+  };
+  const coordinator = new WorkflowExecutionCoordinator({
+    scheduler: {}, workflowRepository: repository, tenantId: 'tenant-a', userId: 'user-a',
+    executeRequest: async () => ({ ok: true })
+  });
+  await assert.rejects(
+    coordinator.reconcileApprovalResume('execution-user-b', {
+      execution: { executionId: 'execution-user-b', status: 'completed' }
+    }),
+    error => error.code === 'WORKFLOW_USER_ID_MISMATCH'
+  );
+  await assert.rejects(
+    coordinator.expireApprovalWorkflow('execution-user-b', 'approval-user-b'),
+    error => error.code === 'WORKFLOW_USER_ID_MISMATCH'
+  );
+  await assert.rejects(
+    coordinator.cancelApprovalWorkflow('execution-user-b', 'owner_rejected'),
+    error => error.code === 'WORKFLOW_USER_ID_MISMATCH'
+  );
+  assert.equal(calls.filter(call => call.kind === 'save').length, 0);
+  assert.ok(calls.filter(call => call.kind === 'lookup').every(call => call.options.userId === 'user-a'));
+});

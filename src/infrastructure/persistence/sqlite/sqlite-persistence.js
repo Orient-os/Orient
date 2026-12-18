@@ -73,15 +73,29 @@ class SqliteExecutionRepository {
     };
   }
 
-  findById(executionId, { tenantId = null } = {}) {
+  findById(executionId, { tenantId = null, userId = null, includeUnowned = false } = {}) {
     const rows = this.db.query('SELECT payload FROM executions WHERE execution_id = ? LIMIT 1', [executionId]);
     if (!rows.length) return null;
     const item = JSON.parse(rows[0].payload);
-    return tenantId && item.metadata?.tenantId !== tenantId && !(tenantId === 'local' && !item.metadata?.tenantId) ? null : item;
+    if (tenantId && item.metadata?.tenantId !== tenantId && !(tenantId === 'local' && !item.metadata?.tenantId)) return null;
+    const userIds = [item.userId, item.metadata?.userId]
+      .filter(value => value !== null && value !== undefined && value !== '');
+    if (userId && userIds.length === 0 && !includeUnowned) return null;
+    if (userId && userIds.some(value => String(value) !== String(userId))) return null;
+    return item;
   }
 
-  findAll({ tenantId = null } = {}) {
-    return this.db.query('SELECT payload FROM executions ORDER BY updated_at DESC;').map(row => JSON.parse(row.payload)).filter(item => !tenantId || item.metadata?.tenantId === tenantId || (tenantId === 'local' && !item.metadata?.tenantId));
+  findAll({ tenantId = null, userId = null, includeUnowned = false } = {}) {
+    return this.db.query('SELECT payload FROM executions ORDER BY updated_at DESC;')
+      .map(row => JSON.parse(row.payload))
+      .filter(item => {
+        if (tenantId && item.metadata?.tenantId !== tenantId && !(tenantId === 'local' && !item.metadata?.tenantId)) return false;
+        if (!userId) return true;
+        const resolvedUserId = item.userId ?? item.metadata?.userId;
+        return resolvedUserId === null || resolvedUserId === undefined
+          ? includeUnowned
+          : String(resolvedUserId) === String(userId);
+      });
   }
   findPage({ tenantId = null, limit = 50, offset = 0 } = {}) {
     const boundedLimit = Number.isInteger(limit) ? Math.max(1, Math.min(limit, 100)) : 50;
@@ -113,8 +127,8 @@ class SqliteExecutionRepository {
     return normalized;
   }
 
-  update(executionId, patch, { tenantId = null } = {}) {
-    const current = this.findById(executionId, { tenantId });
+  update(executionId, patch, { tenantId = null, userId = null } = {}) {
+    const current = this.findById(executionId, { tenantId, userId });
     if (!current) return null;
     assertExecutionIdentityUnchanged(current, patch);
 
@@ -132,11 +146,15 @@ class SqliteExecutionRepository {
           ? " AND (json_extract(payload, '$.metadata.tenantId') = ? OR json_extract(payload, '$.metadata.tenantId') IS NULL)"
           : " AND json_extract(payload, '$.metadata.tenantId') = ?")
       : '';
+    const userClause = userId
+      ? " AND COALESCE(json_extract(payload, '$.userId'), json_extract(payload, '$.metadata.userId')) = ?"
+      : '';
     const params = [JSON.stringify(updated), updated.updatedAt, executionId];
     if (tenantId) params.push(tenantId);
+    if (userId) params.push(userId);
     params.push(...TERMINAL_EXECUTION_STATUSES, patch.status || '');
     const result = this.db.run(
-      'UPDATE executions SET payload = ?, updated_at = ? WHERE execution_id = ?' + tenantClause +
+      'UPDATE executions SET payload = ?, updated_at = ? WHERE execution_id = ?' + tenantClause + userClause +
       " AND COALESCE(json_extract(payload, '$.status'), 'created') NOT IN (?, ?, ?)" +
       " AND NOT (COALESCE(json_extract(payload, '$.cancellationRequested'), 0) = 1 AND ? IN ('completed', 'failed'))",
       params
@@ -144,7 +162,7 @@ class SqliteExecutionRepository {
     if (result.changes === 1) return updated;
 
     // A competing writer may have committed a terminal state after our read.
-    const latest = this.findById(executionId, { tenantId });
+    const latest = this.findById(executionId, { tenantId, userId });
     if (!latest) return null;
     if (TERMINAL_EXECUTION_STATUSES.includes(latest.status)) {
       const requested = this.normalize({ ...latest, ...patch, id: latest.id, executionId: latest.executionId });
@@ -154,6 +172,26 @@ class SqliteExecutionRepository {
     }
     if (latest.cancellationRequested && ['completed', 'failed'].includes(patch.status)) return latest;
     return null;
+  }
+
+  requestCancellation(executionId, reason = 'Execution cancellation requested', {
+    tenantId = null, userId = null, persistencePrincipal = null, recoveryWriteFailureCode = null
+  } = {}) {
+    const scopedUserId = persistencePrincipal?.ownerId || userId || null;
+    const current = this.findById(executionId, { tenantId, userId: scopedUserId });
+    if (!current) return null;
+    if (TERMINAL_EXECUTION_STATUSES.includes(current.status)) return current;
+    const metadata = recoveryWriteFailureCode
+      ? {
+          ...(current.metadata || {}),
+          approvalRecoveryWriteFailureCode: String(recoveryWriteFailureCode)
+        }
+      : current.metadata;
+    return this.update(executionId, {
+      cancellationRequested: true,
+      cancellationReason: String(reason || 'Execution cancellation requested'),
+      ...(metadata ? { metadata } : {})
+    }, { tenantId, userId: scopedUserId });
   }
 
   deleteById(executionId, { tenantId = null } = {}) {

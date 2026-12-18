@@ -143,7 +143,7 @@ class WorkflowRepository {
     }
   }
 
-  save(instance, tenantId = null, { workerPrincipal = null } = {}) {
+  save(instance, tenantId = null, { workerPrincipal = null, userId = null } = {}) {
     if (workerPrincipal) {
       throw Object.assign(new Error('JSON persistence cannot verify worker sessions and lease fencing for workflow writes'), {
         code: 'WORKER_DURABLE_FENCING_UNSUPPORTED', status: 503
@@ -158,6 +158,14 @@ class WorkflowRepository {
       const existing = items.find(candidate => candidate.workflowId === item.workflowId) || null;
       if (existing && (existing.tenantId || 'local') !== effectiveTenantId) {
         throw new Error('Workflow tenant collision');
+      }
+      const itemUserIds = [item.userId, item.metadata?.userId]
+        .filter(value => value !== null && value !== undefined && value !== '');
+      const existingUserIds = [existing?.userId, existing?.metadata?.userId]
+        .filter(value => value !== null && value !== undefined && value !== '');
+      if (userId && (itemUserIds.length === 0 || itemUserIds.some(value => String(value) !== String(userId)) ||
+          (existing && (existingUserIds.length === 0 || existingUserIds.some(value => String(value) !== String(userId)))))) {
+        throw Object.assign(new Error('Workflow user does not match the recovery scope'), { code: 'WORKFLOW_USER_ID_MISMATCH' });
       }
 
       const currentRevision = Number(existing?.checkpoint?.revision || 0);
@@ -231,17 +239,36 @@ class WorkflowRepository {
     ) || null;
   }
 
-  findByApprovalExecutionId({ executionId, tenantId = null } = {}) {
+  findByApprovalExecutionId({ executionId, tenantId = null, userId = null } = {}) {
     if (!executionId) return null;
-    return this.read().find(item =>
-      (!tenantId || item.tenantId === tenantId) &&
-      item.metadata?.approvalBlocked === true &&
-      String(item.metadata.approvalExecutionId || '') === String(executionId)
-    ) || null;
+    const item = this.read().find(record =>
+      (!tenantId || record.tenantId === tenantId) &&
+      record.metadata?.approvalBlocked === true &&
+      String(record.metadata.approvalExecutionId || '') === String(executionId)
+    );
+    if (!item || !userId) return item || null;
+    const userIds = [item.userId, item.metadata?.userId]
+      .filter(value => value !== null && value !== undefined && value !== '');
+    const identityFailureCode = userIds.length === 0
+      ? 'WORKFLOW_USER_ID_MISSING'
+      : userIds.some(value => String(value) !== String(userId))
+        ? 'WORKFLOW_USER_ID_MISMATCH'
+        : null;
+    return identityFailureCode ? { identityFailureCode } : item;
   }
 
-  findAll({ tenantId = null } = {}) {
-    return this.read().filter(item => !tenantId || item.tenantId === tenantId);
+  findAll({ tenantId = null, userId = null, includeUnowned = false } = {}) {
+    return this.read().filter(item => {
+      if (tenantId && item.tenantId !== tenantId) return false;
+      if (!userId) return true;
+      const topLevelUserId = item.userId;
+      const resolvedUserId = topLevelUserId !== null && topLevelUserId !== undefined && topLevelUserId !== ''
+        ? topLevelUserId
+        : item.metadata?.userId;
+      return resolvedUserId === null || resolvedUserId === undefined || resolvedUserId === ''
+        ? includeUnowned
+        : String(resolvedUserId) === String(userId);
+    });
   }
 
   findPendingPublications({ tenantId = null, limit = 100 } = {}) {

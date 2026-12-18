@@ -96,6 +96,7 @@ test('reconciles a terminal durable execution instead of replaying an active che
             requestId: 'request-terminal',
             goalId: 'goal-terminal',
             tenantId: 'tenant-a',
+            userId: 'user-a',
             metadata: { tenantId: 'tenant-a' },
             input: 'already completed',
             status: 'running',
@@ -192,7 +193,8 @@ test('persists approval resume authorization before re-entering the agent execut
     requestId: 'request-approval-resume-authorized',
     input: 'resume approved guarded write',
     executionId: 'execution-approval-resume-authorized',
-    tenantId: 'tenant-a'
+    tenantId: 'tenant-a',
+    userId: 'local'
   });
   context.start();
   context.transitionAgentTo(AgentState.LIFECYCLE.PLANNING);
@@ -281,7 +283,8 @@ test('resume returns durable cancellation when cancellation wins terminal comple
     requestId: 'request-resume-race',
     input: 'resume task',
     executionId: 'execution-resume-race',
-    tenantId: 'tenant-a'
+    tenantId: 'tenant-a',
+    userId: 'local'
   });
   context.start();
   context.transitionAgentTo(AgentState.LIFECYCLE.PLANNING);
@@ -507,7 +510,8 @@ test('resume refuses to execute when durable lease acquisition fails', async () 
     requestId: 'request-no-lease',
     input: 'must not run without lease',
     executionId: 'execution-no-lease',
-    tenantId: 'tenant-a'
+    tenantId: 'tenant-a',
+    userId: 'local'
   });
   context.start();
   context.transitionAgentTo(AgentState.LIFECYCLE.PLANNING);
@@ -593,7 +597,8 @@ test('resume fails closed and releases a lease when renewal is unsupported', asy
     requestId: 'request-no-renewal',
     input: 'must not run without renewable lease',
     executionId: 'execution-no-renewal',
-    tenantId: 'tenant-a'
+    tenantId: 'tenant-a',
+    userId: 'local'
   });
   context.start();
   context.transitionAgentTo(AgentState.LIFECYCLE.PLANNING);
@@ -646,7 +651,8 @@ test('resume fails closed before tool execution when a pending approval has no d
     requestId: 'request-approval-required',
     input: 'perform guarded write',
     executionId: 'execution-approval-required',
-    tenantId: 'tenant-a'
+    tenantId: 'tenant-a',
+    userId: 'local'
   });
   context.start();
   context.transitionAgentTo(AgentState.LIFECYCLE.PLANNING);
@@ -1092,7 +1098,7 @@ async function assertResumeIdentityMismatch({ checkpoint, expectedCode, expected
 test('restored checkpoints cannot cross owner or tenant boundaries before durable side effects', async () => {
   await assertResumeIdentityMismatch({
     checkpoint: createResumeCheckpoint({ userId: 'owner-b' }),
-    expectedCode: 'PERSISTENCE_PRINCIPAL_MISMATCH',
+    expectedCode: 'APPROVAL_RESUME_USER_ID_MISMATCH',
     expectedQuotaTenant: null,
     expectedQuotaInputChecks: 0
   });
@@ -1177,4 +1183,133 @@ test('project-change approval summary rejects malformed hashes instead of trunca
   });
 
   assert.equal(summary.changes[0].expectedContentSha256, null);
+});
+
+async function assertResumeRuntimeUserIdentity({ checkpoint, expectedCode }) {
+  let leaseAcquisitions = 0;
+  let executionLookups = 0;
+  let toolRuns = 0;
+  const coordinator = new RequestExecutionCoordinator({
+    agentOrchestrator: {},
+    agentExecutionCoordinator: {
+      run: async () => {
+        toolRuns++;
+        throw Object.assign(new Error('unexpected resume execution'), { code: 'UNEXPECTED_RESUME_EXECUTION' });
+      }
+    },
+    recoveryCoordinator: { fail: async () => {} },
+    persistence: {
+      checkpoints: {
+        findLatest: async () => checkpoint,
+        acquireResumeLease: async () => {
+          leaseAcquisitions++;
+          return { leaseId: 'must-not-acquire' };
+        },
+        renewResumeLease: async () => ({ leaseId: 'must-not-acquire' }),
+        releaseResumeLease: async () => {}
+      },
+      executions: {
+        findById: async () => {
+          executionLookups++;
+          return null;
+        }
+      }
+    },
+    persistenceCoordinator: {
+      checkpoint: async () => {},
+      persistExecution: async () => {},
+      persistEvents: async () => []
+    },
+    quotaService: { assertTenant: () => {}, assertInputSize: () => {} },
+    quotaPolicy: { toJSON: () => ({}) },
+    tenantId: 'tenant-a',
+    userId: 'owner-a',
+    workspaceId: 'workspace-a',
+    maxInputChars: 1000
+  });
+
+  await assert.rejects(
+    coordinator.resume('execution-resume-identity'),
+    error => error?.code === expectedCode
+  );
+
+  assert.equal(leaseAcquisitions, 0, 'runtime user identity must be checked before acquiring a resume lease');
+  assert.equal(executionLookups, 0, 'runtime user identity must be checked before durable execution lookup');
+  assert.equal(toolRuns, 0, 'runtime user identity must be checked before entering execution');
+}
+
+test('resume rejects a checkpoint owned by another runtime user without a persistence principal', async () => {
+  await assertResumeRuntimeUserIdentity({
+    checkpoint: createResumeCheckpoint({ userId: 'user-b' }),
+    expectedCode: 'APPROVAL_RESUME_USER_ID_MISMATCH'
+  });
+});
+
+test('resume rejects a checkpoint with missing identity without a persistence principal', async () => {
+  await assertResumeRuntimeUserIdentity({
+    checkpoint: createResumeCheckpoint({ userId: null }),
+    expectedCode: 'APPROVAL_RESUME_USER_ID_MISSING'
+  });
+});
+
+
+
+test('resume rejects a checkpoint that does not match the persistence principal', async () => {
+  const principal = createPersistencePrincipal({
+    tenantId: 'tenant-a',
+    ownerId: 'principal-owner',
+    sessionId: 'active-owner-session'
+  });
+  let leaseAcquisitions = 0;
+  let toolRuns = 0;
+  const coordinator = new RequestExecutionCoordinator({
+    agentOrchestrator: {},
+    agentExecutionCoordinator: {
+      run: async () => { toolRuns += 1; }
+    },
+    recoveryCoordinator: { fail: async () => {} },
+    persistence: {
+      checkpoints: {
+        findLatest: async () => ({
+          checkpointId: 'checkpoint-principal-mismatch',
+          sequence: 1,
+          snapshot: {
+            executionId: 'execution-principal-mismatch',
+            requestId: 'request-principal-mismatch',
+            goalId: 'goal-principal-mismatch',
+            tenantId: 'tenant-a',
+            userId: 'owner-a',
+            workspaceId: 'workspace-a',
+            metadata: { tenantId: 'tenant-a', userId: 'owner-a' },
+            input: 'resume safely',
+            status: 'running',
+            events: []
+          }
+        }),
+        acquireResumeLease: async () => {
+          leaseAcquisitions += 1;
+          return { leaseId: 'must-not-acquire' };
+        }
+      }
+    },
+    persistenceCoordinator: {},
+    quotaService: { assertTenant: () => {}, assertInputSize: () => {} },
+    quotaPolicy: { toJSON: () => ({}) },
+    tenantId: 'tenant-a',
+    userId: 'owner-a',
+    workspaceId: 'workspace-a',
+    maxInputChars: 1000,
+    ownerSessionAuthorizer: async sessionId => sessionId === principal.sessionId
+  });
+
+  await assert.rejects(
+    coordinator.resume('execution-principal-mismatch', {
+      ownerSessionContext: { sessionId: principal.sessionId },
+      persistencePrincipal: principal
+    }),
+    error => error.code === 'PERSISTENCE_PRINCIPAL_MISMATCH'
+  );
+
+  assert.equal(leaseAcquisitions, 0);
+  assert.equal(toolRuns, 0);
 });

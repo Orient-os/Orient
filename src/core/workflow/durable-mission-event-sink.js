@@ -37,7 +37,7 @@ class DurableMissionEventSink {
     };
   }
 
-  async append(instance, type, data = {}, { persist = true, workerPrincipal = null, persistencePrincipal = null, eventId = null, timestamp = null } = {}) {
+  async append(instance, type, data = {}, { persist = true, workerPrincipal = null, persistencePrincipal = null, userId = null, eventId = null, timestamp = null } = {}) {
     const event = this._event(instance, type, data, { eventId, timestamp });
     let persisted;
     try {
@@ -59,7 +59,8 @@ class DurableMissionEventSink {
       try {
         await this.workflowRepository.save(instance, instance.tenantId || this.tenantId, {
           ...(workerPrincipal ? { workerPrincipal } : {}),
-          ...(persistencePrincipal ? { persistencePrincipal } : {})
+          ...(persistencePrincipal ? { persistencePrincipal } : {}),
+          ...(userId ? { userId } : {})
         });
       } catch (error) {
         error.code = error.code || 'MISSION_STATE_PERSISTENCE_FAILED_AFTER_EVENT';

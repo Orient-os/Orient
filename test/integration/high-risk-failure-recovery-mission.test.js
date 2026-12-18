@@ -158,14 +158,14 @@ test('high-risk verification failure rolls back after a real approval and cannot
   const runtime = createRuntime(root, { approvalService: approvals, projectPolicy: { allowCommands: true, allowedCommands: ['node'] } });
   const { challenge, approval } = await approveChallenge(runtime, approvals, root);
 
-  const resumed = await runtime.resume(challenge.executionId, { approval });
+  const resumed = await runtime.resume(challenge.executionId, { approval }, null, testExecutionOptions(runtime).persistencePrincipal);
 
   assert.equal(resumed.resumed, true);
   assert.equal(resumed.result.status, 'failed');
   assert.equal(resumed.result.rollback.rolledBack, true);
   assert.equal(fs.readFileSync(manifestPath, 'utf8'), original);
 
-  const replay = await runtime.resume(challenge.executionId, { approval });
+  const replay = await runtime.resume(challenge.executionId, { approval }, null, testExecutionOptions(runtime).persistencePrincipal);
   assert.equal(replay.resumed, false);
   assert.equal(replay.reason, 'execution_already_terminal');
 
@@ -201,14 +201,14 @@ test('high-risk crash after side effect does not execute the side effect twice',
 
   const originalCheckpoint = runtime.checkpoint.bind(runtime);
   let crashInjected = false;
-  runtime.checkpoint = async (context, mode, reason) => {
+  runtime.checkpoint = async (context, mode, reason, persistencePrincipal) => {
     if (!crashInjected && reason === 'step_completed:plan-1:step-2') {
       crashInjected = true;
       throw Object.assign(new Error('simulated process crash after side effect'), {
         code: 'SIMULATED_PROCESS_CRASH'
       });
     }
-    return originalCheckpoint(context, mode, reason);
+    return originalCheckpoint(context, mode, reason, persistencePrincipal);
   };
 
   // A real process death cannot run the normal recovery handler. Make the
@@ -221,7 +221,7 @@ test('high-risk crash after side effect does not execute the side effect twice',
   };
 
   await assert.rejects(
-    runtime.resume(challenge.executionId, { approval }),
+    runtime.resume(challenge.executionId, { approval }, null, testExecutionOptions(runtime).persistencePrincipal),
     error => error && error.code === 'SIMULATED_PROCESS_CRASH'
   );
 
@@ -252,7 +252,7 @@ test('high-risk crash after side effect does not execute the side effect twice',
     return restartedExecute(name, input, context);
   };
 
-  const recovered = await runtime.resume(challenge.executionId);
+  const recovered = await runtime.resume(challenge.executionId, {}, null, testExecutionOptions(runtime).persistencePrincipal);
   assert.equal(recovered.resumed, true);
   assert.equal(recovered.execution.status, 'completed');
   assert.equal(executionCount, 1, 'restart must reuse the durable idempotency result, not repeat the side effect');
@@ -262,7 +262,7 @@ test('high-risk crash after side effect does not execute the side effect twice',
     'recovery should record that it reused the completed idempotency record'
   );
 
-  const terminal = await runtime.resume(challenge.executionId);
+  const terminal = await runtime.resume(challenge.executionId, {}, null, testExecutionOptions(runtime).persistencePrincipal);
   assert.equal(terminal.resumed, false);
   assert.equal(terminal.reason, 'execution_already_terminal');
   assert.equal(executionCount, 1);
@@ -310,11 +310,11 @@ test('concurrent resume attempts are serialized by the durable lease', async t =
   };
 
   try {
-    const firstResume = runtimeA.resume(challenge.executionId, { approval });
+    const firstResume = runtimeA.resume(challenge.executionId, { approval }, null, testExecutionOptions(runtimeA).persistencePrincipal);
     await entered;
 
     await assert.rejects(
-      runtimeB.resume(challenge.executionId, { approval }),
+      runtimeB.resume(challenge.executionId, { approval }, null, testExecutionOptions(runtimeB).persistencePrincipal),
       error => error?.code === 'CHECKPOINT_RESUME_LEASE_HELD'
     );
     assert.equal(sideEffectCount, 0, 'the blocked concurrent attempt must not reach tool execution');
@@ -325,7 +325,7 @@ test('concurrent resume attempts are serialized by the durable lease', async t =
     assert.equal(firstResult.execution.status, 'completed');
     assert.equal(sideEffectCount, 1, 'only the lease owner may execute the approved side effect');
 
-    const replay = await runtimeB.resume(challenge.executionId, { approval });
+    const replay = await runtimeB.resume(challenge.executionId, { approval }, null, testExecutionOptions(runtimeB).persistencePrincipal);
     assert.equal(replay.resumed, false);
     assert.equal(replay.reason, 'execution_already_terminal');
     assert.equal(sideEffectCount, 1);

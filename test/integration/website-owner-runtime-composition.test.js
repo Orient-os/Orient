@@ -26,6 +26,7 @@ const PolicyEngine = require('../../src/core/agent/policy/policy-engine');
 const AuthorizationService = require('../../src/core/agent/authorization/authorization-service');
 const ApprovalService = require('../../src/core/agent/approval/approval-service');
 const JsonPersistence = require('../../src/infrastructure/persistence/json-persistence');
+const verifiedJsonPersistenceCapabilities = require('../helpers/json-persistence-capabilities');
 const AgentService = require('../../src/application/agent/agent.service');
 const createAgentRoutes = require('../../src/interfaces/http/routes/agent.routes');
 
@@ -87,6 +88,7 @@ test('website owner session creates and reads a task through the real Runtime', 
     authorizationService,
     approvalService,
     persistence,
+    persistenceCapabilities: verifiedJsonPersistenceCapabilities(persistence),
     tenantId: 'website-runtime-test',
     userId: 'owner',
     agentRegistry,

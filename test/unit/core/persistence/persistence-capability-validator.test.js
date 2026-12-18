@@ -9,7 +9,8 @@ test('trusted JSON manifest resolves the required core contract', () => {
   const resolved = resolvePersistenceCapabilities({ adapter: 'json', profile: 'local' });
   assert.equal(resolved.contractVersion, '1.0.0');
   assert.ok(resolved.guarantees.includes('idempotency.terminal.protection'));
-  assert.equal(resolved.capabilities['approval.durable'].status, 'UNSUPPORTED');
+  assert.equal(resolved.capabilities['approval.durable'].status, 'SUPPORTED');
+  assert.equal(resolved.capabilities['approval.durable'].enabled, false);
   assert.equal(resolved.capabilities['execution.cancellation'].enabled, false);
 });
 
@@ -28,15 +29,36 @@ test('a profile-approved degraded capability can be explicitly enabled', () => {
   assert.equal(resolved.capabilities['workflow.ephemeral'].enabled, true);
 });
 
+test('JSON durable approvals are opt-in and declare immutable decision interfaces', () => {
+  const { MANIFESTS } = require('../../../../src/infrastructure/persistence/manifests/persistence-manifest-registry');
+  const declaration = MANIFESTS.json.capabilities['approval.durable'];
+  assert.equal(declaration.status, 'SUPPORTED');
+  assert.ok(declaration.guarantees.includes('approval.decision.atomicity'));
+  assert.deepEqual(declaration.interfaces, [
+    'approvals.findByExecution', 'approvals.findPending', 'approvals.save',
+    'approvals.findById', 'approvals.consume', 'approvals.recordDecision'
+  ]);
+  const resolved = resolvePersistenceCapabilities({
+    adapter: 'json',
+    profile: 'local',
+    enabledCapabilities: ['approval.durable']
+  });
+  assert.equal(resolved.capabilities['approval.durable'].enabled, true);
+  assert.ok(
+    resolved.capabilities['approval.durable']
+      .guaranteeEvidence['approval.decision.atomicity'].length > 0
+  );
+});
+
 test('unsupported optional capabilities cannot be enabled', () => {
   assert.throws(
     () => resolvePersistenceCapabilities({
       adapter: 'json',
       profile: 'local',
-      enabledCapabilities: ['approval.durable']
+      enabledCapabilities: ['execution.resumeLease']
     }),
     error => error.code === 'PERSISTENCE_CAPABILITY_MISSING' &&
-      error.capability === 'approval.durable'
+      error.capability === 'execution.resumeLease'
   );
 });
 

@@ -24,6 +24,10 @@ test('real Chromium owner first-run flow, dashboard runtime failure state, and p
   t.after(() => ownerContext.close());
   const ownerPage = await ownerContext.newPage();
 
+  await ownerPage.goto(baseUrl + '/runtime/pairing');
+  await ownerPage.getByText('سجّل دخول المالك لإدارة الاقتران.', { exact: true }).waitFor({ timeout: 5000 });
+  assert.equal(await ownerPage.locator('#create-code').isDisabled(), true);
+
   await ownerPage.goto(baseUrl + '/auth');
   await ownerPage.waitForFunction(() => { const image = document.querySelector('.brand-logo'); return image && image.complete && image.naturalWidth > 0; });
   assert.ok(await ownerPage.locator('.brand-logo').evaluate(image => image.naturalWidth > 0), 'auth page brand logo must load');
@@ -43,6 +47,10 @@ test('real Chromium owner first-run flow, dashboard runtime failure state, and p
 
   await ownerPage.getByRole('heading', { name: 'لوحة تحكم المالك' }).waitFor();
   await ownerPage.getByRole('heading', { name: 'اتصال محرك ORIENT' }).waitFor();
+
+  await ownerPage.goto(baseUrl + '/runtime/pairing');
+  await ownerPage.locator('#create-code').click();
+  await ownerPage.waitForFunction(() => /^\d{8}$/.test(document.getElementById('pairing-code')?.textContent || ''));
 
   const ownerDashboardResponse = await ownerPage.goto(baseUrl + '/owner');
   assert.match(ownerDashboardResponse.headers()['content-security-policy'] || '', /img-src 'self'/);

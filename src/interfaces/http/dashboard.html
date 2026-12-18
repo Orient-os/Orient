@@ -97,6 +97,15 @@ body{background:radial-gradient(ellipse at 50% -18%,#1b3c61 0,transparent 44%),r
 <script>
 (() => {
  const $ = id => document.getElementById(id);
+
+ async function mutationHeaders(){
+  const response = await fetch('/owner/session', {cache:'no-store',credentials:'same-origin'});
+  if (!response.ok) throw new Error('يلزم تسجيل دخول المالك.');
+  const { csrfToken } = await response.json();
+  if (!csrfToken) throw new Error('تعذر التحقق من جلسة المالك.');
+  return {'Content-Type':'application/json','Accept':'application/json','X-ORIENT-CSRF':csrfToken};
+ }
+
  const coreState = $('heroCoreState');
  document.querySelectorAll('[data-view]').forEach(button => button.addEventListener('click', () => {
   document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('active', b === button));
@@ -159,7 +168,7 @@ body{background:radial-gradient(ellipse at 50% -18%,#1b3c61 0,transparent 44%),r
   if (submit) submit.disabled = true;
   output.textContent = 'جارٍ إرسال المهمة إلى الخادم…';
   try {
-   const response = await fetch('/agent', {method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify({input})});
+   const response = await fetch('/agent', {method:'POST',headers:await mutationHeaders(),body:JSON.stringify({input})});
    const body = await response.text();
    let parsed; try { parsed = JSON.parse(body); } catch { parsed = body; }
    if (!response.ok) throw new Error(typeof parsed === 'string' ? parsed : JSON.stringify(parsed,null,2));
@@ -298,7 +307,7 @@ body{background:radial-gradient(ellipse at 50% -18%,#1b3c61 0,transparent 44%),r
       cancel.disabled = true;
       state.textContent = 'جارٍ إرسال طلب الإلغاء إلى الـ Runtime…';
       try {
-       const response = await fetch('/executions/' + encodeURIComponent(item.executionId) + '/cancel', {method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify({reason:'Cancellation requested from ORIENT dashboard'})});
+       const response = await fetch('/executions/' + encodeURIComponent(item.executionId) + '/cancel', {method:'POST',headers:await mutationHeaders(),body:JSON.stringify({reason:'Cancellation requested from ORIENT dashboard'})});
        const body = await response.text();
        let parsed; try { parsed = JSON.parse(body); } catch { parsed = body; }
        if (!response.ok) throw new Error(typeof parsed === 'string' ? parsed : JSON.stringify(parsed));
@@ -343,7 +352,7 @@ body{background:radial-gradient(ellipse at 50% -18%,#1b3c61 0,transparent 44%),r
      approve.disabled = true;
      state.textContent = 'جارٍ إرسال الموافقة إلى الـ Runtime…';
      try {
-      const result = await fetch('/executions/' + encodeURIComponent(item.executionId) + '/resume', {method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify({approval:{approvalId:item.approvalId}})});
+      const result = await fetch('/executions/' + encodeURIComponent(item.executionId) + '/resume', {method:'POST',headers:await mutationHeaders(),body:JSON.stringify({approval:{approvalId:item.approvalId}})});
       const textBody = await result.text();
       let parsed; try { parsed = JSON.parse(textBody); } catch { parsed = textBody; }
       if (!result.ok) throw new Error(typeof parsed === 'string' ? parsed : JSON.stringify(parsed));

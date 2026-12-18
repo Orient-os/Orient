@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { URL } = require('node:url');
+const isSameOrigin = require('./src/interfaces/http/same-origin');
 
 const ROOT = __dirname;
 const WEB_ROOT = path.join(ROOT, 'website');
@@ -218,15 +219,6 @@ function createOwnerServer(options = {}) {
     return COOKIE + '=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' + secure;
   }
 
-  function checkOrigin(req) {
-    const origin = req.headers.origin;
-    if (!origin) return true;
-    try {
-      const parsed = new URL(origin);
-      return parsed.host === req.headers.host && (parsed.protocol === 'http:' || parsed.protocol === 'https:');
-    } catch { return false; }
-  }
-
   const handler = async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
@@ -244,7 +236,7 @@ function createOwnerServer(options = {}) {
     }
 
     if (req.method === 'POST' && url.pathname.startsWith('/api/auth/')) {
-      if (!checkOrigin(req)) return sendJson(res, 403, { error: 'Request origin rejected' });
+      if (!isSameOrigin(req)) return sendJson(res, 403, { error: 'Request origin rejected' });
       const authAttempt = attempts.get(ip) || { count: 0, until: 0 };
       if (authAttempt.until > Date.now() && authAttempt.count >= 10) return sendJson(res, 429, { error: 'Too many login attempts. Wait 15 minutes.' }, { 'Retry-After': String(Math.ceil((authAttempt.until - Date.now()) / 1000)) });
       let body;
@@ -346,11 +338,11 @@ function createOwnerServer(options = {}) {
     if (req.method === 'PATCH' && /^\/api\/owner\/users\/[0-9a-f-]{36}$/i.test(url.pathname)) {
       const session = sessionFor(req);
       if (!session) return sendJson(res, 401, { error: 'Owner authentication required' });
-      if (identity && (!checkOrigin(req) || !identity.verifyCsrf(session, req.headers['x-orient-csrf']))) {
+      if (identity && (!isSameOrigin(req) || !identity.verifyCsrf(session, req.headers['x-orient-csrf']))) {
         return sendJson(res, 403, { error: 'Owner CSRF validation failed', code: 'OWNER_CSRF_REJECTED' });
       }
       if (ownerPasswordChangeRequired()) return sendJson(res, 403, { error: 'Password change required' });
-      if (!checkOrigin(req)) return sendJson(res, 403, { error: 'Request origin rejected' });
+      if (!isSameOrigin(req)) return sendJson(res, 403, { error: 'Request origin rejected' });
       let body;
       try { body = await readJsonBody(req); }
       catch (error) { return sendJson(res, error.statusCode || 400, { error: error.message }); }
@@ -388,7 +380,7 @@ function createOwnerServer(options = {}) {
     }
 
     if (req.method === 'POST' && url.pathname.startsWith('/api/owner/')) {
-      if (!checkOrigin(req)) return sendJson(res, 403, { error: 'Request origin rejected' });
+      if (!isSameOrigin(req)) return sendJson(res, 403, { error: 'Request origin rejected' });
       const attempt = attempts.get(ip) || { count: 0, until: 0 };
       if (attempt.until > Date.now() && attempt.count >= 10) {
         return sendJson(res, 429, { error: 'Too many attempts. Wait 15 minutes.' }, { 'Retry-After': String(Math.ceil((attempt.until - Date.now()) / 1000)) });
@@ -458,7 +450,7 @@ function createOwnerServer(options = {}) {
         const session = sessionFor(req);
         if (!session) return sendJson(res, 401, { error: 'Authentication required' });
         if (identity) {
-          if (!checkOrigin(req) || !identity.verifyCsrf(session, req.headers['x-orient-csrf'])) {
+          if (!isSameOrigin(req) || !identity.verifyCsrf(session, req.headers['x-orient-csrf'])) {
             return sendJson(res, 403, { error: 'Owner CSRF validation failed', code: 'OWNER_CSRF_REJECTED' });
           }
           const result = await identity.changePassword({
@@ -498,7 +490,7 @@ function createOwnerServer(options = {}) {
         const session = sessionFor(req);
         if (identity) {
           if (!session) return sendJson(res, 401, { error: 'Authentication required' });
-          if (!checkOrigin(req) || !identity.verifyCsrf(session, req.headers['x-orient-csrf'])) {
+          if (!isSameOrigin(req) || !identity.verifyCsrf(session, req.headers['x-orient-csrf'])) {
             return sendJson(res, 403, { error: 'Owner CSRF validation failed', code: 'OWNER_CSRF_REJECTED' });
           }
           identity.logout(session.token);

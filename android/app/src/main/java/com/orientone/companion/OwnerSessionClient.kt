@@ -155,7 +155,8 @@ internal class OwnerSessionClient(
         val response = request(
             method = "POST",
             path = "/agent",
-            body = JSONObject().put("input", clean).toString()
+            body = JSONObject().put("input", clean).toString(),
+            includeCsrf = true
         )
         prettyJson(response.body)
     }

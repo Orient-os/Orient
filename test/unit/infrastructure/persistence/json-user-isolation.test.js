@@ -104,3 +104,46 @@ test('unowned legacy rows are retained and conflicting rows fail closed', { skip
   assert.equal(retained.length, 2);
   assert.equal(retained[0].userId, undefined);
 });
+
+test('JSON adapter rejects a tenant mismatch for the same user principal', { skip: !POSIX_SAFE_JSON }, async () => {
+  const f = fixture();
+  const sameUserOtherTenant = createPersistencePrincipal({
+    tenantId: 'tenant-b', userId: 'user-a', role: 'user', sessionId: 'session-b'
+  });
+  const execution = {
+    executionId: 'tenant-mismatch',
+    tenantId: 'tenant-a',
+    userId: 'user-a',
+    metadata: { tenantId: 'tenant-a', userId: 'user-a' }
+  };
+
+  assert.throws(
+    () => f.executions.insert(execution, {
+      tenantId: 'tenant-a',
+      persistencePrincipal: sameUserOtherTenant
+    }),
+    error => error.code === 'TENANT_PERSISTENCE_MISMATCH'
+  );
+  assert.throws(
+    () => f.events.append({
+      id: 'tenant-mismatch-event',
+      data: { tenantId: 'tenant-a', userId: 'user-a' }
+    }, {
+      tenantId: 'tenant-a',
+      persistencePrincipal: sameUserOtherTenant
+    }),
+    error => error.code === 'TENANT_PERSISTENCE_MISMATCH'
+  );
+  await assert.rejects(
+    f.approvals.save({
+      approvalId: 'tenant-mismatch-approval',
+      executionId: 'tenant-mismatch',
+      tenantId: 'tenant-a',
+      userId: 'user-a'
+    }, {
+      tenantId: 'tenant-a',
+      persistencePrincipal: sameUserOtherTenant
+    }),
+    error => error.code === 'TENANT_PERSISTENCE_MISMATCH'
+  );
+});

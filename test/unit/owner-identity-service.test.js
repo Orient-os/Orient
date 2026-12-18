@@ -518,3 +518,19 @@ test('owner lockout key collision is preserved and not removed by a losing initi
   assert.equal(reserved, true);
   assert.equal(fs.readFileSync(keyFile, 'utf8'), 'owned by another writer');
 });
+
+test('owner identity keeps a stored email when no replacement is configured', t => {
+  const { stateFile } = fixture(t);
+  const previous = process.env.ORIENT_OWNER_EMAIL;
+  delete process.env.ORIENT_OWNER_EMAIL;
+  t.after(() => {
+    if (previous !== undefined) process.env.ORIENT_OWNER_EMAIL = previous;
+  });
+  new OwnerIdentityService({
+    stateFile,
+    ownerEmail: 'configured-owner@example.org',
+    bootstrapPassword: 'temporary-owner-fixture-password'
+  });
+  const resumed = new OwnerIdentityService({ stateFile });
+  assert.equal(resumed.status().email, 'configured-owner@example.org');
+});

@@ -50,3 +50,17 @@ test("owner console documentation uses a neutral example identity", () => {
     `owner console docs must not embed a personal email address; found: ${nonNeutral.join(", ")}`
   );
 });
+
+
+test("owner composition, identity defaults, and Android fixtures use only neutral email addresses", () => {
+  const files = [
+    "app.js",
+    "src/core/security/owner-identity-service.js",
+    "android/app/src/test/java/com/orientone/companion/OwnerSessionClientTest.kt"
+  ];
+  for (const file of files) {
+    const source = fs.readFileSync(path.join(root, file), "utf8");
+    const nonNeutral = emailsIn(source).filter(address => !NEUTRAL_EXAMPLE_DOMAIN.test(address));
+    assert.equal(nonNeutral.length, 0, `${file} must not contain a personal email address`);
+  }
+});

@@ -171,10 +171,18 @@ test('SIGKILL during SQLite deletion resumes, compacts free pages and preserves 
     const Ledger = require(process.argv[3]);
     require(process.argv[2]).deleteUserData({
       ...options, actionAudit: new Ledger(process.argv[4]),
-      afterWrite() { process.kill(process.pid, 'SIGKILL'); }
+      afterWrite(store) {
+        if (store === 'database') process.kill(process.pid, 'SIGKILL');
+      }
     }).catch(error => { console.error(error.code); process.exitCode = 1; });
   `, JSON.stringify(options), deletion, ledgerPath, site.actionAudit.file], { timeout: 10_000, encoding: 'utf8' });
   assert.equal(child.signal, 'SIGKILL', child.stderr);
+  const { DatabaseSync } = require('node:sqlite');
+  const interrupted = new DatabaseSync(filePath, { readOnly: true });
+  try {
+    assert.deepEqual(interrupted.prepare('SELECT execution_id FROM executions ORDER BY execution_id')
+      .all().map(row => row.execution_id), ['a', 'b']);
+  } finally { interrupted.close(); }
   await assert.rejects(run({ ...site, ...authorize, resume: true }), { code: 'BACKUP_MAINTENANCE_LOCK_STALE' });
   const { recoverMaintenanceLock } = require('../../../src/infrastructure/backup/maintenance-lock');
   recoverMaintenanceLock({ repoRoot, confirmation: 'RECOVER-ORIENT-MAINTENANCE-LOCK', reason: 'fixture crash' });

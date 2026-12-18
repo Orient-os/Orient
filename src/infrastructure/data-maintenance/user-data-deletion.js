@@ -178,6 +178,7 @@ async function deleteUserData({
     let maintenance = null;
     if (database) {
       await database.remove(databaseRows);
+      await afterWrite?.('database');
       if ((await database.collect()).some(row => row.count !== 0)) {
         fail('DATA_DELETE_VERIFICATION_FAILED', 'Database rows remained in the selected scope');
       }

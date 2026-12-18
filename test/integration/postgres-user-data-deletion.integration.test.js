@@ -43,7 +43,11 @@ test('PostgreSQL tenant deletion verifies its isolated scope and installation de
   };
   await assert.rejects(deleteUserData({
     ...options,
-    afterWrite() { throw Object.assign(new Error('interrupted before PostgreSQL commit'), { code: 'TEST_INTERRUPTED' }); }
+    afterWrite(store) {
+      if (store === 'database') {
+        throw Object.assign(new Error('interrupted before PostgreSQL commit'), { code: 'TEST_INTERRUPTED' });
+      }
+    }
   }), { code: 'TEST_INTERRUPTED' });
   const before = new Pool({ connectionString: target.toString() });
   try {

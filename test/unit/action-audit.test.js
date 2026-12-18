@@ -9,6 +9,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { randomUUID } = require('node:crypto');
 const ToolRegistry = require('../../src/core/tools/tool.registry');
+const RetryPolicy = require('../../src/core/execution/policy/retry-policy');
 const ApprovalService = require('../../src/core/agent/approval/approval-service');
 const { applyEventDataPolicy } = require('../../src/core/security/event-data-policy');
 const MissionEventProjection = require('../../src/core/workflow/mission-event-projection');
@@ -177,4 +178,15 @@ test('a final audit write failure cannot turn a completed mutation into a retrya
   assert.equal(await registry.execute('project.write'), 1);
   await assert.rejects(() => registry.execute('project.write'), { code: 'ACTION_AUDIT_UNAVAILABLE' });
   assert.equal(executed, 1);
+});
+
+
+test('audit unavailability is a hard stop for retryable, idempotent high-risk actions', () => {
+  const error = Object.assign(new Error('Action audit is unavailable'), {
+    code: 'ACTION_AUDIT_UNAVAILABLE', status: 503
+  });
+  const retry = new RetryPolicy({ maxAttempts: 2 });
+  assert.equal(retry.canRetry({
+    attempt: 1, error, tool: { effects: 'local_mutation', idempotency: 'idempotent', retryable: true }
+  }).allowed, false);
 });

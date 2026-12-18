@@ -1,8 +1,8 @@
-# ORIENT ONE Android Companion
+# ORIENT Android Companion
 
 **Status: authenticated local runtime client implemented; device capability adapters remain disabled.**
 
-This Kotlin/Jetpack Compose app connects to an ORIENT ONE service running on the same Android device, typically from Termux. It supports owner login, task submission through the canonical runtime, and execution-history refresh. It does not pretend that unimplemented search, file, phone, contact, notification, or microphone tools are available.
+This Kotlin/Jetpack Compose app connects to an ORIENT service running on the same Android device, typically from Termux. It supports owner login, task submission through the canonical runtime, and execution-history refresh. It does not pretend that unimplemented search, file, phone, contact, notification, or microphone tools are available.
 
 ## Toolchain
 

@@ -54,7 +54,7 @@ class OrientRuntime {
           requestId,
           type: 'response',
           message:
-            'ORIENT ONE فهم الطلب، لكن لا توجد أداة مناسبة لتنفيذه حاليًا.',
+            'ORIENT فهم الطلب، لكن لا توجد أداة مناسبة لتنفيذه حاليًا.',
           execution: context.snapshot()
         };
       }

@@ -763,7 +763,7 @@ test('project modifier creates a file inside the allowed workspace', async () =>
   const result =
     await modifier.createFile({
       path: filePath,
-      content: 'ORIENT ONE'
+      content: 'ORIENT'
     });
 
   assert.equal(
@@ -778,7 +778,7 @@ test('project modifier creates a file inside the allowed workspace', async () =>
 
   assert.equal(
     await workspace.readText(filePath),
-    'ORIENT ONE'
+    'ORIENT'
   );
 });
 
@@ -1478,7 +1478,7 @@ test(
       await fs.mkdtemp(
         path.join(
           os.tmpdir(),
-          'orient-one-remove-'
+          'orient-remove-'
         )
       );
 
@@ -1524,7 +1524,7 @@ test(
       await fs.mkdtemp(
         path.join(
           os.tmpdir(),
-          'orient-one-remove-denied-'
+          'orient-remove-denied-'
         )
       );
 
@@ -1796,7 +1796,7 @@ test(
       await fs.mkdtemp(
         path.join(
           os.tmpdir(),
-          'orient-one-builder-execute-'
+          'orient-builder-execute-'
         )
       );
 
@@ -1821,7 +1821,7 @@ test(
             {
               action: 'create',
               path: 'result.txt',
-              content: 'ORIENT ONE'
+              content: 'ORIENT'
             }
           ]
         },
@@ -1861,7 +1861,7 @@ test(
         path.join(root, 'result.txt'),
         'utf8'
       ),
-      'ORIENT ONE'
+      'ORIENT'
     );
 
     await fs.rm(root, {
@@ -1878,7 +1878,7 @@ test(
       await fs.mkdtemp(
         path.join(
           os.tmpdir(),
-          'orient-one-builder-fail-'
+          'orient-builder-fail-'
         )
       );
 
@@ -1900,7 +1900,7 @@ test(
             {
               action: 'create',
               path: 'result.txt',
-              content: 'ORIENT ONE'
+              content: 'ORIENT'
             }
           ]
         },
@@ -2189,7 +2189,7 @@ test(
       await fs.mkdtemp(
         path.join(
           os.tmpdir(),
-          'orient-one-builder-implement-'
+          'orient-builder-implement-'
         )
       );
 

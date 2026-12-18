@@ -19,7 +19,7 @@ secrets/
 .orient-data/
 data/
 memories.json
-orient-one/
+orient/
 *.sqlite
 *.sqlite-*
 *.db
@@ -35,7 +35,7 @@ orient-one/
 *.backup*
 *.pre-*
 *.old
-ORIENT-ONE-AUDIT-PACKAGE*.md
+ORIENT-AUDIT-PACKAGE*.md
 
 # Generated public site
 /dist-pages/

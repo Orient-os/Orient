@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "com.orientone.companion"
+    namespace = "com.orient.companion"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.orientone.companion"
+        applicationId = "com.orient.companion"
         minSdk = 26
         targetSdk = 36
         versionCode = 1

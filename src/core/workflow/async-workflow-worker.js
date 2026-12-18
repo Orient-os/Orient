@@ -6,7 +6,7 @@ class AsyncWorkflowWorker{
  }
  async tick(){
   if(this.workerRegistry?.register){
-   await this.workerRegistry.register({workerId:this.workerId,tenantId:this.tenantId,heartbeatAt:new Date(this.now()).toISOString(),expiresAt:new Date(this.now()+this.workerLeaseMs).toISOString(),status:'READY',capabilities:this.capabilities,metadata:{workerRuntime:'orient-one'}},this.tenantId,{workerPrincipal:this.workerPrincipal});
+   await this.workerRegistry.register({workerId:this.workerId,tenantId:this.tenantId,heartbeatAt:new Date(this.now()).toISOString(),expiresAt:new Date(this.now()+this.workerLeaseMs).toISOString(),status:'READY',capabilities:this.capabilities,metadata:{workerRuntime:'orient'}},this.tenantId,{workerPrincipal:this.workerPrincipal});
   }
   const lease=await this.scheduler.leaseAsync(this.workerId,this.capabilities||[],this.workerPrincipal);if(!lease)return null;
   const instance=lease.instance;this.currentWorkerPrincipal=lease.workerPrincipal||this.workerPrincipal;let leaseLost=false;let workerHeartbeatError=null;let workerHeartbeat=null;

@@ -11,7 +11,7 @@ This document separates repository/CI evidence from physical-device evidence. A 
 - Android source tree was built by Strict CI for PR head `2431c78fa95c19580adfc19acc8cc65c962ea2a0`, whose changes were merged by squash.
 - CI run: [Strict CI #2163](https://github.com/Orient-os/Orient/actions/runs/38656583096)
 - CI Android job: **Android Companion (Gradle 9.6 / JDK 17)** — passed.
-- Artifact: `orient-one-android-debug-apk`, 11,240,178 bytes, SHA-256 digest reported by GitHub for the artifact archive: `57544bebc26b28c4dca385f5acc9d43e10d9e3c599a1434a3b27418937bc6dc9`.
+- Artifact: `orient-android-debug-apk`, 11,240,178 bytes, SHA-256 digest reported by GitHub for the artifact archive: `57544bebc26b28c4dca385f5acc9d43e10d9e3c599a1434a3b27418937bc6dc9`.
 - Artifact archive expires **2026-10-21**. Download it from the linked Actions run's **Artifacts** section. The archive digest identifies the ZIP artifact, not the APK file inside it.
 - This is a **debug candidate**, not a signed production release. Do not distribute it as a stable public release.
 
@@ -29,7 +29,7 @@ This document separates repository/CI evidence from physical-device evidence. A 
 2. Obtain the exact repository commit under test in Termux, then run `npm ci`. Use Node.js 22 or 24, consistent with CI.
 3. On a first local bootstrap only, set `ORIENT_OWNER_BOOTSTRAP_PASSWORD` to a unique strong local password (at least 15 characters) and start the server with `npm start`. Keep that value only in the local Termux shell; do not commit it or send it in chat.
 4. Confirm the server responds locally at `http://127.0.0.1:8080` and complete the owner setup/password-rotation flow in the local browser if required.
-5. Download `orient-one-android-debug-apk` from the Actions run above, extract the APK, and calculate the APK file's own SHA-256 locally (for example, `sha256sum app-debug.apk`). Record that value; do not substitute the ZIP digest above.
+5. Download `orient-android-debug-apk` from the Actions run above, extract the APK, and calculate the APK file's own SHA-256 locally (for example, `sha256sum app-debug.apk`). Record that value; do not substitute the ZIP digest above.
 6. Install the APK using Android's package installer. If Android asks permission to install from that source, grant it only for the trusted download flow and revoke it afterward if appropriate.
 
 ## Required physical-device test cases

@@ -35,7 +35,7 @@ function render(language, page, siteUrl) {
   };
   const canonical = (lang, id) => new URL(relativeToRoot(route(lang, id)), siteUrl).href;
   const link = (id) => `<a href="${relative(id)}"${page === id ? ' aria-current="page"' : ''}>${navigation[id]}</a>`;
-  const title = info.title + ' | ORIENT ONE';
+  const title = info.title + ' | ORIENT';
   const projectLink = (url, caption) => `<a class="text-link" href="${url}">${caption}</a>`;
   const diagram = strings.home.diagram;
   const footerNav = ['about', 'install', 'contact', 'reports', 'privacy', 'terms'].map(link).join('');
@@ -93,12 +93,12 @@ function render(language, page, siteUrl) {
   <link rel="alternate" hreflang="ar" href="${canonical('ar', page)}">
   <link rel="alternate" hreflang="x-default" href="${canonical('en', page)}">
   <meta property="og:type" content="website">
-  <meta property="og:site_name" content="ORIENT ONE">
+  <meta property="og:site_name" content="ORIENT">
   <meta property="og:title" content="${escape(title)}">
   <meta property="og:description" content="${escape(info.description)}">
   <meta property="og:url" content="${canonical(language, page)}">
   <meta property="og:image" content="${new URL('assets/social.png', siteUrl).href}">
-  <meta property="og:image:alt" content="ORIENT ONE">
+  <meta property="og:image:alt" content="ORIENT">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <link rel="icon" type="image/svg+xml" href="${prefix}assets/orient-logo.svg">
@@ -108,7 +108,7 @@ function render(language, page, siteUrl) {
   <a class="skip" href="#content">${labels.skip}</a>
   <header class="site-header">
     <div class="shell bar">
-      <a class="brand" href="${relative('home')}" aria-label="ORIENT ONE"><img src="${prefix}assets/orient-logo.svg" width="34" height="34" alt=""><bdi>ORIENT <strong>ONE</strong></bdi></a>
+      <a class="brand" href="${relative('home')}" aria-label="ORIENT"><img src="${prefix}assets/orient-logo.svg" width="34" height="34" alt=""><bdi>ORIENT</bdi></a>
       <nav aria-label="${labels.nav}">${['about', 'install', 'contact'].map(link).join('')}</nav>
       <a class="language" lang="${other}" hreflang="${other}" href="${relative(page, other)}">${other === 'ar' ? 'العربية' : 'English'}</a>
     </div>
@@ -135,7 +135,7 @@ function renderNotFound(siteUrl) {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
   <base href="${escape(siteUrl.href)}">
-  <title>Page not found | ORIENT ONE</title>
+  <title>Page not found | ORIENT</title>
   <style>
     html { color-scheme: dark; background: #141616; color: #f0f2ed; font-family: system-ui, sans-serif; }
     main { max-width: 34rem; margin: 12vh auto; padding: 1.75rem; border: 1px solid #343a37; }

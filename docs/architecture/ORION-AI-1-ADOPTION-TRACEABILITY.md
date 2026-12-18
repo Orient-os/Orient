@@ -1,7 +1,7 @@
 # Orion-AI-1 / Orioncv Adoption and Source Audit
 
 **Status:** architecture contract mapped; related public historical repository inspected; no upstream implementation code imported  
-**Target:** ORIENT ONE architecture on `main`, reviewed 2026-10-12  
+**Target:** ORIENT architecture on `main`, reviewed 2026-10-12\
 **References:**  
 - Architecture contract: `Orion-AI-1`
 - Related historical application repository: `Orioncv`
@@ -16,7 +16,7 @@ The public `Orion-AI-1` repository currently contains only three tracked files o
 
 - `README.md`
 - `AGENT.md`
-- `docs/RFC-001-orient-one-v0.1.md`
+- `docs/RFC-001-orient-v0.1.md`
 
 It has no executable application source, test suite, package manifest, or runtime to port. The README says the complete implementation tree still needs to be pushed. This repository is an architectural reference, not a source-code donor.
 

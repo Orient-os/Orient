@@ -1,4 +1,4 @@
-# ORIENT ONE — External Architecture Deep-Dive V1
+# ORIENT — External Architecture Deep-Dive V1
 
 ## Status
 
@@ -6,7 +6,7 @@ IMPLEMENTED AS AN ARCHITECTURE INPUT — no external framework is adopted as a r
 
 ## Scope
 
-This review studied five projects against the current ORIENT ONE architecture:
+This review studied five projects against the current ORIENT architecture:
 
 1. ZeroClaw
 2. OpenClaw
@@ -14,7 +14,7 @@ This review studied five projects against the current ORIENT ONE architecture:
 4. Mem0
 5. Anthropic Sandbox Runtime
 
-The objective is to extract high-value patterns without replacing ORIENT ONE's canonical runtime.
+The objective is to extract high-value patterns without replacing ORIENT's canonical runtime.
 
 ## Decisions
 
@@ -88,7 +88,7 @@ We do NOT adopt:
 
 External projects are references and sources of proven patterns, not ownership authorities.
 
-ORIENT ONE remains the source of truth for:
+ORIENT remains the source of truth for:
 
 Runtime -> Policy -> Authorization -> Tool -> Execution -> Evaluation -> Memory -> Trace
 

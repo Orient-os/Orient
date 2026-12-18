@@ -1,4 +1,4 @@
-# Open-Source Reference Audit for ORIENT ONE
+# Open-Source Reference Audit for ORIENT
 
 **Review date:** 2026-10-09  
 **Scope:** Architecture and security fit assessment of five upstream repositories.  
@@ -6,7 +6,7 @@
 
 ## Executive decision
 
-Do **not** replace ORIENT ONE's runtime or copy any repository wholesale. Use the five projects as targeted references, with a small, evidence-driven adoption plan:
+Do **not** replace ORIENT's runtime or copy any repository wholesale. Use the five projects as targeted references, with a small, evidence-driven adoption plan:
 
 1. **Immediate security reference:** Anthropic Sandbox Runtime (SRT), to compare filesystem/network policy composition and fail-closed configuration behavior against ORIENT's existing Bubblewrap + systemd/cgroup execution boundary.
 2. **Immediate reliability reference:** Mem0 and Letta, for memory retrieval/evaluation ideas only after the existing JSON-memory concurrency/data-integrity issue is resolved.
@@ -17,7 +17,7 @@ No dependency should be added until a separate proposal includes a concrete ORIE
 
 ## ORIENT baseline observed
 
-- package.json identifies ORIENT ONE as CommonJS, Node.js >=20, version 0.9.0; the current dependency list contains pg. The main test command is node --test.
+- package.json identifies ORIENT as CommonJS, Node.js >=20, version 0.9.0; the current dependency list contains pg. The main test command is node --test.
 - Project Builder uses Bubblewrap as a mandatory Linux isolation boundary and launches it through a transient systemd user service with cgroup/resource-limit enforcement. The code explicitly refuses an unsandboxed fallback and refuses non-Linux execution.
 - Project Builder resource quotas are proposed in open PR #114. Its latest Strict CI run (#1458) passed all six jobs, but no independent review is recorded and the PR remains unmerged; this audit does not authorize merging it.
 - The original JSON-memory check-then-create race tracked by issue #115 is addressed by the candidate changes in open PR #117: temporary-file initialization with atomic no-clobber publication, locked migration re-read, and multi-process stress tests. Strict CI #1460 passed all six jobs, but the PR remains unmerged and has no independent review. Treat the fix as proposed, not as part of main.

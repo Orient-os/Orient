@@ -1,4 +1,4 @@
-# ORIENT ONE Capability Matrix
+# ORIENT Capability Matrix
 
 **Purpose:** separate working code from verified product behavior. This matrix is deliberately conservative and must be updated when evidence changes.
 
@@ -6,7 +6,7 @@
 
 - **Implemented and verified** — relevant source exists and an automated test or CI job exercises the stated behavior. This does not imply exhaustive assurance.
 - **Implemented but unverified end to end** — source exists, but this review did not find a complete reproducible user-facing proof for the capability.
-- **Planned** — not demonstrated as a working capability in the current ORIENT ONE repository baseline.
+- **Planned** — not demonstrated as a working capability in the current ORIENT repository baseline.
 
 ## Current matrix
 

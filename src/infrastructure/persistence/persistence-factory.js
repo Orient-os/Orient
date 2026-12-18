@@ -92,7 +92,7 @@ function createPersistence(config) {
       max: config.databasePoolMax,
       idleTimeoutMillis: config.databaseIdleTimeoutMs,
       connectionTimeoutMillis: config.databaseConnectionTimeoutMs,
-      application_name: 'orient-one'
+      application_name: 'orient'
     });
     adapter = new PostgresPersistence({ pool });
   } catch (error) {

@@ -1,4 +1,4 @@
-# ORIENT ONE
+# ORIENT
 # AGENT — ENGINEERING CONSTITUTION
 # PART 2 / 2
 # Version 2.0
@@ -351,7 +351,7 @@ Avoid changes that only increase code volume.
 
 ## 66. MATURITY MODEL
 
-ORIENT ONE evolves through:
+ORIENT evolves through:
 
 LEVEL 0 — Reactive Software
 LEVEL 1 — Tool-Using Agent
@@ -448,7 +448,7 @@ Never convert uncertainty into false confidence.
 
 ## 72. RESOURCE AWARENESS
 
-ORIENT ONE currently operates under limited resources.
+ORIENT currently operates under limited resources.
 
 Account for:
 
@@ -564,7 +564,7 @@ Use lightweight Architecture Decision Records when appropriate.
 
 ## 79. FUTURE MULTI-AGENT ARCHITECTURE
 
-ORIENT ONE may eventually contain specialized agents such as:
+ORIENT may eventually contain specialized agents such as:
 
 - planner
 - researcher
@@ -599,7 +599,7 @@ Do not prematurely deploy distributed infrastructure.
 
 ## 81. CURRENT ARCHITECTURAL GAPS
 
-When auditing ORIENT ONE, actively look for:
+When auditing ORIENT, actively look for:
 
 - duplicated orchestration
 - incomplete retry behavior
@@ -768,7 +768,7 @@ LEARN.
 
 ## 89. FINAL PRINCIPLE
 
-ORIENT ONE must not merely become better at answering questions.
+ORIENT must not merely become better at answering questions.
 
 It must become better at solving problems.
 
@@ -782,7 +782,7 @@ UNDERSTAND BETTER
 -> LEARN FROM RESULTS
 -> BECOME MORE USEFUL
 
-ORIENT ONE is a Personal AI Operating System in evolution.
+ORIENT is a Personal AI Operating System in evolution.
 
 Build it accordingly.
 

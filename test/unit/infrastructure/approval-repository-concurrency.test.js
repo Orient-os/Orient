@@ -6,9 +6,8 @@ const path = require('path');
 const { spawn } = require('child_process');
 
 const { principalizedRepository } = require('../../helpers/json-persistence-principal');
-const ApprovalRepository = principalizedRepository(
-  require('../../../src/infrastructure/persistence/json/approval.repository')
-);
+const JsonApprovalRepository = require('../../../src/infrastructure/persistence/json/approval.repository');
+const ApprovalRepository = principalizedRepository(JsonApprovalRepository);
 
 test('durable approval consume is atomic across processes', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-approvals-'));
@@ -57,7 +56,7 @@ test('JsonPersistence provisions durable approvals', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-json-persistence-'));
   const persistence = new JsonPersistence({ rootDir: dir });
 
-  assert.ok(persistence.approvals instanceof ApprovalRepository);
+  assert.ok(persistence.approvals instanceof JsonApprovalRepository);
   assert.equal(fs.existsSync(path.join(dir, 'approvals.json')), true);
 
   fs.rmSync(dir, { recursive: true, force: true });

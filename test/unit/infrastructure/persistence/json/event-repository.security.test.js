@@ -121,8 +121,8 @@ test('event reads preserve operational filesystem errors', t => {
 test('event writes use unique exclusive temporary files and preserve append behavior', t => {
   const f = fixture(t);
   const repository = f.create();
-  repository.append({ id: 'event-one', type: 'test.created' }, { tenantId: 'tenant-a' });
-  repository.append({ id: 'event-two', type: 'test.updated' }, { tenantId: 'tenant-a' });
+  repository.append({ id: 'event-one', type: 'test.created', data: { userId: 'user-a' } }, { tenantId: 'tenant-a' });
+  repository.append({ id: 'event-two', type: 'test.updated', data: { userId: 'user-a' } }, { tenantId: 'tenant-a' });
   assert.deepEqual(repository.findAll({ tenantId: 'tenant-a' }).map(event => event.id), ['event-one', 'event-two']);
   assert.deepEqual(fs.readdirSync(f.root).filter(name => name.includes('.tmp.')), []);
 });
@@ -736,13 +736,13 @@ test('directory fsync failure after rename preserves the committed event for saf
   };
   try {
     assert.throws(
-      () => repository.append({ id: 'durability-uncertain-event', type: 'test.created' }),
+      () => repository.append({ id: 'durability-uncertain-event', type: 'test.created', data: { userId: 'user-a' } }),
       error => error === expected && error.durabilityUncertain === true
     );
   } finally {
     fs.fsyncSync = originalFsyncSync;
   }
   assert.equal(repository.findAll().filter(event => event.id === 'durability-uncertain-event').length, 1);
-  repository.append({ id: 'durability-uncertain-event', type: 'test.created' });
+  repository.append({ id: 'durability-uncertain-event', type: 'test.created', data: { userId: 'user-a' } });
   assert.equal(repository.findAll().filter(event => event.id === 'durability-uncertain-event').length, 1);
 });

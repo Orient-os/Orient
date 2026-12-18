@@ -256,7 +256,16 @@ test('execution, goal, and type queries apply their filters', t => {
 test('concurrent processes append without losing or overwriting events', { timeout: 15000 }, async t => {
   const { filePath, repository } = fixture(t, { lockTimeoutMs: 10000 });
   const modulePath = require.resolve('../../../src/infrastructure/persistence/json/event.repository');
-  const script = `const EventRepository = require(${JSON.stringify(modulePath)});\nconst repository = new EventRepository(process.argv[1], { lockTimeoutMs: 10000 });\nrepository.append({ id: process.argv[2], type: 'concurrent.write' });\n`;
+  const principalModule = require.resolve('../../helpers/json-persistence-principal');
+  const script = `const EventRepository = require(${JSON.stringify(modulePath)});
+const { jsonPrincipal } = require(${JSON.stringify(principalModule)});
+const persistencePrincipal = jsonPrincipal();
+const repository = new EventRepository(process.argv[1], { lockTimeoutMs: 10000 });
+repository.append({
+  id: process.argv[2], type: 'concurrent.write',
+  data: { userId: persistencePrincipal.userId, tenantId: persistencePrincipal.tenantId }
+}, { persistencePrincipal });
+`;
 
   const appendFromProcess = id => new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ['-e', script, filePath, id], { stdio: ['ignore', 'ignore', 'pipe'] });

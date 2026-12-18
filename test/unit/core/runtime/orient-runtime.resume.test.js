@@ -15,16 +15,18 @@ const CheckpointRepository =
 
 const IdempotencyRepository =
   require('../../../../src/infrastructure/persistence/json/idempotency.repository');
+const { withJsonPrincipal, jsonPrincipal } =
+  require('../../../../helpers/json-persistence-principal');
 
 test('runtime resumes from the durable checkpoint without re-running completed steps', async () => {
   const directory = fs.mkdtempSync(
     path.join(os.tmpdir(), 'orient-resume-')
   );
 
-  const checkpoints =
-    new CheckpointRepository(
-      path.join(directory, 'checkpoints.json')
-    );
+  const checkpoints = withJsonPrincipal(
+    new CheckpointRepository(path.join(directory, 'checkpoints.json')),
+    jsonPrincipal()
+  );
 
   const idempotency =
     new IdempotencyRepository(

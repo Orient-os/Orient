@@ -6,6 +6,7 @@ function persistedDecisionForReplay(record) {
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const ApprovalService = require('../../../../src/core/agent/approval/approval-service');
+const { withJsonPrincipal, jsonPrincipal } = require('../../../../helpers/json-persistence-principal');
 
 test('approval is single use, scoped and expires', async () => {
   let now = 1000;
@@ -216,7 +217,10 @@ test('approval decisions require authorization and persist one immutable tenant-
   const ApprovalRepository = require('../../../../src/infrastructure/persistence/json/approval.repository');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-approval-decision-'));
   try {
-    const repository = new ApprovalRepository(path.join(dir, 'approvals.json'));
+     const repository = withJsonPrincipal(
+       new ApprovalRepository(path.join(dir, 'approvals.json')),
+       jsonPrincipal()
+     );
     let authorized = true;
     const service = new ApprovalService({
       repository,
@@ -659,7 +663,10 @@ test('durable approval decision race remains single-winner under 32 concurrent c
   const ApprovalRepository = require('../../../../src/infrastructure/persistence/json/approval.repository');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-approval-stress-'));
   try {
-    const repository = new ApprovalRepository(path.join(dir, 'approvals.json'));
+     const repository = withJsonPrincipal(
+       new ApprovalRepository(path.join(dir, 'approvals.json')),
+       jsonPrincipal('user-stress', 'tenant-stress')
+     );
     const service = new ApprovalService({
       repository,
       tenantId: 'tenant-stress',

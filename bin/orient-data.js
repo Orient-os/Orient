@@ -106,6 +106,15 @@ function parseArgs(argv) {
     return { command: 'memory-journal-recover', confirmation: rest[2], reason: rest[4] };
   }
   if (command === 'inspect' && rest.length === 0) return { command };
+  if (command === 'delete' && rest[0] === 'inspect') {
+    if (rest.length === 2 && rest[1] === '--all') {
+      return { command: 'delete-inspect', scope: { kind: 'all' } };
+    }
+    if (rest.length === 3 && rest[1] === '--tenant' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(rest[2])) {
+      return { command: 'delete-inspect', scope: { kind: 'tenant', tenantId: rest[2] } };
+    }
+    fail('BACKUP_USAGE', 'Usage: orient-data delete inspect (--all | --tenant <id>)');
+  }
   if (command === 'reassign' && rest.length === 8 &&
       rest[0] && rest[1] && rest[2] && rest[3] && rest[4] === '--confirm' &&
       rest[5] && rest[6] === '--reason' && rest[7]) {
@@ -144,6 +153,7 @@ function parseArgs(argv) {
   fail('BACKUP_USAGE', [
     'Usage:',
     '  orient-data inspect',
+    '  orient-data delete inspect (--all | --tenant <id>)  (read-only store inventory)',
     '  orient-data reassign <executions|events|approvals|checkpoints> <absolute-json-file> <record-id> <user-id> --confirm REASSIGN:<record-id>:<user-id> --reason "reason"',
     '  orient-data export <archive-file>',
     '  orient-data restore <archive-file>  (Linux only; requires an interactive owner-password prompt)',
@@ -156,6 +166,12 @@ function parseArgs(argv) {
 
 function main(argv = process.argv.slice(2)) {
   const args = parseArgs(argv);
+  if (args.command === 'delete-inspect') {
+    const deletionInventory = require('../src/infrastructure/data-maintenance/deletion-inventory');
+    const report = deletionInventory(process.env.ORIENT_PERSISTENCE || 'json', args.scope);
+    process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+    return;
+  }
   if (args.command === 'json-reassign') {
     const { reassignJsonRecord } = require('../src/infrastructure/persistence/json/json-user-reassignment');
     const result = reassignJsonRecord(args);

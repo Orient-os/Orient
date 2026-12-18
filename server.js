@@ -7,6 +7,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { URL } = require('node:url');
 const isSameOrigin = require('./src/interfaces/http/same-origin');
+const recordAuthenticationActivity = require('./src/interfaces/http/record-authentication-activity');
 
 const ROOT = __dirname;
 const WEB_ROOT = path.join(ROOT, 'website');
@@ -134,6 +135,13 @@ function createOwnerServer(options = {}) {
   const sessions = new Map();
   const attempts = new Map();
   const registrationAttempts = new Map();
+  const activityAudit = options.activityAudit || null;
+
+  function getAccountMetrics({ now = new Date().toISOString() } = {}) {
+    const at=Date.parse(now); if(!Number.isFinite(at))throw new TypeError('Invalid account metrics time');
+    let recent=0,disabled=0; for(const user of users){if(user.disabled===true)disabled++;const created=Date.parse(user.createdAt);if(Number.isFinite(created)&&created>=at-7*86400000&&created<=at)recent++;}
+    return {registeredAccounts:users.length,newAccountsLast7Days:recent,disabledAccounts:disabled};
+  }
 
   function persistUsers(nextUsers) {
     const temp = usersFile + '.tmp.' + process.pid + '.' + crypto.randomUUID();
@@ -270,9 +278,11 @@ function createOwnerServer(options = {}) {
         if (identity && identifier.toLowerCase() === String(ownerStatus.email || '').toLowerCase()) {
           const result = await identity.login({ email: identifier, password: body.password, sourceIp: ip });
           if (!result.ok) {
+            if (result.code === 'OWNER_LOGIN_FAILED') void recordAuthenticationActivity(activityAudit, 'owner_login_failed');
             const status = result.code === 'OWNER_LOGIN_RATE_LIMITED' || result.code === 'OWNER_SESSION_LIMIT_REACHED' ? 429 : 401;
             return sendJson(res, status, { error: 'بيانات الدخول غير صحيحة.' });
           }
+          void recordAuthenticationActivity(activityAudit, 'owner_login_success');
           attempts.delete(ip);
           const maxAge = Math.max(1, Math.floor((result.expiresAt - Date.now()) / 1000));
           return sendJson(res, 200, { ok: true, username: 'Admin', role: 'owner', email: ownerStatus.email, csrfToken: result.csrfToken, expiresAt: result.expiresAt, passwordChangeRequired: result.passwordChangeRequired },
@@ -280,10 +290,12 @@ function createOwnerServer(options = {}) {
         }
         const user = users.find(item => item.username.toLowerCase() === identifier.toLowerCase());
         if (!user || user.disabled || !verifyPassword(body.password, user.password)) {
+          void recordAuthenticationActivity(activityAudit, 'user_login_failed');
           const next = authAttempt.until > Date.now() ? authAttempt : { count: 0, until: Date.now() + 15 * 60 * 1000 };
           next.count += 1; attempts.set(ip, next);
           return sendJson(res, 401, { error: 'اسم المستخدم أو كلمة المرور غير صحيحة.' });
         }
+        void recordAuthenticationActivity(activityAudit, 'user_login_success');
         attempts.delete(ip);
         const token = crypto.randomBytes(32).toString('base64url');
         userSessions.set(token, { userId: user.id, username: user.username, role: 'user', sessionId: crypto.randomUUID(), expiresAt: Date.now() + 8 * 60 * 60 * 1000 });
@@ -424,9 +436,11 @@ function createOwnerServer(options = {}) {
           }
           const result = await identity.login({ username: 'Admin', password: body.password, sourceIp: ip });
           if (!result.ok) {
+            if (result.code === 'OWNER_LOGIN_FAILED') void recordAuthenticationActivity(activityAudit, 'owner_login_failed');
             const status = result.code === 'OWNER_SESSION_LIMIT_REACHED' ? 429 : 401;
             return sendJson(res, status, { error: 'Invalid username or password', code: result.code });
           }
+          void recordAuthenticationActivity(activityAudit, 'owner_login_success');
           const maxAge = Math.max(1, Math.floor((result.expiresAt - Date.now()) / 1000));
           return sendJson(res, 200, {
             ok: true, username: 'Admin', csrfToken: result.csrfToken,
@@ -438,8 +452,10 @@ function createOwnerServer(options = {}) {
           const next = attempt.until > Date.now() ? attempt : { count: 0, until: Date.now() + 15 * 60 * 1000 };
           next.count += 1;
           attempts.set(ip, next);
+          void recordAuthenticationActivity(activityAudit, 'owner_login_failed');
           return sendJson(res, 401, { error: 'Invalid username or password' });
         }
+        void recordAuthenticationActivity(activityAudit, 'owner_login_success');
         attempts.delete(ip);
         const token = crypto.randomBytes(32).toString('base64url');
         sessions.set(token, { expiresAt: Date.now() + 8 * 60 * 60 * 1000 });
@@ -549,7 +565,10 @@ function createOwnerServer(options = {}) {
   };
   const server = http.createServer(handler);
 
-  return { server, handler, stateFile, dataDir, createdBootstrap, resolveUserSession };
+  return {
+    server, handler, stateFile, dataDir, createdBootstrap, resolveUserSession,
+    getAccountMetrics
+  };
 }
 
 if (require.main === module) {

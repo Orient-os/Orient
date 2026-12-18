@@ -52,3 +52,5 @@ This is an information architecture for the existing owner console, not a propos
 ## Scope boundary
 
 This assessment is based on repository files on `main` and the described scope/status of the linked open PRs as checked on 2026-10-15. Open PR code is not part of `main` until merged. This document is not a security certification and does not state that tests were run by this documentation change.
+
+The owner metrics use a separate server-activity log with a 5 MiB active file and three retained archives. During sustained activity, rotation can expire events before the 24-hour display window ends. The access audit panel shows request-level fields from the access audit store.

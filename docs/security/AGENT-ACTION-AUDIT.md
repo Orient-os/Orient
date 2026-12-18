@@ -17,17 +17,21 @@ A mutation, external side effect, unknown effect, high or critical risk, or acti
 
 ## Retention, export and deletion
 
-The ledger is append-only through the Runtime, with no edit or delete route or tool. Keep it for the installation's lifetime by default. There is no automatic age-based deletion. A 16 MiB limit bounds file verification and export. On reaching the cap, the Runtime blocks high-risk actions until an operator archives the verified file during a maintenance window.
+The ledger is append-only through the Runtime, with no edit or delete route or tool. Keep it for the installation's lifetime by default. There is no automatic age-based deletion. The Runtime rotates at 16 MiB per segment, keeping the original sequence and previous hash across the boundary. Segments are retained for the installation’s lifetime. Keep them together with the active file. Verification checks all segments, and export includes them in sequence order. The active file and archives have a combined 128 MiB write limit. At the limit, new records and high-risk actions stop while the retained ledger remains verifiable and exportable.
+
+**Warning:** Keep the active file, the numbered `.part-1`, `.part-2`, … archives, and the `.segments` index together. Verification ignores names outside the numbered formats and fails if an expected archive is missing, including the last one. Existing `.segment-<last-sequence>` archives retain their names. The first write registers legacy archives after verifying their chain through the active file. If an older ledger has archives only and lacks an index, restore the active file from trusted storage before writing.
 
 Verify and export from the owner console or the host. The command requires access as the Runtime operating-system user.
 
 ```sh
 npm run --silent orient-action-audit -- verify
 npm run --silent orient-action-audit -- export > /protected/archive/agent-actions.jsonl
+npm run --silent orient-action-audit -- checkpoint > /protected/archive/agent-actions-checkpoint.json
+npm run --silent orient-action-audit -- verify --checkpoint /protected/archive/agent-actions-checkpoint.json
 ```
 
-Run the command with the same owner data and audit directory environment variables as the Runtime, or pass the file path explicitly. Verification reports success with a record count or the first failing record number and reason. Export refuses a broken chain. Segments can be archived manually with the Runtime stopped. Verify the archive and retain its final hash separately before moving the original file aside. The next action starts a new chain at record one. A stale writer lock after a crash requires operator review with all writers stopped.
+Run the command with the same owner data and audit directory environment variables as the Runtime, or pass the file path explicitly. Verification reports success with a record count or the first failing record number and reason. Export refuses a broken chain. Save checkpoints periodically to storage whose integrity is controlled independently of the Runtime. A checkpoint still verifies after later records have been appended. A stale writer lock after a crash requires operator review with all writers stopped. If rotation moved the old file before the process stopped, the next append continues from the last archived hash.
 
 A user's data deletion leaves the installation ledger intact because it does not store that user's ID or contents. If deleting the entire installation, include the ledger and any separately retained exports in the operator's deletion scope. Export storage, access and expiry are controlled by the operator.
 
-The unkeyed hash chain detects changed, reordered or missing interior records. An independent copy or final hash is needed to detect tail removal or wholesale replacement by someone who can rewrite the file. Store archives under access controls appropriate to operational metadata.
+The unkeyed hash chain detects changed, reordered or missing interior records. The rotation index detects missing archives. A trusted checkpoint also detects lost active records or replacement through its saved record. If someone recomputes a different valid chain, verification reports the checkpoint where the mismatch is provable. It cannot locate the earliest rewritten record without a trusted copy. Records written after that checkpoint need a newer checkpoint for the same assurance. Store archives under access controls appropriate to operational metadata.

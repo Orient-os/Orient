@@ -2109,3 +2109,13 @@ test('PostgreSQL mission events preserve workflow creation and approval reconstr
     await pool.query('DELETE FROM events WHERE tenant_id=$1 AND aggregate_id=$2', [tenantId, workflowId]);
   }
 });
+
+test('PostgreSQL persists minimized reconciliation events and replays the original task input', async () => {
+  const tenantId = 'reconciliation-' + randomUUID();
+  const workflowId = randomUUID();
+  try {
+    await require('../helpers/mission-reconciliation-policy')(persistence.events, { tenantId, workflowId });
+  } finally {
+    await pool.query('DELETE FROM events WHERE tenant_id=$1 AND aggregate_id=$2', [tenantId, workflowId]);
+  }
+});

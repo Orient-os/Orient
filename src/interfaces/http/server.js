@@ -5,6 +5,7 @@ const { URL } = require('url');
 const AppError = require('../../core/errors/AppError');
 const logger = require('../../core/logging/logger');
 const isSameOrigin = require('./same-origin');
+const recordAuthenticationActivity = require('./record-authentication-activity');
 const { createAccessAuditEvent } = require('../../core/security/access-audit-event');
 const { createPersistencePrincipal } = require('../../core/security/persistence-principal');
 const { PASSWORD_POLICY_MESSAGE } = require('../../core/security/password-policy');
@@ -67,7 +68,21 @@ function sendJson(res, statusCode, payload, extraHeaders = {}) {
 const MEMORY_MUTATIONS = new Set(['/memory/add', '/memory/delete']);
 const RUNTIME_MUTATIONS = new Set(['/api/v1/tasks', '/agent', ...MEMORY_MUTATIONS]);
 
-function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAudit = null, ownerAuth = null, ownerProfile = null, providerRoutes = null, ownerChatStore = null, ownerChatHistoryResolver = null, websiteHandler = null, userSessionResolver = null, unsandboxedExecution = false, tenantId = 'local', ownerId = 'owner' }) {
+
+function projectOwnerMetrics(snapshot) {
+ const count=v=>{if(!Number.isSafeInteger(v)||v<0)throw Object.assign(new Error('Invalid metrics count'),{code:'OWNER_METRICS_SOURCE_INVALID'});return v;};
+ const date=v=>typeof v==='string'&&Number.isFinite(Date.parse(v))?new Date(v).toISOString():null;
+ if(!snapshot||snapshot.apiVersion!==1||!snapshot.summary||!snapshot.windows)throw Object.assign(new Error('Invalid metrics snapshot'),{code:'OWNER_METRICS_SOURCE_INVALID'});
+ const keys=['registeredAccounts','newAccountsLast7Days','disabledAccounts','successfulLogins','failedLogins','serverErrors'];
+ if(Object.keys(snapshot.summary).length!==keys.length||keys.some(k=>!Object.hasOwn(snapshot.summary,k)))throw Object.assign(new Error('Invalid aggregate shape'),{code:'OWNER_METRICS_SOURCE_INVALID'});
+ const summary=Object.fromEntries(keys.map(k=>[k,count(snapshot.summary[k])])),windows={};
+ for(const [k,v] of Object.entries(snapshot.windows)){if(k==='accountState'){const asOf=date(v?.asOf);if(!asOf)throw Error('Invalid window');windows[k]={asOf};}else{const since=date(v?.since),until=date(v?.until);if(!since||!until||Date.parse(since)>Date.parse(until))throw Error('Invalid window');windows[k]={since,until};}}
+ const generatedAt=date(snapshot.generatedAt);
+ if(!generatedAt||Object.keys(windows).length!==4||!['accountState','newAccounts','authentication','serverErrors'].every(k=>windows[k])||windows.accountState.asOf!==generatedAt||['newAccounts','authentication','serverErrors'].some(k=>windows[k].until!==generatedAt))throw Object.assign(new Error('Invalid metrics windows'),{code:'OWNER_METRICS_SOURCE_INVALID'});
+ return{apiVersion:1,generatedAt,windows,summary};
+}
+
+function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAudit = null, activityAudit = null, ownerAuth = null, ownerMetrics = null, ownerProfile = null, providerRoutes = null, ownerChatStore = null, ownerChatHistoryResolver = null, websiteHandler = null, userSessionResolver = null, unsandboxedExecution = false, tenantId = 'local', ownerId = 'owner' }) {
   return http.createServer(async (req, res) => {
     const requestStartedAt = Date.now();
     const requestId = randomUUID();
@@ -82,20 +97,28 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
       res.setHeader('X-ORIENT-Unsandboxed', 'true');
     }
     res.on('finish', () => {
-      if (!accessAudit || typeof accessAudit.record !== 'function') return;
-      const event = createAccessAuditEvent({
-        requestId,
-        sourceIp: req.socket?.remoteAddress,
-        method: req.method,
-        pathname: requestUrl.pathname,
-        statusCode: res.statusCode,
-        userAgent: req.headers['user-agent'],
-        durationMs: Date.now() - requestStartedAt,
-        authenticationOutcome
-      });
-      Promise.resolve(accessAudit.record(event)).catch(() => {
-        logger.error('Access audit write failed', { code: 'ACCESS_AUDIT_WRITE_FAILED' });
-      });
+      const dashboardPoll = authenticationOutcome === 'authenticated' && req.method === 'GET' &&
+        (requestUrl.pathname === '/owner/metrics' || requestUrl.pathname === '/owner/audit');
+      if (!dashboardPoll && accessAudit && typeof accessAudit.record === 'function') {
+        const event = createAccessAuditEvent({
+          requestId,
+          sourceIp: req.socket?.remoteAddress,
+          method: req.method,
+          pathname: requestUrl.pathname,
+          statusCode: res.statusCode,
+          userAgent: req.headers['user-agent'],
+          durationMs: Date.now() - requestStartedAt,
+          authenticationOutcome
+        });
+        Promise.resolve(accessAudit.record(event)).catch(() => {
+          logger.error('Access audit write failed', { code: 'ACCESS_AUDIT_WRITE_FAILED' });
+        });
+      }
+      if (res.statusCode >= 500 && typeof activityAudit?.recordServerError === 'function') {
+        Promise.resolve(activityAudit.recordServerError()).catch(() => {
+          logger.error('Server activity write failed', { code: 'SERVER_ACTIVITY_WRITE_FAILED' });
+        });
+      }
     });
 
     try {
@@ -269,11 +292,15 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
         });
         if (!result.ok) {
           authenticationOutcome = 'owner_login_failed';
+          if (result.code === 'OWNER_LOGIN_FAILED') {
+            void recordAuthenticationActivity(activityAudit, 'owner_login_failed');
+          }
           const status = ['OWNER_LOGIN_RATE_LIMITED', 'OWNER_SESSION_LIMIT_REACHED'].includes(result.code) ? 429 : 401;
           sendJson(res, status, { ok: false, code: result.code, message: 'تعذر تسجيل الدخول.' });
           return;
         }
         authenticationOutcome = 'owner_login_success';
+        void recordAuthenticationActivity(activityAudit, 'owner_login_success');
         const secure = req.socket?.encrypted ? '; Secure' : '';
         const maxAge = Math.max(1, Math.floor((result.expiresAt - Date.now()) / 1000));
         sendJson(res, 200, { ok: true, csrfToken: result.csrfToken, expiresAt: result.expiresAt, passwordChangeRequired: result.passwordChangeRequired === true }, {
@@ -535,6 +562,37 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
             sendJson(res, 503, {
               ok: false, code: 'ACTION_AUDIT_VIEW_UNAVAILABLE', message: 'سجل أفعال الوكيل غير متاح.'
             });
+          }
+          return;
+        }
+
+
+        if (req.method === 'GET' && requestUrl.pathname === '/owner/metrics') {
+          if (!ownerMetrics || typeof ownerMetrics.getSnapshot !== 'function') {
+            sendJson(res, 503, { ok: false, code: 'OWNER_METRICS_UNAVAILABLE' });
+            return;
+          }
+          try {
+            const snapshot = await ownerMetrics.getSnapshot();
+            sendJson(res, 200, projectOwnerMetrics(snapshot));
+          } catch (error) {
+            logger.error('Owner metrics read failed', { code: 'OWNER_METRICS_READ_FAILED' });
+            sendJson(res, 503, { ok: false, code: 'OWNER_METRICS_UNAVAILABLE' });
+          }
+          return;
+        }
+
+        if (req.method === 'GET' && requestUrl.pathname === '/owner/activity') {
+          if (!activityAudit || typeof activityAudit.listRecent !== 'function') {
+            sendJson(res, 503, { ok: false, code: 'OWNER_ACTIVITY_UNAVAILABLE' });
+            return;
+          }
+          try {
+            const events = await activityAudit.listRecent(100);
+            sendJson(res, 200, { ok: true, events });
+          } catch (_) {
+            logger.error('Owner activity read failed', { code: 'OWNER_ACTIVITY_READ_FAILED' });
+            sendJson(res, 503, { ok: false, code: 'OWNER_ACTIVITY_UNAVAILABLE' });
           }
           return;
         }

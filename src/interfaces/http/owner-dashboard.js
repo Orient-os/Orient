@@ -9,11 +9,24 @@
   const auditRows = document.getElementById('audit-rows');
   const approvalStatus = document.getElementById('approval-status');
   const approvalItems = document.getElementById('approval-items');
+  const metricsStatus = document.getElementById('metrics-status');
+  const metricsSummary = document.getElementById('metrics-summary');
+  const metricsWindows = document.getElementById('metrics-windows');
+  const metricsUpdated = document.getElementById('metrics-updated');
   let csrfToken = null;
+  let refreshTimer = null;
 
   function setLoggedIn(value) {
     loginCard.classList.toggle('hidden', value);
     consolePanel.classList.toggle('hidden', !value);
+    if (value && refreshTimer === null) refreshTimer = setInterval(() => {
+      void loadMetrics();
+      void loadAudit();
+    }, 30000);
+    if (!value && refreshTimer !== null) {
+      clearInterval(refreshTimer);
+      refreshTimer = null;
+    }
   }
 
   function textCell(value) {
@@ -25,9 +38,7 @@
   async function request(path, options = {}) {
     const headers = { Accept: 'application/json', ...(options.headers || {}) };
     if (options.body) headers['Content-Type'] = 'application/json';
-    if (csrfToken && options.method && options.method !== 'GET') {
-      headers['X-ORIENT-CSRF'] = csrfToken;
-    }
+    if (csrfToken && options.method && options.method !== 'GET') headers['X-ORIENT-CSRF'] = csrfToken;
     const response = await fetch(path, {
       credentials: 'same-origin',
       cache: 'no-store',
@@ -96,6 +107,46 @@
       status.textContent = events.length ? '' : 'لا توجد أفعال مسجلة بعد.';
     } catch (error) {
       status.textContent = error.message;
+    }
+  }
+
+  async function loadMetrics() {
+    metricsStatus.textContent = 'جارٍ تحديث المقاييس…';
+    metricsSummary.replaceChildren();
+    try {
+      const result = await request('/owner/metrics', { method: 'GET' });
+      const summary = result.summary;
+      const cards = [
+        ['إجمالي الحسابات · الآن', summary.registeredAccounts],
+        ['حسابات جديدة · 7 أيام', summary.newAccountsLast7Days],
+        ['حسابات معطلة · الآن', summary.disabledAccounts],
+        ['تسجيلات دخول ناجحة · 24 ساعة', summary.successfulLogins],
+        ['محاولات دخول فاشلة · 24 ساعة', summary.failedLogins],
+        ['أخطاء السيرفر · 24 ساعة', summary.serverErrors]
+      ];
+      for (const [label, value] of cards) {
+        const card = document.createElement('article');
+        card.className = 'metric-card';
+        const number = document.createElement('strong');
+        number.textContent = String(value);
+        const caption = document.createElement('span');
+        caption.textContent = label;
+        card.append(number, caption);
+        metricsSummary.append(card);
+      }
+      const windows = result.windows;
+      metricsWindows.textContent = 'حالة الحسابات حتى ' + windows.accountState.asOf +
+        ' · الحسابات الجديدة: ' + windows.newAccounts.since + ' — ' + windows.newAccounts.until +
+        ' · نشاط المصادقة: ' + windows.authentication.since + ' — ' + windows.authentication.until +
+        ' · أخطاء السيرفر: ' + windows.serverErrors.since + ' — ' + windows.serverErrors.until;
+      metricsUpdated.textContent = 'آخر تحديث: ' + new Date(result.generatedAt).toLocaleString('ar-EG');
+      metricsStatus.textContent = 'تم تحديث مقاييس الحسابات ونشاط السيرفر.';
+    } catch (error) {
+      metricsStatus.textContent = 'تعذر تحميل المقاييس. أعد المحاولة لاحقًا.';
+      if (error.status === 401) {
+        csrfToken = null;
+        setLoggedIn(false);
+      }
     }
   }
 
@@ -210,7 +261,7 @@
               csrfToken = null;
               setLoggedIn(false);
             }
-            approve.disabled = false;
+            approve.disabled = !canApprove;
             cancel.disabled = false;
           }
         });
@@ -233,7 +284,7 @@
               csrfToken = null;
               setLoggedIn(false);
             }
-            approve.disabled = false;
+            approve.disabled = !canApprove;
             cancel.disabled = false;
           }
         });
@@ -400,22 +451,25 @@
         return;
       }
       setLoggedIn(true);
-      await Promise.all([loadAudit(), loadActionAudit(), loadApprovals(), loadProviders()]);
+      await Promise.all([loadAudit(), loadActionAudit(), loadApprovals(), loadMetrics(), loadProviders()]);
     } catch (error) {
       loginStatus.textContent = error.message;
     }
   });
 
   document.getElementById('refresh').addEventListener('click', () => Promise.all([loadAudit(), loadActionAudit()]));
+  document.getElementById('refresh-metrics').addEventListener('click', loadMetrics);
   document.getElementById('refresh-approvals').addEventListener('click', loadApprovals);
   document.getElementById('logout').addEventListener('click', async () => {
     try {
       await request('/owner/logout', { method: 'POST', body: '{}' });
     } catch (_) {
-      // The session may already have expired; clear the local view either way.
+      // The session may already have expired.
     }
     csrfToken = null;
     auditRows.replaceChildren();
+    document.getElementById('action-audit-rows').replaceChildren();
+    metricsSummary.replaceChildren();
     approvalItems.replaceChildren();
     document.getElementById('provider-items').replaceChildren();
     setLoggedIn(false);
@@ -432,15 +486,11 @@
         return;
       }
       setLoggedIn(true);
-      await Promise.all([loadAudit(), loadActionAudit(), loadApprovals(), loadProviders()]);
+      await Promise.all([loadAudit(), loadActionAudit(), loadApprovals(), loadMetrics(), loadProviders()]);
     } catch (error) {
-      if (error.status === 503) {
-        loginStatus.textContent = 'مصادقة المالك غير مهيأة. اضبط ORIENT_OWNER_PASSWORD محليًا ثم أعد تشغيل الخدمة.';
-      }
+      if (error.status === 503) loginStatus.textContent = 'مصادقة المالك غير مهيأة. اضبط إعدادات المالك ثم أعد تشغيل الخدمة.';
     }
   }
 
-  // The server releases a CSRF token only after validating the HttpOnly session cookie.
-  // No token or password is persisted in browser storage.
   restoreSession();
 })();

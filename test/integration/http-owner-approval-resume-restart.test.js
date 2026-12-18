@@ -26,7 +26,6 @@ const AuthorizationService = require('../../src/core/agent/authorization/authori
 const JsonPersistence = require('../../src/infrastructure/persistence/json-persistence');
 const verifiedJsonPersistenceCapabilities = require('../helpers/json-persistence-capabilities');
 const AgentService = require('../../src/application/agent/agent.service');
-const { createPersistencePrincipal } = require('../../src/core/security/persistence-principal');
 const ApprovalService = require('../../src/core/agent/approval/approval-service');
 const OwnerAuthService = require('../../src/core/security/owner-auth-service');
 const createAgentRoutes = require('../../src/interfaces/http/routes/agent.routes');
@@ -106,6 +105,7 @@ async function startServer(runtime, ownerAuth) {
   const server = createServer({
     memoryRoutes: { home() {}, add() {}, delete() {} },
     agentRoutes: createAgentRoutes(new AgentService(runtime)),
+    tenantId: TENANT,
     ownerAuth
   });
   server.listen(0, '127.0.0.1');
@@ -155,9 +155,12 @@ test('owner HTTP decision resumes the same high-risk mission after runtime resta
     const loginBody = await login.json();
     assert.equal(typeof loginBody.csrfToken, 'string');
 
+    const ownerSessionContext = { sessionId: ownerAuth.authenticate(cookie.split('=')[1]).sessionId };
+    const executionOptions = testExecutionOptions(runtime, { ownerSessionContext });
+    const { persistencePrincipal } = executionOptions;
     let challenge;
     await assert.rejects(
-      runtime.execute('حلل المشروع واكتشف مشكلة واقترح تغييرًا آمنًا ثم نفذ التغيير وتحقق منه', testExecutionOptions(runtime)),
+      runtime.execute('حلل المشروع واكتشف مشكلة واقترح تغييرًا آمنًا ثم نفذ التغيير وتحقق منه', executionOptions),
       error => {
         assert.equal(error.code, 'APPROVAL_REQUIRED');
         challenge = error.executionContext;
@@ -198,12 +201,6 @@ test('owner HTTP decision resumes the same high-risk mission after runtime resta
     });
     assert.equal(decision.status, 200, await decision.text());
 
-    const persistencePrincipal = createPersistencePrincipal({
-      tenantId: TENANT,
-      userId: 'owner',
-      role: 'owner',
-      sessionId: ownerAuth.authenticate(cookie.split('=')[1]).sessionId
-    });
     const storedDecision = await runtime.approvalService.getApprovedForExecution({
       approvalId: challenge.approvalId,
       executionId: challenge.executionId,

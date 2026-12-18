@@ -237,6 +237,13 @@ function applyEventDataPolicy(type, data = {}) {
     output.error = sanitizeWorkflowStepError(source.error);
   }
 
+  if (type === 'workflow.snapshot.replaced' && output.snapshot) {
+    delete output.snapshot.input;
+    for (const step of Object.values(output.snapshot.steps || {})) {
+      if (step?.error) step.error = sanitizeWorkflowStepError(step.error);
+    }
+  }
+
   if (type === 'plan.created') {
     if (Object.prototype.hasOwnProperty.call(output, 'input')) output.input = null;
     if (Object.prototype.hasOwnProperty.call(output, 'plan')) output.plan = sanitizePlan(output.plan);

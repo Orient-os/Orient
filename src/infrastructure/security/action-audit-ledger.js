@@ -179,8 +179,11 @@ class ActionAuditLedger {
       records += segment.records.length;
       previousHash = segment.previousHash;
     }
+    if (checkpoint && records < checkpoint.sequence) {
+      return { result: invalid(records + 1, 'CHECKPOINT_RECORD_MISSING') };
+    }
     if (checkpoint && matchedHash !== checkpoint.hash) {
-      return { result: invalid(checkpoint.sequence, matchedHash ? 'CHECKPOINT_HASH_MISMATCH' : 'CHECKPOINT_RECORD_MISSING') };
+      return { result: invalid(checkpoint.sequence, 'CHECKPOINT_HASH_MISMATCH') };
     }
 
     return { result: { ok: true, records }, present, previousHash, activeBytes, recentRecords, raw };

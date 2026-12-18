@@ -94,6 +94,10 @@ test('an independently saved checkpoint detects a truncated tail or a replacemen
   });
 
   await fs.unlink(file);
+  await assert.rejects(() => run(process.execPath, verifyArgs), error => {
+    assert.deepEqual(JSON.parse(error.stdout), { ok: false, sequence: 1, reason: 'CHECKPOINT_RECORD_MISSING' });
+    return error.code === 1;
+  });
   await audit.record({ type: 'action.failed' });
   await audit.record({ type: 'action.denied' });
   await assert.rejects(() => run(process.execPath, verifyArgs), error => {

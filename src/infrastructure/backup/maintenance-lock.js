@@ -237,11 +237,16 @@ function acquireMaintenanceLock({ repoRoot, kind = 'runtime' } = {}) {
     const directoryFd = fs.openSync(directory, 'r');
     try { fs.fsyncSync(directoryFd); } finally { fs.closeSync(directoryFd); }
     let released = false;
+    const releaseOnExit = () => { try { release(); } catch {} };
+    const markReleased = () => {
+      released = true;
+      process.removeListener('exit', releaseOnExit);
+    };
     const release = () => {
       if (released) return false;
       let current;
       try { current = fs.lstatSync(lockPath); }
-      catch (error) { if (error.code === 'ENOENT') { released = true; return false; } throw error; }
+      catch (error) { if (error.code === 'ENOENT') { markReleased(); return false; } throw error; }
       if (current.dev !== createdStat.dev || current.ino !== createdStat.ino) {
         throw Object.assign(new Error('Maintenance lock ownership changed; refusing to release another process lock'), {
           code: 'BACKUP_MAINTENANCE_LOCK_OWNERSHIP_CHANGED'
@@ -255,14 +260,12 @@ function acquireMaintenanceLock({ repoRoot, kind = 'runtime' } = {}) {
         });
       }
       fs.unlinkSync(lockPath);
+      markReleased();
       const dirFd = fs.openSync(directory, 'r');
       try { fs.fsyncSync(dirFd); } finally { fs.closeSync(dirFd); }
-      released = true;
       return true;
     };
-    process.once('exit', () => {
-      try { release(); } catch {}
-    });
+    process.once('exit', releaseOnExit);
     return { supported: true, lockPath, owner, release };
   } catch (error) {
     if (descriptor !== undefined) fs.closeSync(descriptor);

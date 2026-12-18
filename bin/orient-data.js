@@ -19,6 +19,16 @@ function assertLinuxPlatform() {
   }
 }
 
+function assertNoPendingDeletion() {
+  try {
+    fs.lstatSync(path.join(repoRoot, 'data', 'agent', 'deletion-journal.json'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+  fail('DATA_DELETE_RESUME_REQUIRED', 'Resume the pending deletion or use orient-data delete abort --confirm ABORT:DELETE before other maintenance operations');
+}
+
 function assertExportSupportedBeforeIo() {
   assertLinuxPlatform();
   const engine = process.env.ORIENT_PERSISTENCE || 'json';
@@ -61,7 +71,7 @@ function readHiddenPassword() {
     const onData = chunk => {
       for (const character of chunk.toString('utf8')) {
         if (character === '\u0003' || character === '\u0004') {
-          return finish(Object.assign(new Error('Restore cancelled'), { code: 'BACKUP_RESTORE_CANCELLED' }));
+          return finish(Object.assign(new Error('Owner password entry cancelled'), { code: 'BACKUP_RESTORE_CANCELLED' }));
         }
         if (character === '\r' || character === '\n') return finish(null, answer);
         if (character === '\u007f' || character === '\b') {
@@ -106,6 +116,26 @@ function parseArgs(argv) {
     return { command: 'memory-journal-recover', confirmation: rest[2], reason: rest[4] };
   }
   if (command === 'inspect' && rest.length === 0) return { command };
+  if (command === 'delete') {
+    const [mode, ...options] = rest;
+    if (mode === 'abort' && options.length === 2 && options[0] === '--confirm' && options[1]) {
+      return { command: 'delete-abort', confirmation: options[1] };
+    }
+    const selective = options[0] === '--tenant';
+    const width = selective ? 2 : 1;
+    const tenantId = options[1];
+    if ((mode === 'inspect' || mode === 'apply') &&
+        (options[0] === '--all' || (selective && typeof tenantId === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(tenantId)))) {
+      const scope = selective ? { kind: 'tenant', tenantId } : { kind: 'all' };
+      const flags = options.slice(width);
+      if (mode === 'inspect' && flags.length === 0) return { command: 'delete-inspect', scope };
+      if (mode === 'apply' && flags[0] === '--confirm' && flags[1] &&
+          (flags.length === 2 || (flags.length === 3 && flags[2] === '--resume'))) {
+        return { command: 'delete-apply', scope, confirmation: flags[1], resume: flags.length === 3 };
+      }
+    }
+    fail('BACKUP_USAGE', 'Usage: orient-data delete inspect (--all | --tenant <id>) or orient-data delete apply (--all | --tenant <id>) --confirm <DELETE:ALL|DELETE:tenant-id> [--resume] or orient-data delete abort --confirm ABORT:DELETE');
+  }
   if (command === 'reassign' && rest.length === 8 &&
       rest[0] && rest[1] && rest[2] && rest[3] && rest[4] === '--confirm' &&
       rest[5] && rest[6] === '--reason' && rest[7]) {
@@ -144,6 +174,9 @@ function parseArgs(argv) {
   fail('BACKUP_USAGE', [
     'Usage:',
     '  orient-data inspect',
+    '  orient-data delete inspect (--all | --tenant <id>)  (read-only store inventory)',
+    '  orient-data delete apply (--all | --tenant <id>) --confirm <DELETE:ALL|DELETE:tenant-id> [--resume]',
+    '  orient-data delete abort --confirm ABORT:DELETE',
     '  orient-data reassign <executions|events|approvals|checkpoints> <absolute-json-file> <record-id> <user-id> --confirm REASSIGN:<record-id>:<user-id> --reason "reason"',
     '  orient-data export <archive-file>',
     '  orient-data restore <archive-file>  (Linux only; requires an interactive owner-password prompt)',
@@ -156,10 +189,56 @@ function parseArgs(argv) {
 
 function main(argv = process.argv.slice(2)) {
   const args = parseArgs(argv);
+  if (args.command === 'delete-inspect') {
+    const deletionInventory = require('../src/infrastructure/data-maintenance/deletion-inventory');
+    const report = deletionInventory(process.env.ORIENT_PERSISTENCE || 'json', args.scope);
+    process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+    return;
+  }
+  if (args.command === 'delete-apply' || args.command === 'delete-abort') {
+    if (process.platform !== 'linux') {
+      fail('DATA_DELETE_PLATFORM_UNSUPPORTED', 'User-data deletion is Linux-only. No deletion or recovery command is available on Windows or macOS.');
+    }
+    const abort = args.command === 'delete-abort';
+    const expected = abort ? 'ABORT:DELETE' : (args.scope.kind === 'all' ? 'DELETE:ALL' : 'DELETE:' + args.scope.tenantId);
+    if (args.confirmation !== expected) {
+      fail(abort ? 'DATA_DELETE_ABORT_CONFIRMATION_REQUIRED' : 'DATA_DELETE_CONFIRMATION_REQUIRED',
+        'The confirmation must match the requested deletion operation');
+    }
+    if (!process.stdin.isTTY || typeof process.stdin.setRawMode !== 'function') {
+      fail('DATA_DELETE_OWNER_PASSWORD_TTY_REQUIRED', 'Deletion maintenance requires interactive owner authentication');
+    }
+    return readHiddenPassword().then(async password => {
+      const { resolveOwnerDataRoot } = require('../src/core/config/owner-data-root');
+      const config = require('../src/core/config');
+      const { abortUserDataDeletion, deleteUserData } = require('../src/infrastructure/data-maintenance/user-data-deletion');
+      const operation = abort ? abortUserDataDeletion : deleteUserData;
+      try {
+        const result = await operation({
+          repoRoot, config, ownerDataRoot: resolveOwnerDataRoot({ repoRoot }),
+          scope: args.scope, confirmation: args.confirmation, resume: args.resume, password
+        });
+        process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+      } catch (error) {
+        if (error.code === 'DATA_DELETE_PLAN_DIVERGED') {
+          error.message += '. To abandon the pending plan, run orient-data delete abort --confirm ABORT:DELETE';
+        }
+        throw error;
+      }
+    });
+  }
+  if (['restore', 'json-reassign', 'memory-journal-recover', 'export'].includes(args.command)) {
+    assertNoPendingDeletion();
+  }
   if (args.command === 'json-reassign') {
-    const { reassignJsonRecord } = require('../src/infrastructure/persistence/json/json-user-reassignment');
-    const result = reassignJsonRecord(args);
-    process.stdout.write(JSON.stringify({ ok: true, record: result }, null, 2) + '\n');
+    const { acquireMaintenanceLock } = require('../src/infrastructure/backup/maintenance-lock');
+    const lock = acquireMaintenanceLock({ repoRoot, kind: 'maintenance' });
+    try {
+      assertNoPendingDeletion();
+      const { reassignJsonRecord } = require('../src/infrastructure/persistence/json/json-user-reassignment');
+      const result = reassignJsonRecord(args);
+      process.stdout.write(JSON.stringify({ ok: true, record: result }, null, 2) + '\n');
+    } finally { lock.release(); }
     return;
   }
   if (args.command === 'memory-journal-recover') {
@@ -174,6 +253,7 @@ function main(argv = process.argv.slice(2)) {
     const { acquireMaintenanceLock } = require('../src/infrastructure/backup/maintenance-lock');
     const lock = acquireMaintenanceLock({ repoRoot, kind: 'maintenance' });
     try {
+      assertNoPendingDeletion();
       const coordinator = new MemoryTransactionCoordinator({
         memoryFile: config.dataFile,
         auditFile: path.join(config.agentDataDirectory, 'memory-audit.json'),
@@ -296,6 +376,7 @@ function main(argv = process.argv.slice(2)) {
   const { acquireMaintenanceLock } = require('../src/infrastructure/backup/maintenance-lock');
   const lock = acquireMaintenanceLock({ repoRoot, kind: 'maintenance' });
   try {
+    assertNoPendingDeletion();
     const config = require('../src/core/config');
     const { makeArchive } = require('../src/infrastructure/backup/data-export-service');
     const result = makeArchive({

@@ -309,3 +309,84 @@ test('restore inspect command accepts only the explicit read-only JSON form', ()
   assert.throws(() => parseArgs(['restore', 'inspect']), { code: 'BACKUP_USAGE' });
   assert.throws(() => parseArgs(['restore', 'inspect', '--json', 'extra']), { code: 'BACKUP_USAGE' });
 });
+
+test('deletion inspection inventories each database mode without reading or creating live data', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-deletion-inspection-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const cli = path.join(repoRoot, 'bin', 'orient-data.js');
+  const ownerRoot = path.join(root, 'owner');
+  const marker = 'unreadable private database configuration';
+  for (const [mode, expected, other] of [
+    ['json', 'executions.json', 'tenant_quota_reservations'],
+    ['sqlite', 'memory_audit', 'executions.json'],
+    ['postgres', 'tenant_quota_reservations', 'executions.json']
+  ]) {
+    const result = spawnSync(process.execPath, [cli, 'delete', 'inspect', '--tenant', 'tenant-a'], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, ORIENT_DATA_DIR: ownerRoot, ORIENT_PERSISTENCE: mode, ORIENT_DATABASE_URL: marker }
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const plan = JSON.parse(result.stdout);
+    assert.deepEqual(plan.scope, { kind: 'tenant', tenantId: 'tenant-a' });
+    assert.equal(plan.persistence, mode);
+    assert.ok(plan.stores.some(({ name }) => name === expected));
+    assert.ok(!plan.stores.some(({ name }) => name === other));
+    assert.ok(plan.stores.some(({ name, handling }) => name === 'Existing backup archives' && handling === 'preserve'));
+    assert.ok(plan.stores.some(({ name, handling }) => name === 'users.json' && handling === 'requires-ownership'));
+    assert.ok(!result.stdout.includes(marker));
+  }
+  assert.deepEqual(fs.readdirSync(root), []);
+});
+
+test('deletion inspection requires exactly one scope and leaves all data untouched', () => {
+  const cli = path.join(repoRoot, 'bin', 'orient-data.js');
+  const run = (...args) => spawnSync(process.execPath, [cli, 'delete', 'inspect', ...args], {
+    encoding: 'utf8',
+    env: { ...process.env, ORIENT_PERSISTENCE: 'json' }
+  });
+  assert.notEqual(run().status, 0);
+  assert.notEqual(run('--all', '--tenant', 'tenant-a').status, 0);
+  assert.notEqual(run('--tenant', '../tenant-a').status, 0);
+  const result = run('--all');
+  assert.equal(result.status, 0, result.stderr);
+  const plan = JSON.parse(result.stdout);
+  assert.deepEqual(plan.scope, { kind: 'all' });
+  assert.ok(plan.stores.some(({ name, handling }) => name === 'Agent action ledger' && handling === 'preserve'));
+  assert.ok(plan.stores.some(({ name, handling }) => name === 'Runtime and website sessions' && handling === 'revoke'));
+});
+
+test('a pending deletion blocks all four maintenance mutations before opening a password prompt', t => {
+  const cli = createCliSnapshot(t);
+  const agent = path.join(path.dirname(path.dirname(cli)), 'data', 'agent');
+  fs.mkdirSync(agent, { recursive: true });
+  fs.writeFileSync(path.join(agent, 'deletion-journal.json'), '{}');
+  for (const args of [
+    ['restore', 'backup.orient'],
+    ['export', 'backup.orient'],
+    ['reassign', 'executions', '/tmp/fixture.json', 'id', 'tenant', '--confirm', 'REASSIGN:id:tenant', '--reason', 'fixture'],
+    ['memory-journal', 'recover', '--confirm-recovery', 'RECOVER-ORIENT-MEMORY-JOURNAL', '--reason', 'fixture']
+  ]) {
+    const result = spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', timeout: 5000 });
+    assert.match(result.stderr, /DATA_DELETE_RESUME_REQUIRED/, args[0]);
+  }
+});
+
+test('the delete abort command requires the explicit confirmation phrase', () => {
+  const { parseArgs } = require('../../bin/orient-data');
+  assert.deepEqual(parseArgs(['delete', 'abort', '--confirm', 'ABORT:DELETE']), {
+    command: 'delete-abort', confirmation: 'ABORT:DELETE'
+  });
+  assert.throws(() => parseArgs(['delete', 'abort']), { code: 'BACKUP_USAGE' });
+});
+
+test('Windows and macOS deletion errors explain the Linux-only boundary', t => {
+  const cli = createCliSnapshot(t);
+  for (const platform of ['win32', 'darwin']) {
+    const script = `Object.defineProperty(process,'platform',{value:process.argv[2]});
+    try { require(process.argv[1]).main(['delete','apply','--all','--confirm','DELETE:ALL']); }
+    catch (error) { process.stderr.write(error.code+' '+error.message); process.exitCode=1; }`;
+    const result = spawnSync(process.execPath, ['-e', script, cli, platform], { encoding: 'utf8' });
+    assert.match(result.stderr, /DATA_DELETE_PLATFORM_UNSUPPORTED.*Linux.*Windows.*macOS/);
+  }
+});

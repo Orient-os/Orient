@@ -2,6 +2,8 @@
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const { execFileSync } = require("node:child_process");
+const { createHash } = require("node:crypto");
 const path = require("node:path");
 const test = require("node:test");
 
@@ -63,4 +65,34 @@ test("owner composition, identity defaults, and Android fixtures use only neutra
     const nonNeutral = emailsIn(source).filter(address => !NEUTRAL_EXAMPLE_DOMAIN.test(address));
     assert.equal(nonNeutral.length, 0, `${file} must not contain a personal email address`);
   }
+});
+
+
+test("tracked repository files do not contain the retired owner identity", () => {
+  const retiredIdentities = new Set([
+    "c285e6d09a7f33c957e0cf57b9c561172fe549bf6ee56bb831437ab2e2330e46",
+    "d295bb15f795d6cd8b2b4c5286e9cd6f02857fdfe381fe6b2047f06485d82121",
+    "3bb229632c249ff333f00d034f1a89d3034954aa84e24ca69cd2ba8e571b4f6d"
+  ]);
+  const tracked = execFileSync("git", ["ls-files", "-z"], {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 8 * 1024 * 1024
+  }).split("\0").filter(Boolean);
+  assert.ok(tracked.length > 0, "The repository scan must inspect tracked files");
+
+  const offending = [];
+  for (const file of tracked) {
+    const filename = path.join(root, file);
+    if (!fs.lstatSync(filename).isFile()) continue;
+    const source = fs.readFileSync(filename);
+    if (source.includes(0)) continue;
+    const candidates = new Set(source.toString("utf8").toLowerCase().match(/[a-z0-9._%+-]+@[a-z0-9.-]+|[a-z0-9_-]+/g) || []);
+    for (const candidate of [...candidates]) {
+      if (candidate.includes("@")) candidates.add(candidate.split("@", 1)[0]);
+    }
+    if ([...candidates].some(candidate =>
+      retiredIdentities.has(createHash("sha256").update(candidate).digest("hex")))) offending.push(file);
+  }
+  assert.deepEqual(offending, [], "The retired owner identity must be absent from tracked text");
 });

@@ -10,7 +10,7 @@ This report deliberately separates evidence from claims. A green CI run on a pul
 
 ### Main branch snapshot
 
-- Repository: `elsaadani40-pixel/Orient`
+- Repository: `Orient-os/Orient`
 - Default branch: `main`
 - Main HEAD inspected: `bdcd26b5f925062e0a8e391fa7328c835f13d7958`
 - Latest main commit timestamp reported by GitHub: 2026-11-10T21:36:24Z
@@ -18,20 +18,20 @@ This report deliberately separates evidence from claims. A green CI run on a pul
 
 ### Current security candidate — PR #394
 
-- PR: https://github.com/elsaadani40-pixel/Orient/pull/394
+- PR: https://github.com/Orient-os/Orient/pull/394
 - Exact tested head: `09a3181117d86cc74d6057c1dae66581e62e409d`
 - Base at inspection: `main` at `bdcd26b5f925062e8a391fa7328c835f13d7958`
 - PR status at inspection: OPEN, NOT MERGED.
 - GitHub comparison reported 83 commits ahead and 0 behind; 22 changed files.
-- Strict CI run: https://github.com/elsaadani40-pixel/Orient/actions/runs/43258715994
+- Strict CI run: https://github.com/Orient-os/Orient/actions/runs/43258715994
   - All six jobs succeeded: Node 22 unit/architecture, Node 24 unit/architecture, PostgreSQL integration, full repository suite, Android companion, and static safety.
   - Full repository suite log: 1,133 tests; 1,131 passed; 0 failed; 2 skipped.
   - PostgreSQL integration job succeeded.
   - Android `testDebugUnitTest assembleDebug` completed with `BUILD SUCCESSFUL`.
-- Browser Acceptance run: https://github.com/elsaadani40-pixel/Orient/actions/runs/43258716075
+- Browser Acceptance run: https://github.com/Orient-os/Orient/actions/runs/43258716075
   - Chromium Owner Dashboard job succeeded.
-- CodeQL run: https://github.com/elsaadani40-pixel/Orient/actions/runs/43258715955 — success.
-- Secret Scanning run: https://github.com/elsaadani40-pixel/Orient/actions/runs/43258715952 — success.
+- CodeQL run: https://github.com/Orient-os/Orient/actions/runs/43258715955 — success.
+- Secret Scanning run: https://github.com/Orient-os/Orient/actions/runs/43258715952 — success.
 
 These are real GitHub Actions results for the exact PR head above. They are not results for a merged main branch or a physical user device.
 

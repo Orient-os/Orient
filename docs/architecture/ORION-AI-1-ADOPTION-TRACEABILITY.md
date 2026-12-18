@@ -3,8 +3,8 @@
 **Status:** architecture contract mapped; related public historical repository inspected; no upstream implementation code imported  
 **Target:** ORIENT ONE architecture on `main`, reviewed 2026-10-12  
 **References:**  
-- Architecture contract: https://github.com/elsaadani40-pixel/Orion-AI-1  
-- Related historical application repository: https://github.com/elsaadani40-pixel/Orioncv  
+- Architecture contract: `Orion-AI-1`
+- Related historical application repository: `Orioncv`
 - Reviewed Orioncv commit: `bfe1f45a4dc4fbc27b4f5813249b9a13b98d561a`  
 **Purpose:** preserve useful, demonstrably safe ideas without creating a second runtime, duplicating services, weakening security boundaries, or claiming unverified implementation work.
 

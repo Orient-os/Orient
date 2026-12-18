@@ -74,18 +74,22 @@ test("tracked repository files do not contain the retired owner identity", () =>
     "d295bb15f795d6cd8b2b4c5286e9cd6f02857fdfe381fe6b2047f06485d82121",
     "3bb229632c249ff333f00d034f1a89d3034954aa84e24ca69cd2ba8e571b4f6d"
   ]);
-  const tracked = execFileSync("git", ["ls-files", "-z"], {
+  const tracked = execFileSync("git", ["ls-files", "--stage", "-z"], {
     cwd: root,
     encoding: "utf8",
     maxBuffer: 8 * 1024 * 1024
-  }).split("\0").filter(Boolean);
+  }).split("\0").flatMap(entry => {
+    const match = /^100(?:644|755) ([0-9a-f]+) 0\t([\s\S]+)$/.exec(entry);
+    return match ? [{ blob: match[1], file: match[2] }] : [];
+  });
   assert.ok(tracked.length > 0, "The repository scan must inspect tracked files");
 
   const offending = [];
-  for (const file of tracked) {
-    const filename = path.join(root, file);
-    if (!fs.lstatSync(filename).isFile()) continue;
-    const source = fs.readFileSync(filename);
+  for (const { blob, file } of tracked) {
+    const source = execFileSync("git", ["cat-file", "blob", blob], {
+      cwd: root,
+      maxBuffer: 64 * 1024 * 1024
+    });
     if (source.includes(0)) continue;
     const candidates = new Set(source.toString("utf8").toLowerCase().match(/[a-z0-9._%+-]+@[a-z0-9.-]+|[a-z0-9_-]+/g) || []);
     for (const candidate of [...candidates]) {

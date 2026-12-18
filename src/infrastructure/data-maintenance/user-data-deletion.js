@@ -20,9 +20,15 @@ function pendingDeletion(config) {
 }
 
 function assertRecoveryClean(config, ownerDataRoot) {
+  const restoreStages = path.join(config.agentDataDirectory, '.orient-restore');
+  try {
+    if (!fs.lstatSync(restoreStages).isDirectory() || fs.readdirSync(restoreStages).length) {
+      fail('DATA_DELETE_RECOVERY_REQUIRED', 'Resolve restore staging artifacts before deleting user data');
+    }
+  } catch (error) { if (error.code !== 'ENOENT') throw error; }
   for (const directory of [config.agentDataDirectory, path.dirname(config.dataFile), ownerDataRoot]) {
     const names = fs.readdirSync(directory);
-    if (names.some(name => /^(?:restore-journal\.json|memory-transaction-journal\.json|execution-aggregate(?:-journal\.json|\.lock))/.test(name) ||
+    if (names.some(name => name.startsWith('.orient-restore.') || /^(?:restore-journal\.json|memory-transaction-journal\.json|execution-aggregate(?:-journal\.json|\.lock))/.test(name) ||
         /^(?:memories|memory-audit|owner|users|owner-chat-conversation|owner-work-profile|executions|events|approvals|checkpoints|idempotency|provider-consent|provider-models)\.json\.(?:tmp\.|txn\.|init\.|restore\.|lock(?:$|\.))/.test(name) ||
         /^(?:owner|owner-chat-conversation|owner-work-profile)\.json\..*\.tmp$/.test(name) ||
         (name.endsWith('.orient-delete-stage') && name !== JOURNAL_NAME + '.orient-delete-stage' && !pendingDeletion(config)))) {

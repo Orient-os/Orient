@@ -166,3 +166,15 @@ test('an abruptly killed deletion resumes after explicit stale lock recovery', a
   assert.equal((await run({ ...site, ...authorize, resume: true })).verified, true);
   assert.deepEqual(site.read(agentDataDirectory, 'executions.json'), []);
 });
+
+test('deletion refuses orphaned restore before-images even when the main restore journal is absent', async t => {
+  const site = fixture(t);
+  const stages = path.join(site.agentDataDirectory, '.orient-restore', 'abandoned');
+  fs.mkdirSync(stages, { recursive: true, mode: 0o700 });
+  site.write(stages, 'before-image.json', { privateFixture: true });
+  const row = { executionId: 'a', tenantId: 'tenant-a' };
+  site.write(site.agentDataDirectory, 'executions.json', [row]);
+  await assert.rejects(run({ ...site, ...authorize }), { code: 'DATA_DELETE_RECOVERY_REQUIRED' });
+  assert.deepEqual(site.read(site.agentDataDirectory, 'executions.json'), [row]);
+  assert.deepEqual(site.read(stages, 'before-image.json'), { privateFixture: true });
+});

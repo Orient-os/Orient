@@ -24,7 +24,28 @@ function capacityFailure() {
   });
 }
 
+function boundary(times, value, inclusive = false) {
+  let low = 0;
+  let high = times.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (times[middle] < value || (inclusive && times[middle] === value)) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+function activityKind(event) {
+  if (event.eventType === 'server_error') return 'serverErrors';
+  if (event.eventType !== 'authentication') return null;
+  if (event.outcome === 'user_login_success' || event.outcome === 'owner_login_success') return 'successfulLogins';
+  if (event.outcome === 'user_login_failed' || event.outcome === 'owner_login_failed') return 'failedLogins';
+  return null;
+}
+
 class JsonAccessAuditRepository {
+  #activityIndex = null;
+
   constructor(filePath, { maxFileBytes = 5 * 1024 * 1024, maxArchives = 3 } = {}) {
     if (!filePath || typeof filePath !== 'string') {
       throw new TypeError('filePath is required');
@@ -142,6 +163,70 @@ class JsonAccessAuditRepository {
       }
     }
     await fs.rename(this.filePath, this.filePath + '.1');
+    return true;
+  }
+
+  recordAuthenticationOutcome(outcome, timestamp = Date.now()) {
+    if (!['user_login_success','user_login_failed','owner_login_success','owner_login_failed'].includes(outcome)) return Promise.reject(new TypeError('Invalid authentication outcome'));
+    if (!Number.isFinite(timestamp)) return Promise.reject(new TypeError('Invalid activity timestamp'));
+    return this.record({ schemaVersion:1, eventId:require('node:crypto').randomUUID(), eventType:'authentication', outcome, timestamp:new Date(timestamp).toISOString() });
+  }
+
+  recordServerError(timestamp = Date.now()) {
+    if (!Number.isFinite(timestamp)) return Promise.reject(new TypeError('Invalid activity timestamp'));
+    return this.record({ schemaVersion:1, eventId:require('node:crypto').randomUUID(), eventType:'server_error', timestamp:new Date(timestamp).toISOString() });
+  }
+
+  async #stamp(filePath) {
+    try {
+      const stat = await fs.lstat(filePath, { bigint: true });
+      return [stat.dev, stat.ino, stat.mode, stat.nlink, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    }
+  }
+
+  #stamps() {
+    const paths = [this.filePath];
+    for (let index = 1; index <= this.maxArchives; index++) paths.push(this.filePath + '.' + index);
+    return Promise.all(paths.map(filePath => this.#stamp(filePath)));
+  }
+
+  #indexMatches(stamps) {
+    return this.#activityIndex && stamps.every((stamp, index) => stamp === this.#activityIndex.stamps[index]);
+  }
+
+  getMetricsSnapshot({ since, until } = {}) {
+    const operation = this.queue.then(async () => {
+      const start = typeof since === 'string' ? Date.parse(since) : NaN;
+      const end = typeof until === 'string' ? Date.parse(until) : NaN;
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start > end) throw new TypeError('Valid activity window required');
+
+      const stamps = await this.#stamps();
+      if (!this.#indexMatches(stamps)) {
+        this.#activityIndex = null;
+        const { records, lastHash } = await this.readVerifiedRecords().catch(error => {
+          this.initialized = false;
+          throw error;
+        });
+        const times = { successfulLogins: [], failedLogins: [], serverErrors: [] };
+        for (const { event } of records) {
+          const kind = activityKind(event);
+          const time = Date.parse(event.timestamp);
+          if (kind && Number.isFinite(time)) times[kind].push(time);
+        }
+        for (const list of Object.values(times)) list.sort((left, right) => left - right);
+        this.previousHash = lastHash;
+        this.#activityIndex = { times, stamps };
+      }
+
+      return Object.fromEntries(Object.entries(this.#activityIndex.times).map(([kind, times]) => [
+        kind, boundary(times, end, true) - boundary(times, start)
+      ]));
+    });
+    this.queue = operation.catch(() => {});
+    return operation;
   }
 
   async listRecent(limit = 100) {
@@ -149,22 +234,50 @@ class JsonAccessAuditRepository {
     await this.queue;
     await this.initialize();
     const { records } = await this.readVerifiedRecords();
-    return records.slice(-boundedLimit).reverse().map(({ event }) => ({
-      eventId: event.eventId,
-      requestId: event.requestId,
-      timestamp: event.timestamp,
-      sourceIp: event.sourceIp,
-      method: event.method,
-      route: event.route,
-      statusCode: event.statusCode,
-      userAgent: event.userAgent,
-      durationMs: event.durationMs,
-      authenticationOutcome: event.authenticationOutcome
-    }));
+    return records.slice(-boundedLimit).reverse().map(({ event }) => {
+      if (event.eventType === 'authentication') {
+        return {
+          eventId: event.eventId,
+          timestamp: event.timestamp,
+          route: '/authentication',
+          method: 'AUTH',
+          statusCode: 0,
+          durationMs: 0,
+          authenticationOutcome: event.outcome
+        };
+      }
+      if (event.eventType === 'server_error') {
+        return {
+          eventId: event.eventId,
+          timestamp: event.timestamp,
+          route: '/server-error',
+          method: 'SERVER',
+          statusCode: 500,
+          durationMs: 0,
+          authenticationOutcome: 'not_evaluated'
+        };
+      }
+      return {
+        eventId: event.eventId,
+        requestId: event.requestId,
+        timestamp: event.timestamp,
+        sourceIp: event.sourceIp,
+        method: event.method,
+        route: event.route,
+        statusCode: event.statusCode,
+        userAgent: event.userAgent,
+        durationMs: event.durationMs,
+        authenticationOutcome: event.authenticationOutcome
+      };
+    });
   }
 
   record(event) {
     const operation = this.queue.then(async () => {
+      if (this.#activityIndex && !this.#indexMatches(await this.#stamps())) {
+        this.#activityIndex = null;
+        this.initialized = false;
+      }
       await this.initialize();
       const previousHash = this.previousHash;
       const hash = hashEvent(previousHash, event);
@@ -172,7 +285,9 @@ class JsonAccessAuditRepository {
         ...event,
         integrity: { algorithm: 'sha256-chain-v1', previousHash, hash }
       }) + '\n';
-      await this.rotateIfNeeded(Buffer.byteLength(line, 'utf8'));
+      const index = this.#activityIndex;
+      this.#activityIndex = null;
+      const rotated = await this.rotateIfNeeded(Buffer.byteLength(line, 'utf8'));
       await fs.appendFile(this.filePath, line, { encoding: 'utf8', mode: 0o600, flag: 'a' });
       try {
         await fs.chmod(this.filePath, 0o600);
@@ -180,9 +295,19 @@ class JsonAccessAuditRepository {
         // Filesystem-specific permissions must be reviewed at deployment.
       }
       this.previousHash = hash;
+      if (index && !rotated) {
+        const kind = activityKind(event);
+        const time = Date.parse(event.timestamp);
+        if (kind && Number.isFinite(time)) {
+          const times = index.times[kind];
+          times.splice(boundary(times, time, true), 0, time);
+        }
+        index.stamps[0] = await this.#stamp(this.filePath);
+        this.#activityIndex = index;
+      }
       return { eventId: event.eventId, hash };
     });
-    this.queue = operation.catch(() => {});
+    this.queue = operation.catch(() => { this.initialized = false; });
     return operation;
   }
 }

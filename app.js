@@ -23,6 +23,8 @@ const OwnerIdentityService =
   require('./src/core/security/owner-identity-service');
 const OwnerIdentityRuntimeAdapter =
   require('./src/core/security/owner-identity-runtime-adapter');
+const OwnerMetricsService =
+  require('./src/application/owner/owner-metrics.service');
 const { createOwnerServer } = require('./server');
 
 const AgentRegistry =
@@ -211,6 +213,11 @@ const accessAuditRepository =
   new JsonAccessAuditRepository(
     require('path').join(config.agentDataDirectory, 'access-audit.jsonl')
   );
+const ownerActivityRepository =
+  new JsonAccessAuditRepository(
+    path.join(websiteDataDir, 'server-activity.jsonl'),
+    { maxFileBytes: 5 * 1024 * 1024, maxArchives: 3 }
+  );
 
 const ownerBootstrapPassword = process.env.ORIENT_OWNER_BOOTSTRAP_PASSWORD || process.env.ORIENT_OWNER_PASSWORD;
 const ownerEmail = process.env.ORIENT_OWNER_EMAIL?.trim() || undefined;
@@ -231,7 +238,12 @@ const ownerAuthService = new OwnerIdentityRuntimeAdapter({ identity: ownerIdenti
 const website = createOwnerServer({
   dataDir: websiteDataDir,
   identity: ownerAuthService,
+  activityAudit: ownerActivityRepository,
   log: () => {}
+});
+const ownerMetricsService = new OwnerMetricsService({
+  getAccountMetrics: options => website.getAccountMetrics(options),
+  getActivityMetrics: options => ownerActivityRepository.getMetricsSnapshot(options)
 });
 if (ownerIdentityService.createdBootstrap) {
   // The configured bootstrap secret is never written to logs or stdout.
@@ -539,7 +551,9 @@ const server =
     agentRoutes,
     accessAudit: accessAuditRepository,
     actionAudit,
+    activityAudit: ownerActivityRepository,
     ownerAuth: ownerAuthService,
+    ownerMetrics: ownerMetricsService,
     ownerProfile: ownerWorkProfileStore,
     providerRoutes,
     ownerChatStore: ownerChatConversationStore,

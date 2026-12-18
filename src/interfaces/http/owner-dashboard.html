@@ -13,7 +13,7 @@
 <body>
 <main class="wrap">
   <div class="brand"><img class="brand-logo" src="/assets/orient-logo.svg" alt="" aria-hidden="true"><span>ORIENT · PRIVATE ADMINISTRATION</span></div>
-  <header class="head"><h1>لوحة تحكم المالك</h1><div class="row"><span class="pill">إحصائيات الموقع ونشاط السيرفر</span><a class="btn secondary" href="/chat">فتح مساحة المحادثة</a></div></header>
+  <header class="head"><h1>لوحة تحكم المالك</h1><div class="row"><span class="pill">وصول محلي</span></div></header>
   <section id="login-card" class="card">
     <h2>تسجيل دخول آمن</h2>
     <p class="muted">لوحة إحصائيات الحسابات ونشاط السيرفر وإعدادات المزودات.</p>
@@ -24,8 +24,12 @@
     </form>
   </section>
   <section id="console" class="hidden">
+    <div class="card">
+      <div class="row"><h2 style="margin:0">مركز الأمان</h2><span id="session-status" class="status">الجلسة محمية</span><a id="dashboard-link" class="btn secondary" href="/dashboard">لوحة التشغيل</a><a id="workbench-link" class="btn secondary" href="/workbench">اختبار المهام</a><a id="chat-link" class="btn secondary" href="/chat">محادثة ORIENT</a><button id="refresh" class="btn secondary">تحديث السجل</button><button id="logout" class="btn secondary">تسجيل الخروج</button></div>
+      <p class="muted">يعرض سجل الوصول والموافقات المعلقة. لا يسجل سجل الوصول محتوى المهام أو كلمات المرور أو رموز الجلسات؛ وتُعرض تفاصيل التغييرات المقترحة في قسم المراجعة الخاص بالمالك فقط.</p>
+    </div>
     <section class="card" id="metrics-card">
-      <div class="row"><h2 style="margin:0">إحصائيات الحسابات ونشاط السيرفر</h2><span id="metrics-updated" class="metrics-updated">لم يتم التحديث بعد</span><button id="refresh-metrics" class="btn secondary" type="button">تحديث المقاييس</button><button id="logout" class="btn secondary" type="button">تسجيل الخروج</button></div>
+      <div class="row"><h2 style="margin:0">إحصائيات الحسابات ونشاط السيرفر</h2><span id="metrics-updated" class="metrics-updated">لم يتم التحديث بعد</span><button id="refresh-metrics" class="btn secondary" type="button">تحديث المقاييس</button></div>
       <p id="metrics-status" class="muted" role="status" aria-live="polite">جارٍ تحميل المقاييس…</p>
       <div id="metrics-summary" class="metric-grid" aria-label="المقاييس العامة"></div>
       <p class="muted">إجمالي الحسابات والحسابات المعطلة حالة حالية. الحسابات الجديدة خلال آخر 7 أيام. تسجيلات الدخول وأخطاء السيرفر خلال آخر 24 ساعة.</p>
@@ -38,7 +42,7 @@
       <div id="provider-items"></div>
     </div>
     <section class="card">
-      <div class="row"><h2 style="margin:0">أحداث الوصول الأخيرة</h2><button id="refresh" class="btn secondary" type="button">تحديث السجل</button></div>
+      <div class="row"><h2 style="margin:0">أحداث الوصول الأخيرة</h2></div>
       <div id="audit-status" class="muted" role="status">جارٍ تحميل السجل…</div>
       <div class="table-wrap"><table><thead><tr><th>الوقت</th><th>عنوان IP</th><th>المسار</th><th>الطريقة</th><th>HTTP</th><th>المصادقة</th><th>المدة</th></tr></thead><tbody id="audit-rows"></tbody></table></div>
     </section>

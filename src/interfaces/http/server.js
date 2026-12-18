@@ -97,7 +97,9 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
       res.setHeader('X-ORIENT-Unsandboxed', 'true');
     }
     res.on('finish', () => {
-      if (accessAudit && typeof accessAudit.record === 'function') {
+      const dashboardPoll = authenticationOutcome === 'authenticated' && req.method === 'GET' &&
+        (requestUrl.pathname === '/owner/metrics' || requestUrl.pathname === '/owner/audit');
+      if (!dashboardPoll && accessAudit && typeof accessAudit.record === 'function') {
         const event = createAccessAuditEvent({
           requestId,
           sourceIp: req.socket?.remoteAddress,

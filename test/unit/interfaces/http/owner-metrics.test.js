@@ -2,7 +2,7 @@
 const test=require('node:test'); const assert=require('node:assert/strict'); const fs=require('node:fs'); const path=require('node:path');
 const createServer=require('../../../../src/interfaces/http/server'); const OwnerAuthService=require('../../../../src/core/security/owner-auth-service');
 const PASSWORD='owner-metrics-test-password-2026';
-async function withServer(ownerMetrics, run, authOptions = {}, writeOutcome = null) {
+async function withServer(ownerMetrics, run, authOptions = {}, writeOutcome = null, accessEvents = []) {
   const activityEvents = [];
   const activityAudit = {
     recordAuthenticationOutcome(outcome) {
@@ -23,7 +23,7 @@ async function withServer(ownerMetrics, run, authOptions = {}, writeOutcome = nu
   const server = createServer({
     memoryRoutes: {}, agentRoutes: {}, ownerAuth: new OwnerAuthService({ password: PASSWORD, ...authOptions }),
     ownerMetrics, activityAudit,
-    accessAudit: { async record() {}, async listRecent() { return []; } }
+    accessAudit: { async record(event) { accessEvents.push(event); }, async listRecent() { return []; } }
   });
   await new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -238,4 +238,39 @@ test('owner approvals preview the file and gate resume on hash validation while 
     ['/owner/executions/valid/resume', 'fixture-csrf', { approval: { approvalId: 'approved-id' } }],
     ['/owner/executions/invalid/cancel', 'fixture-csrf', { reason: 'owner_rejected' }]
   ]);
+});
+
+test('the security center retains its authenticated session badge and Runtime shortcuts', () => {
+  const html = fs.readFileSync(require.resolve('../../../../src/interfaces/http/owner-dashboard.html'), 'utf8');
+  assert.match(html, /<h2[^>]*>مركز الأمان<\/h2>/);
+  assert.match(html, /id="session-status"[^>]*>الجلسة محمية</);
+  for (const route of ['dashboard', 'workbench', 'chat']) {
+    assert.match(html, new RegExp('id="' + route + '-link"[^>]*href="/' + route + '"'));
+  }
+  for (const control of ['refresh', 'logout']) {
+    assert.equal([...html.matchAll(new RegExp('id="' + control + '"', 'g'))].length, 1);
+  }
+});
+
+test('authorized dashboard polling leaves the access log unchanged while denials still have an audit event', async () => {
+  const accessEvents = [];
+  await withServer({ async getSnapshot() { throw new Error('fixture metrics failure'); } }, async origin => {
+    const cookie = await login(origin);
+    const denied = await fetch(origin + '/owner/audit');
+    assert.equal(denied.status, 401);
+    await denied.arrayBuffer();
+    for (let index = 0; index < 2; index++) {
+      for (const [route, status] of [['/owner/audit', 200], ['/owner/metrics', 503]]) {
+        const response = await fetch(origin + route + '?poll=1', { headers: { Cookie: cookie } });
+        assert.equal(response.status, status);
+        await response.arrayBuffer();
+      }
+    }
+    const other = await fetch(origin + '/owner/session', { headers: { Cookie: cookie } });
+    assert.equal(other.status, 200);
+    await other.arrayBuffer();
+    assert.deepEqual(accessEvents.map(event => [event.route, event.statusCode]), [
+      ['/owner/login', 200], ['/owner/audit', 401], ['/owner/session', 200]
+    ]);
+  }, {}, null, accessEvents);
 });

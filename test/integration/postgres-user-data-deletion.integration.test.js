@@ -38,10 +38,20 @@ test('PostgreSQL tenant deletion verifies its isolated scope and installation de
     }), { code: 'DATA_DELETE_DATABASE_BUSY' });
   } finally { await pool.end(); }
 
-  const result = await deleteUserData({
+  const options = {
     ...site, scope: { kind: 'tenant', tenantId: 'tenant-a' }, confirmation: 'DELETE:tenant-a', password
-  });
+  };
+  await assert.rejects(deleteUserData({
+    ...options,
+    afterWrite() { throw Object.assign(new Error('interrupted before PostgreSQL commit'), { code: 'TEST_INTERRUPTED' }); }
+  }), { code: 'TEST_INTERRUPTED' });
+  const before = new Pool({ connectionString: target.toString() });
+  try {
+    assert.deepEqual((await before.query('SELECT execution_id FROM executions ORDER BY execution_id')).rows.map(row => row.execution_id), ['a', 'b']);
+  } finally { await before.end(); }
+  const result = await deleteUserData({ ...options, resume: true });
   assert.equal(result.verified, true);
+  assert.deepEqual(result.maintenance, { operation: 'VACUUM ANALYZE', tables: ['idempotency', 'executions'], skipped: [] });
   assert.deepEqual(result.stores.filter(row => row.store === 'executions'), [{ store: 'executions', removed: 1 }]);
   const verify = new Pool({ connectionString: target.toString() });
   try {

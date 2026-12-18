@@ -76,12 +76,15 @@ test('installation deletion clears accounts and their activity, preserving the o
   write(ownerDataRoot, 'users.json', [{ id: 'old-user' }]);
   write(ownerDataRoot, 'owner-chat-conversation.json', { history: ['private fixture'] });
   fs.writeFileSync(path.join(agentDataDirectory, 'access-audit.jsonl.1'), 'private access metadata\n', { mode: 0o600 });
-  fs.writeFileSync(path.join(ownerDataRoot, 'server-activity.jsonl'), 'private activity metadata\n', { mode: 0o600 });
+  for (const file of ['server-activity.jsonl', 'server-activity.jsonl.1']) {
+    fs.writeFileSync(path.join(ownerDataRoot, file), 'private activity metadata\n', { mode: 0o600 });
+  }
   await run({ ...site, scope: { kind: 'all' }, password, confirmation: 'DELETE:ALL' });
   assert.deepEqual(read(ownerDataRoot, 'users.json'), []);
   assert.equal(fs.existsSync(path.join(ownerDataRoot, 'owner-chat-conversation.json')), false);
   assert.equal(fs.existsSync(path.join(agentDataDirectory, 'access-audit.jsonl.1')), false);
   assert.equal(fs.existsSync(path.join(ownerDataRoot, 'server-activity.jsonl')), false);
+  assert.equal(fs.existsSync(path.join(ownerDataRoot, 'server-activity.jsonl.1')), false);
   assert.equal(read(ownerDataRoot, 'owner.json').passwordHash, passwordHash);
   assert.deepEqual(read(ownerDataRoot, 'owner.json').sessions, []);
   assert.deepEqual(read(repoRoot, 'backup.json'), [{ note: 'retained backup fixture' }]);
@@ -143,11 +146,20 @@ test('deletion CLI requires explicit scope confirmation and interactive password
   }
 });
 
-test('an abruptly killed deletion resumes after explicit stale lock recovery', async t => {
+test('SIGKILL during SQLite deletion resumes, compacts free pages and preserves the other tenant', async t => {
   const { spawnSync } = require('node:child_process');
-  const site = fixture(t);
+  const site = fixture(t, 'sqlite');
   const { repoRoot, ownerDataRoot, config, agentDataDirectory } = site;
-  site.write(agentDataDirectory, 'executions.json', [{ executionId: 'a', tenantId: 'tenant-a' }]);
+  const SqlitePersistence = require('../../../src/infrastructure/persistence/sqlite/sqlite-persistence');
+  const filePath = path.join(agentDataDirectory, 'orient.db');
+  const sql = new SqlitePersistence({ filePath });
+  try {
+    for (const [id, tenantId, note] of [['a', 'tenant-a', 'x'.repeat(200_000)], ['b', 'tenant-b', 'retained']]) {
+      sql.db.run('INSERT INTO executions(execution_id,payload,updated_at) VALUES (?,?,?)',
+        [id, JSON.stringify({ executionId: id, metadata: { tenantId }, note }), '2026-01-01']);
+    }
+  } finally { sql.close(); }
+  site.write(path.dirname(config.dataFile), 'memories.json', [{ tenantId: 'tenant-a', text: 'legacy fixture' }]);
   const deletion = require.resolve('../../../src/infrastructure/data-maintenance/user-data-deletion');
   const ledgerPath = require.resolve('../../../src/infrastructure/security/action-audit-ledger');
   const options = { repoRoot, ownerDataRoot, config, ...authorize };
@@ -163,8 +175,18 @@ test('an abruptly killed deletion resumes after explicit stale lock recovery', a
   await assert.rejects(run({ ...site, ...authorize, resume: true }), { code: 'BACKUP_MAINTENANCE_LOCK_STALE' });
   const { recoverMaintenanceLock } = require('../../../src/infrastructure/backup/maintenance-lock');
   recoverMaintenanceLock({ repoRoot, confirmation: 'RECOVER-ORIENT-MAINTENANCE-LOCK', reason: 'fixture crash' });
-  assert.equal((await run({ ...site, ...authorize, resume: true })).verified, true);
-  assert.deepEqual(site.read(agentDataDirectory, 'executions.json'), []);
+  const result = await run({ ...site, ...authorize, resume: true });
+  assert.equal(result.verified, true);
+  const reopened = new SqlitePersistence({ filePath });
+  try {
+    assert.deepEqual(reopened.db.query('SELECT execution_id FROM executions').map(row => row.execution_id), ['b']);
+    assert.equal(reopened.db.query('PRAGMA freelist_count')[0].freelist_count, 0);
+  } finally { reopened.close(); }
+  assert.equal(site.read(path.dirname(config.dataFile), 'memories.json')[0].text, 'legacy fixture');
+  const report = JSON.stringify(result);
+  for (const item of ['memories.json', 'SQLite', 'dead tuples', 'owner email', 'cli-session.json', 'secure erasure']) {
+    assert.ok(report.includes(item), item);
+  }
 });
 
 test('deletion refuses orphaned restore before-images even when the main restore journal is absent', async t => {
@@ -177,4 +199,31 @@ test('deletion refuses orphaned restore before-images even when the main restore
   await assert.rejects(run({ ...site, ...authorize }), { code: 'DATA_DELETE_RECOVERY_REQUIRED' });
   assert.deepEqual(site.read(site.agentDataDirectory, 'executions.json'), [row]);
   assert.deepEqual(site.read(stages, 'before-image.json'), { privateFixture: true });
+});
+
+
+test('owner can abort a diverged deletion and unblock startup without changing any data files', async t => {
+  const site = fixture(t);
+  const original = [{ executionId: 'a', metadata: { tenantId: 'tenant-a' } }];
+  site.write(site.agentDataDirectory, 'executions.json', original);
+  await assert.rejects(run({
+    ...site, ...authorize,
+    afterWrite() { throw Object.assign(new Error('interrupted'), { code: 'TEST_INTERRUPTED' }); }
+  }), { code: 'TEST_INTERRUPTED' });
+  const intervening = [...original, { executionId: 'later', metadata: { tenantId: 'tenant-b' } }];
+  site.write(site.agentDataDirectory, 'executions.json', intervening);
+  await assert.rejects(run({ ...site, ...authorize, resume: true }), { code: 'DATA_DELETE_PLAN_DIVERGED' });
+
+  const abort = require('../../../src/infrastructure/data-maintenance/user-data-deletion').abortUserDataDeletion;
+  const beforeOwner = fs.readFileSync(path.join(site.ownerDataRoot, 'owner.json'));
+  const load = require('../../../src/infrastructure/backup/startup-recovery-gate').runStartupRecoveryGate;
+  assert.throws(() => load(site), { code: 'DATA_DELETE_RESUME_REQUIRED' });
+  await assert.rejects(abort({ ...site, confirmation: 'ABORT:DELETE', password: 'wrong' }), { code: 'BACKUP_OWNER_PASSWORD_REJECTED' });
+  await assert.rejects(abort({ ...site, confirmation: 'wrong', password }), { code: 'DATA_DELETE_ABORT_CONFIRMATION_REQUIRED' });
+  assert.equal((await abort({ ...site, confirmation: 'ABORT:DELETE', password })).aborted, true);
+  assert.deepEqual(fs.readFileSync(path.join(site.ownerDataRoot, 'owner.json')), beforeOwner);
+  assert.deepEqual(site.read(site.agentDataDirectory, 'executions.json'), intervening);
+  assert.equal(fs.existsSync(path.join(site.agentDataDirectory, 'deletion-journal.json')), false);
+  assert.match(await site.actionAudit.export(), /data\.deletion\.aborted/);
+  assert.doesNotThrow(() => load(site));
 });

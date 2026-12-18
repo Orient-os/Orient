@@ -355,3 +355,38 @@ test('deletion inspection requires exactly one scope and leaves all data untouch
   assert.ok(plan.stores.some(({ name, handling }) => name === 'Agent action ledger' && handling === 'preserve'));
   assert.ok(plan.stores.some(({ name, handling }) => name === 'Runtime and website sessions' && handling === 'revoke'));
 });
+
+test('a pending deletion blocks all four maintenance mutations before opening a password prompt', t => {
+  const cli = createCliSnapshot(t);
+  const agent = path.join(path.dirname(path.dirname(cli)), 'data', 'agent');
+  fs.mkdirSync(agent, { recursive: true });
+  fs.writeFileSync(path.join(agent, 'deletion-journal.json'), '{}');
+  for (const args of [
+    ['restore', 'backup.orient'],
+    ['export', 'backup.orient'],
+    ['reassign', 'executions', '/tmp/fixture.json', 'id', 'tenant', '--confirm', 'REASSIGN:id:tenant', '--reason', 'fixture'],
+    ['memory-journal', 'recover', '--confirm-recovery', 'RECOVER-ORIENT-MEMORY-JOURNAL', '--reason', 'fixture']
+  ]) {
+    const result = spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', timeout: 5000 });
+    assert.match(result.stderr, /DATA_DELETE_RESUME_REQUIRED/, args[0]);
+  }
+});
+
+test('the delete abort command requires the explicit confirmation phrase', () => {
+  const { parseArgs } = require('../../bin/orient-data');
+  assert.deepEqual(parseArgs(['delete', 'abort', '--confirm', 'ABORT:DELETE']), {
+    command: 'delete-abort', confirmation: 'ABORT:DELETE'
+  });
+  assert.throws(() => parseArgs(['delete', 'abort']), { code: 'BACKUP_USAGE' });
+});
+
+test('Windows and macOS deletion errors explain the Linux-only boundary', t => {
+  const cli = createCliSnapshot(t);
+  for (const platform of ['win32', 'darwin']) {
+    const script = `Object.defineProperty(process,'platform',{value:process.argv[2]});
+    try { require(process.argv[1]).main(['delete','apply','--all','--confirm','DELETE:ALL']); }
+    catch (error) { process.stderr.write(error.code+' '+error.message); process.exitCode=1; }`;
+    const result = spawnSync(process.execPath, ['-e', script, cli, platform], { encoding: 'utf8' });
+    assert.match(result.stderr, /DATA_DELETE_PLATFORM_UNSUPPORTED.*Linux.*Windows.*macOS/);
+  }
+});

@@ -10,7 +10,13 @@ function fail(code, message) {
 }
 
 const ownRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const bytes = value => Buffer.from(JSON.stringify(value, null, 2) + '\n');
+function bytes(value) {
+  const encoded = Buffer.from(JSON.stringify(value) + '\n');
+  if (encoded.length > MAX_RAW_BYTES) {
+    fail('DATA_DELETE_SOURCE_TOO_LARGE', 'Deletion output exceeds the verified storage size limit');
+  }
+  return encoded;
+}
 const digest = contents => contents === null ? null : createHash('sha256').update(contents).digest('hex');
 const read = file => readRegularFile(file, MAX_RAW_BYTES, false);
 

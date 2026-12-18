@@ -50,11 +50,12 @@ test('JSON durable approvals are opt-in and declare immutable decision interface
   );
 });
 
-test('JSON resume leases are opt-in and declare owner-scoped checkpoint interfaces', () => {
+test('JSON resume leases are opt-in tenant-scoped leaseId tokens, not owner or version leases', () => {
   const { MANIFESTS } = require('../../../../src/infrastructure/persistence/manifests/persistence-manifest-registry');
   const declaration = MANIFESTS.json.capabilities['execution.resumeLease'];
   assert.equal(declaration.status, 'SUPPORTED');
-  assert.ok(declaration.guarantees.includes('execution.resume.lease-ownership'));
+  assert.ok(declaration.guarantees.includes('execution.resume.tenant-lease-exclusion'));
+  assert.equal(declaration.guarantees.includes('execution.resume.lease-ownership'), false);
   assert.deepEqual(declaration.interfaces, [
     'checkpoints.acquireResumeLease', 'checkpoints.renewResumeLease',
     'checkpoints.releaseResumeLease'
@@ -65,10 +66,31 @@ test('JSON resume leases are opt-in and declare owner-scoped checkpoint interfac
     enabledCapabilities: ['execution.resumeLease']
   });
   assert.equal(resolved.capabilities['execution.resumeLease'].enabled, true);
-  assert.ok(
-    resolved.capabilities['execution.resumeLease']
-      .guaranteeEvidence['execution.resume.lease-ownership'].length > 0
-  );
+  const evidence = resolved.capabilities['execution.resumeLease']
+    .guaranteeEvidence['execution.resume.tenant-lease-exclusion'];
+  assert.ok(evidence.length > 0);
+  assert.ok(evidence.some(item =>
+    item.testName === 'JSON resume lease is tenant-scoped and renews or releases only with its opaque leaseId token'
+  ));
+});
+
+test('Postgres resume leases document tenant-scoped leaseId semantics without owner or version claims', () => {
+  const { MANIFESTS } = require('../../../../src/infrastructure/persistence/manifests/persistence-manifest-registry');
+  const declaration = MANIFESTS.postgres.capabilities['execution.resumeLease'];
+  assert.equal(declaration.status, 'SUPPORTED');
+  assert.ok(declaration.guarantees.includes('execution.resume.tenant-lease-exclusion'));
+  assert.equal(declaration.guarantees.includes('execution.resume.lease-ownership'), false);
+  const resolved = resolvePersistenceCapabilities({
+    adapter: 'postgres',
+    profile: 'postgres',
+    enabledCapabilities: ['execution.resumeLease']
+  });
+  const evidence = resolved.capabilities['execution.resumeLease']
+    .guaranteeEvidence['execution.resume.tenant-lease-exclusion'];
+  assert.ok(evidence.length > 0);
+  assert.ok(evidence.some(item =>
+    item.testName === 'PostgreSQL resume leases are tenant-scoped and renew or release only with the current leaseId token'
+  ));
 });
 
 test('unsupported optional capabilities cannot be enabled', () => {

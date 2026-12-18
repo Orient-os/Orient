@@ -8,6 +8,8 @@ const path = require('node:path');
 const JsonPersistence = require('../../../../src/infrastructure/persistence/json-persistence');
 const JsonCheckpointRepository = require('../../../../src/infrastructure/persistence/json/checkpoint.repository');
 const SqlitePersistence = require('../../../../src/infrastructure/persistence/sqlite/sqlite-persistence');
+const { PostgresPersistence } = require('../../../../src/infrastructure/persistence/postgres/postgres-persistence');
+const { resolvePersistenceCapabilities } = require('../../../../src/core/persistence/contracts/persistence-capability-validator');
 
 function createAggregateContext() {
   return {
@@ -107,6 +109,50 @@ test('SQLite adapter reads no partial aggregate after checkpoint commit failure'
   }
 });
 
+
+test('Postgres adapter without atomic aggregate capability uses the legacy checkpoint path', async () => {
+  const persistence = new PostgresPersistence({
+    pool: { query: async () => ({ rows: [], rowCount: 0 }) }
+  });
+  const capabilities = resolvePersistenceCapabilities({
+    adapter: 'postgres',
+    profile: 'postgres'
+  });
+  assert.equal(capabilities.capabilities['execution.atomicCommit'].status, 'UNSUPPORTED');
+  assert.equal(typeof persistence.commitExecutionAggregate, 'undefined');
+
+  const calls = [];
+  persistence.executions.update = async (executionId, snapshot, options) => {
+    calls.push(['execution', executionId, options.tenantId]);
+    return { ...snapshot };
+  };
+  persistence.events.appendMany = async (events, options) => {
+    calls.push(['events', events.map(event => event.id), options.tenantId]);
+    return events;
+  };
+  persistence.checkpoints.save = async (snapshot, options) => {
+    calls.push(['checkpoint', snapshot.executionId, options.reason]);
+    return { checkpointId: 'checkpoint-legacy', snapshot };
+  };
+
+  const context = createAggregateContext();
+  const published = [];
+  const coordinator = new ExecutionPersistenceCoordinator({
+    persistence,
+    tenantId: context.tenantId,
+    persistenceCapabilities: capabilities,
+    progressHub: { publish(value) { published.push(value); } }
+  });
+
+  const result = await coordinator.checkpoint(context, 'update', 'runtime_checkpoint');
+
+  assert.deepEqual(calls.map(call => call[0]), ['execution', 'events', 'checkpoint']);
+  assert.equal(result.snapshot.executionId, context.executionId);
+  assert.deepEqual(result.events.map(event => event.id), ['event-adapter-atomic']);
+  assert.equal(result.checkpoint.checkpointId, 'checkpoint-legacy');
+  assert.equal(coordinator.persistedEventOffsets.get(context), context.events.length);
+  assert.equal(published.length, 1);
+});
 
 test('checkpoint does not advance event offset when durable event append fails', async () => {
   const calls = [];

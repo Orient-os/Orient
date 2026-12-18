@@ -30,6 +30,19 @@ test('persistence factory defaults to JSON when mode is omitted', () => {
   assert.ok(result.adapter instanceof JsonPersistence);
 });
 
+test('JSON persistence health exposes the durable approvals repository', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-json-health-'));
+  const result = createPersistence({ ...baseConfig, agentDataDirectory: directory });
+  try {
+    const health = result.adapter.health();
+    assert.equal(health.adapter, 'json');
+    assert.equal(health.repositories.approvals, true);
+  } finally {
+    await result.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('persistence factory rejects unknown modes instead of silently falling back to JSON', () => {
   for (const persistenceMode of ['postgress', 'unexpected', 'JSON', 'POSTGRES']) {
     assert.throws(

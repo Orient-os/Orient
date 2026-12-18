@@ -14,17 +14,36 @@ const installCommands = [
 ].join('\n');
 
 const en = {
-  navigation: { home: 'Home', about: 'About', install: 'Install', contact: 'Contact', reports: 'Reports', privacy: 'Privacy', terms: 'Terms' },
-  labels: { nav: 'Main navigation', footer: 'Other pages', skip: 'Skip to content', try: 'How to try it', repo: 'View repository', contributors: 'Built by ORIENT contributors' },
+  navigation: { home: 'Home', product: 'Product', approvals: 'Approvals', android: 'Android', about: 'About', install: 'Guide', contact: 'Contact', reports: 'Reports', privacy: 'Privacy', terms: 'Terms' },
+  labels: { nav: 'Main navigation', footer: 'Other pages', skip: 'Skip to content', contributors: 'Built by ORIENT contributors' },
   home: {
-    title: 'Personal AI. Under your control.',
-    description: 'ORIENT is a local AI runtime for turning goals into reviewable work, with approvals and a record of what ran.',
-    stage: 'In active development',
-    diagram: { caption: 'Execution path', input: 'Your goal', plan: 'Review the plan', approval: 'Approve consequential actions', result: 'Inspect the result', local: 'Runs on your machine' },
-    features: [
-      ['Keep execution local', 'The runtime belongs on your machine. The public site provides project information and installation instructions.'],
-      ['Review consequential actions', 'Approvals give you a chance to review what the runtime is about to do.'],
-      ['See what ran', 'Use execution records to inspect outcomes and see where a task stopped.']
+    title: 'Your AI, on your machine. The call is yours.',
+    description: 'ORIENT is a local AI runtime for turning goals into reviewable work, with approvals and a record of what ran.'
+  },
+  product: {
+    title: 'A local runtime you can inspect',
+    description: 'ORIENT coordinates tasks, tools, approvals and execution records on your computer.',
+    sections: [
+      ['One runtime', 'The browser workbench, CLI and Android companion submit tasks through the runtime. The clients are not separate execution engines.'],
+      ['Tools and task history', 'Use the local workbench to submit supported tasks and inspect status and recorded events. The browser demo on this site does not connect to the runtime.'],
+      ['Planned', 'A hosted runtime you can start from this public website is not available.']
+    ]
+  },
+  approvals: {
+    title: 'Review consequential actions',
+    description: 'ORIENT can require an owner decision before authorized tools perform consequential work.',
+    sections: [
+      ['Before a decision', 'Review the proposed steps, which files or tools are in scope, and what the task requests. An approval does not grant tools permissions they do not already have.'],
+      ['After a decision', 'Use task state and recorded events to find out what actually ran. A successful submission alone does not mean execution completed.'],
+      ['Try both outcomes', 'The homepage simulation shows the same approval card changing state on approval or denial. It does not execute outside the page.']
+    ]
+  },
+  android: {
+    title: 'ORIENT on Android',
+    description: 'A Kotlin companion for an ORIENT service running on the same Android device.',
+    sections: [
+      ['Available in source', 'Sign in to the local service, submit supported tasks, and inspect task and execution status. The companion can hand off a call to the system dialer.'],
+      ['Planned, not implemented', 'A background phone agent and additional device integrations are not available. This companion does not record calls or send messages.']
     ]
   },
   about: {
@@ -60,25 +79,44 @@ const en = {
 };
 
 const ar = {
-  navigation: { home: 'الرئيسية', about: 'عن المشروع', install: 'التثبيت', contact: 'التواصل', reports: 'البلاغات', privacy: 'الخصوصية', terms: 'شروط الاستخدام' },
-  labels: { nav: 'التنقل الرئيسي', footer: 'صفحات أخرى', skip: 'انتقل إلى المحتوى', try: 'كيف تجرّبه', repo: 'المستودع على GitHub', contributors: 'تطوير مساهمي ORIENT' },
+  navigation: { home: 'الرئيسية', product: 'المنتج', approvals: 'الموافقات', android: 'أندرويد', about: 'عن المشروع', install: 'الدليل', contact: 'التواصل', reports: 'البلاغات', privacy: 'الخصوصية', terms: 'شروط الاستخدام' },
+  labels: { nav: 'التنقل الرئيسي', footer: 'صفحات أخرى', skip: 'انتقل إلى المحتوى', contributors: 'تطوير مساهمي ORIENT' },
   home: {
-    title: 'ذكاء اصطناعي شخصي تحت سيطرتك',
-    description: 'أورينت بيئة تشغيل محلية تحوّل أهدافك إلى عمل يمكنك مراجعته، مع موافقات وسجل لما نُفّذ.',
-    stage: 'قيد التطوير',
-    diagram: { caption: 'مسار التنفيذ', input: 'حدّد هدفك', plan: 'راجع الخطة', approval: 'وافق على الإجراءات المؤثرة', result: 'افحص النتيجة', local: 'التشغيل على جهازك' },
-    features: [
-      ['شغّل على جهازك', 'تعمل بيئة التشغيل على جهازك. يحتوي الموقع العام على معلومات المشروع وتعليمات التثبيت.'],
-      ['راجع الإجراءات المؤثرة', 'تتيح لك الموافقات مراجعة ما ستفعله بيئة التشغيل قبل التنفيذ.'],
-      ['اطّلع على ما نُفّذ', 'استخدم سجلات التنفيذ لمراجعة النتائج ومعرفة أين توقّفت المهمة.']
+    title: 'الوكيل على جهازك. والقرار لك.',
+    description: 'ORIENT بيئة تشغيل محلية تحوّل أهدافك إلى عمل يمكنك مراجعته، مع موافقات وسجل لما نُفّذ.'
+  },
+  product: {
+    title: 'بيئة تشغيل محلية يمكنك مراجعتها',
+    description: 'ينسّق ORIENT المهام والأدوات والموافقات وسجل التنفيذ على جهازك.',
+    sections: [
+      ['محرّك واحد', 'ترسل واجهة المهام وسطر الأوامر وتطبيق أندرويد الطلبات إلى بيئة التشغيل. لا تعمل هذه الواجهات كمحرّكات تنفيذ منفصلة.'],
+      ['الأدوات وسجل المهام', 'استخدم الواجهة المحلية لإرسال المهام المدعومة ومراجعة حالتها والأحداث المسجلة. العرض في هذا الموقع لا يتصل بالمحرّك.'],
+      ['مخطط', 'بيئة تشغيل مستضافة يمكنك تشغيلها من هذا الموقع العام غير متاحة.']
+    ]
+  },
+  approvals: {
+    title: 'راجع الإجراءات المؤثرة',
+    description: 'يمكن أن يطلب ORIENT قرار المالك قبل أن تنفّذ الأدوات المصرّح بها إجراءً مؤثرًا.',
+    sections: [
+      ['قبل القرار', 'راجع الخطوات المقترحة والملفات أو الأدوات المعنية والهدف المطلوب. لا تمنح الموافقة أذونات لم تكن متاحة للأداة.'],
+      ['بعد القرار', 'افحص حالة المهمة والأحداث المسجلة لمعرفة ما نُفّذ فعلًا. قبول الطلب لا يثبت اكتمال التنفيذ.'],
+      ['جرّب النتيجتين', 'تتغير حالة بطاقة الموافقة في محاكاة الصفحة الرئيسية عند الموافقة أو الرفض. لا تنفّذ المحاكاة أي شيء خارج الصفحة.']
+    ]
+  },
+  android: {
+    title: 'ORIENT على أندرويد',
+    description: 'تطبيق مرافق مكتوب بلغة Kotlin لخدمة ORIENT التي تعمل على جهاز أندرويد نفسه.',
+    sections: [
+      ['متاح في الكود', 'سجّل الدخول إلى الخدمة المحلية وأرسل المهام المدعومة وافحص حالة التنفيذ. يمكن للتطبيق إحالة إجراء اتصال إلى تطبيق الهاتف.'],
+      ['مخطط ولم يُنفّذ', 'وكيل يعمل في الخلفية وربط أدوات إضافية بالجهاز غير متاحين. التطبيق المرافق لا يسجل المكالمات ولا يرسل الرسائل.']
     ]
   },
   about: {
-    title: 'عن أورينت',
+    title: 'عن ORIENT',
     description: 'بيئة تشغيل شخصية للذكاء الاصطناعي يطوّرها مساهمو ORIENT بصورة علنية.'
   },
   install: {
-    title: 'ثبّت أورينت على جهازك',
+    title: 'ثبّت ORIENT على جهازك',
     description: 'شغّل نسخة التطوير محليًا باستخدام Node.js 22 أو إصدار أحدث، مع npm.',
     setup: 'ثبّت وشغّل',
     instructions: 'نفّذ الأوامر التالية في طرفية تدعم Bash. اختر كلمة مرور مؤقتة غير شائعة من 15 حرفًا على الأقل. راجع دليل إعداد المالك للإصدار الذي تثبّته. عنوان البريد يُستخدم معرّفًا لتسجيل الدخول المحلي.',
@@ -97,11 +135,11 @@ const ar = {
   },
   privacy: {
     title: 'الخصوصية',
-    description: 'كيف يتعامل الموقع العام وبيئة تشغيل أورينت المحلية مع المعلومات.'
+    description: 'كيف يتعامل الموقع العام وبيئة تشغيل ORIENT المحلية مع المعلومات.'
   },
   terms: {
     title: 'شروط الاستخدام',
-    description: 'شروط استخدام الموقع العام لأورينت وتجربة نسخة التطوير.'
+    description: 'شروط استخدام الموقع العام لORIENT وتجربة نسخة التطوير.'
   }
 };
 

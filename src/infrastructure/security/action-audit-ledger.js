@@ -12,6 +12,7 @@ const TYPES = new Set([
   'approval.requested', 'approval.granted', 'approval.denied', 'approval.expired'
 ]);
 const CAPACITY_BYTES = 16 * 1024 * 1024;
+const MAX_LEDGER_BYTES = 128 * 1024 * 1024;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function auditError(code) {
@@ -67,6 +68,7 @@ function inspect(raw, offset, previousHash) {
 
 class ActionAuditLedger {
   #queue = Promise.resolve();
+  #tail = null;
 
   static runtimeFile({ projectRoot, ownerDataRoot, directory = process.env.ORIENT_ACTION_AUDIT_DIRECTORY ||
     path.join(os.homedir(), '.orient', 'action-audit') } = {}) {
@@ -85,10 +87,14 @@ class ActionAuditLedger {
     return path.join(canonical, 'agent-actions.jsonl');
   }
 
-  constructor(file, { clock = () => new Date(), segmentBytes = CAPACITY_BYTES } = {}) {
+  constructor(file, { clock = () => new Date(), segmentBytes = CAPACITY_BYTES, maxLedgerBytes = MAX_LEDGER_BYTES } = {}) {
     if (!Number.isSafeInteger(segmentBytes) || segmentBytes < 1 || segmentBytes > CAPACITY_BYTES) {
       throw auditError('ACTION_AUDIT_INVALID_SEGMENT_SIZE');
     }
+    if (!Number.isSafeInteger(maxLedgerBytes) || maxLedgerBytes < segmentBytes || maxLedgerBytes > MAX_LEDGER_BYTES) {
+      throw auditError('ACTION_AUDIT_INVALID_LEDGER_SIZE');
+    }
+    this.maxLedgerBytes = maxLedgerBytes;
     this.file = path.resolve(file);
     this.clock = clock;
     this.segmentBytes = segmentBytes;
@@ -141,25 +147,51 @@ class ActionAuditLedger {
     }
   }
 
-  async #scan(file, directory, { recent = 0, exportAll = false, checkpoint = null } = {}) {
+  async #archives(file, directory) {
     const prefix = path.basename(file) + '.segment-';
-    const archives = (await fs.readdir(directory))
+    return (await fs.readdir(directory))
       .filter(name => name.startsWith(prefix))
       .map(name => name.slice(prefix.length))
-      .map(suffix => /^[1-9][0-9]*$/.test(suffix) ? Number(suffix) : NaN);
-    if (archives.some(sequence => !Number.isSafeInteger(sequence) || sequence < 1)) {
-      return { result: invalid(1, 'INVALID_SEGMENT_NAME') };
-    }
-    archives.sort((a, b) => a - b);
+      .filter(suffix => /^[1-9][0-9]*$/.test(suffix) && Number.isSafeInteger(Number(suffix)))
+      .sort((a, b) => Number(a) - Number(b));
+  }
 
+  #stamp(stat) {
+    return [stat.dev, stat.ino, stat.mode, stat.nlink, stat.uid, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+  }
+
+  async #stampFile(file) {
+    try {
+      return this.#stamp(await fs.lstat(file, { bigint: true }));
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    }
+  }
+
+  async #tailState(file, directory) {
+    const archives = await this.#archives(file, directory);
+    const paths = [...archives.map(end => file + '.segment-' + end), file];
+    const stamps = new Map(await Promise.all(paths.map(async entry => [entry, await this.#stampFile(entry)])));
+    if (this.#tail?.stamps.size === stamps.size &&
+        [...stamps].every(([entry, stamp]) => this.#tail.stamps.get(entry) === stamp)) {
+      return this.#tail;
+    }
+    const { result, previousHash, activeBytes, totalBytes } = this.#verified(await this.#scan(file, directory, { archives }));
+    return { records: result.records, previousHash, activeBytes, totalBytes, stamps };
+  }
+
+  async #scan(file, directory, { recent = 0, exportAll = false, checkpoint = null, archives = null } = {}) {
+    const ends = (archives || await this.#archives(file, directory)).map(Number);
     let records = 0;
     let previousHash = null;
     let activeBytes = 0;
+    let totalBytes = 0;
     let matchedHash = null;
     let present = false;
     let recentRecords = [];
     const raw = [];
-    for (const end of [...archives, null]) {
+    for (const end of [...ends, null]) {
       const segment = await this.#read(end === null ? file : file + '.segment-' + end, records, previousHash);
       if (!segment) {
         if (end === null) continue;
@@ -175,7 +207,9 @@ class ActionAuditLedger {
       }
       if (recent) recentRecords = recentRecords.concat(segment.records.slice(-recent)).slice(-recent);
       if (exportAll) raw.push(segment.raw);
-      if (end === null) activeBytes = Buffer.byteLength(segment.raw);
+      const bytes = Buffer.byteLength(segment.raw);
+      totalBytes += bytes;
+      if (end === null) activeBytes = bytes;
       records += segment.records.length;
       previousHash = segment.previousHash;
     }
@@ -186,7 +220,7 @@ class ActionAuditLedger {
       return { result: invalid(checkpoint.sequence, 'CHECKPOINT_HASH_MISMATCH') };
     }
 
-    return { result: { ok: true, records }, present, previousHash, activeBytes, recentRecords, raw };
+    return { result: { ok: true, records }, present, previousHash, activeBytes, totalBytes, recentRecords, raw };
   }
 
   #verified(snapshot) {
@@ -201,9 +235,9 @@ class ActionAuditLedger {
 
   record(event) {
     return this.#exclusive(async (file, directory) => {
-      const { result, previousHash, activeBytes } = this.#verified(await this.#scan(file, directory));
+      const { records, previousHash, activeBytes, totalBytes, stamps } = await this.#tailState(file, directory);
       const payload = {
-        sequence: result.records + 1,
+        sequence: records + 1,
         timestamp: new Date(this.clock()).toISOString(),
         previousHash,
         ...metadata(event)
@@ -211,20 +245,30 @@ class ActionAuditLedger {
       const record = { ...payload, hash: hash(payload) };
       const line = JSON.stringify(record) + '\n';
       const lineBytes = Buffer.byteLength(line);
-      if (lineBytes > this.segmentBytes) throw auditError('ACTION_AUDIT_CAPACITY');
+      if (lineBytes > this.segmentBytes || totalBytes + lineBytes > this.maxLedgerBytes) {
+        throw auditError('ACTION_AUDIT_CAPACITY');
+      }
+      this.#tail = null;
       const rotate = activeBytes + lineBytes > this.segmentBytes;
       if (rotate) {
-        await fs.rename(file, file + '.segment-' + result.records);
+        const archive = file + '.segment-' + records;
+        await fs.rename(file, archive);
+        stamps.set(archive, await this.#stampFile(archive));
         await this.#syncDirectory(directory);
       }
       const handle = await this.#open(file, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND);
       try {
         await handle.appendFile(line, 'utf8');
         await handle.sync();
+        stamps.set(file, this.#stamp(await handle.stat({ bigint: true })));
       } finally {
         await handle.close();
       }
       if (rotate || activeBytes === 0) await this.#syncDirectory(directory);
+      this.#tail = {
+        records: record.sequence, previousHash: record.hash, totalBytes: totalBytes + lineBytes,
+        activeBytes: (rotate ? 0 : activeBytes) + lineBytes, stamps
+      };
       return record;
     });
   }

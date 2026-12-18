@@ -261,3 +261,49 @@ test('Runtime stores its audit outside the workspace that agents can edit', asyn
   assert.throws(() => ActionAuditLedger.runtimeFile({ ...options, directory: alias }),
     { code: 'ACTION_AUDIT_INSIDE_WORKSPACE' });
 });
+
+test('append reuses a verified tail and rescans after another writer or archive modification', async t => {
+  const file = await fixture(t);
+  const ActionAuditLedger = require('../../src/infrastructure/security/action-audit-ledger');
+  const audit = new ActionAuditLedger(file, { segmentBytes: 400 });
+  await audit.record({ type: 'action.started' });
+  await audit.record({ type: 'action.succeeded' });
+  const open = fs.open;
+  let reads = 0;
+  t.mock.method(fs, 'open', async (name, flags, ...rest) => {
+    if (String(name).startsWith(file) && typeof flags === 'number' && (flags & 3) === 0) reads++;
+    return open(name, flags, ...rest);
+  });
+  assert.equal((await audit.record({ type: 'action.started' })).sequence, 3);
+  assert.equal(reads, 0);
+  await new ActionAuditLedger(file, { segmentBytes: 400 }).record({ type: 'action.failed' });
+  const next = await audit.record({ type: 'action.started' });
+  assert.equal(next.sequence, 5);
+  assert.ok(reads > 0);
+  const archive = file + '.segment-1';
+  const original = await fs.readFile(archive, 'utf8');
+  await fs.writeFile(archive, original.replace('action.started', 'action.denied'));
+  await assert.rejects(audit.record({ type: 'action.failed' }), { code: 'ACTION_AUDIT_INTEGRITY_FAILED' });
+});
+
+test('unrelated segment names do not participate in chain verification', async t => {
+  const file = await fixture(t);
+  const ActionAuditLedger = require('../../src/infrastructure/security/action-audit-ledger');
+  const audit = new ActionAuditLedger(file, { segmentBytes: 400 });
+  await audit.record({ type: 'action.started' });
+  await fs.writeFile(file + '.segment-notes', 'operator notes', { mode: 0o600 });
+  assert.equal((await audit.record({ type: 'action.succeeded' })).sequence, 2);
+  assert.deepEqual(await audit.verify(), { ok: true, records: 2 });
+});
+
+test('the total byte cap blocks further appends without dropping retained records', async t => {
+  const file = await fixture(t);
+  const ActionAuditLedger = require('../../src/infrastructure/security/action-audit-ledger');
+  const audit = new ActionAuditLedger(file, { segmentBytes: 400, maxLedgerBytes: 650 });
+  await audit.record({ type: 'action.started' });
+  await audit.record({ type: 'action.succeeded' });
+  const before = await audit.export();
+  await assert.rejects(audit.record({ type: 'action.started' }), { code: 'ACTION_AUDIT_CAPACITY' });
+  assert.equal(await audit.export(), before);
+  assert.deepEqual(await audit.verify(), { ok: true, records: 2 });
+});

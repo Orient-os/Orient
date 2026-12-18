@@ -17,7 +17,9 @@ A mutation, external side effect, unknown effect, high or critical risk, or acti
 
 ## Retention, export and deletion
 
-The ledger is append-only through the Runtime, with no edit or delete route or tool. Keep it for the installation's lifetime by default. There is no automatic age-based deletion. The Runtime rotates at 16 MiB per segment, keeping the original sequence and previous hash across the boundary. Segments are retained for the installation’s lifetime. Keep them together with the active file. Verification checks all segments, and export includes them in sequence order. Storage exhaustion or an unverifiable segment blocks high-risk actions.
+The ledger is append-only through the Runtime, with no edit or delete route or tool. Keep it for the installation's lifetime by default. There is no automatic age-based deletion. The Runtime rotates at 16 MiB per segment, keeping the original sequence and previous hash across the boundary. Segments are retained for the installation’s lifetime. Keep them together with the active file. Verification checks all segments, and export includes them in sequence order. The active file and archives have a combined 128 MiB write limit. At the limit, new records and high-risk actions stop while the retained ledger remains verifiable and exportable.
+
+**Warning:** Only canonical numeric segment names are recognized. Renaming a segment to any other name excludes it from verification and export. Keep the original names and save an independent checkpoint to detect a missing tail.
 
 Verify and export from the owner console or the host. The command requires access as the Runtime operating-system user.
 

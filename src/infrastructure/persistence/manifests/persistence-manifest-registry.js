@@ -28,7 +28,10 @@ const MANIFESTS = Object.freeze({
       'event.identity.idempotency'
     ]),
     capabilities: Object.freeze({
-      'approval.durable': capability(UNSUPPORTED),
+      'approval.durable': capability(SUPPORTED, ['approval.decision.atomicity'], [
+        'approvals.findByExecution', 'approvals.findPending', 'approvals.save',
+        'approvals.findById', 'approvals.consume', 'approvals.recordDecision'
+      ]),
       'execution.resumeLease': capability(UNSUPPORTED),
       'worker.fencing': capability(UNSUPPORTED),
       'workflow.durable': capability(UNSUPPORTED),

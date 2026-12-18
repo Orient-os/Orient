@@ -119,6 +119,18 @@ const EVIDENCE = Object.freeze({
 
 const CAPABILITY_EVIDENCE = Object.freeze({
   json: Object.freeze({
+    'approval.durable': Object.freeze({
+      'approval.decision.atomicity': Object.freeze([
+        Object.freeze({
+          file: 'test/unit/infrastructure/approval-repository-concurrency.test.js',
+          testName: 'durable approval consume is atomic across processes'
+        }),
+        Object.freeze({
+          file: 'test/unit/infrastructure/approval-repository-concurrency.test.js',
+          testName: 'durable approval decision is immutable across independent processes'
+        })
+      ])
+    }),
     'workflow.ephemeral': Object.freeze({
       'workflow.persistence.ephemeral': Object.freeze([Object.freeze({
         file: 'test/unit/infrastructure/persistence-factory.test.js',

@@ -19,7 +19,7 @@ secrets/
 .orient-data/
 data/
 memories.json
-orient/
+/orient/
 *.sqlite
 *.sqlite-*
 *.db

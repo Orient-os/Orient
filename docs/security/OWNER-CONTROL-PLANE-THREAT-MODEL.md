@@ -1,7 +1,7 @@
 # Owner Control Plane Threat Model
 
 **Status:** Design baseline; implementation not yet complete  
-**Scope:** ORIENT owner console, HTTP access boundary, Android companion, tool execution, access/audit events\
+**Scope:** ORIENT owner console, HTTP access boundary, Android companion, tool execution, access/audit events  
 **Date:** 2026-10-10
 
 ## Security objectives

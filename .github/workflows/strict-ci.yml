@@ -102,9 +102,11 @@ jobs:
           set -euo pipefail
           test ! -e ORIENT-AUDIT-PACKAGE.md
           test ! -e ORIENT-AUDIT-PACKAGE-SAFE.md
+          test ! -e ORIENT-ONE-AUDIT-PACKAGE.md
+          test ! -e ORIENT-ONE-AUDIT-PACKAGE-SAFE.md
           git check-ignore --no-index -q .env
           ! git check-ignore --no-index -q .env.example
-          if git ls-files | grep -E '(^|/)[.]env([.]|$)|[.](pem|key|p12|pfx|sqlite|db)$|(^|/)data/|ORIENT-AUDIT-PACKAGE.*[.]md' | grep -vE '^[.]env[.]example$'; then
+          if git ls-files | grep -E '(^|/)[.]env([.]|$)|[.](pem|key|p12|pfx|sqlite|db)$|(^|/)data/|ORIENT-AUDIT-PACKAGE.*[.]md|ORIENT-ONE-AUDIT-PACKAGE.*[.]md' | grep -vE '^[.]env[.]example$'; then
             echo "Potentially sensitive or generated file is tracked"
             exit 1
           fi

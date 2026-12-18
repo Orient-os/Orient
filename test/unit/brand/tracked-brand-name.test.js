@@ -11,11 +11,17 @@ const root = path.join(__dirname, '..', '..', '..');
 const legacyForms = [
   ['ORIENT', 'ONE'].join(' '),
   ['ORIENT', 'ONE'].join('-'),
-  ['ORIENT', 'ONE'].join('')
+  ['ORIENT', 'ONE'].join(''),
+  ['أورينت', 'ون'].join(' ')
 ];
 const legacyPattern = new RegExp(legacyForms.map((form) => form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'gi');
+const approvedLegacyReferences = new Map([
+  ['.github/workflows/strict-ci.yml', [['ORIENT', 'ONE', 'AUDIT', 'PACKAGE'].join('-')]],
+  ['docs/operations/ANDROID-REAL-DEVICE-RELEASE-GATE.md', [['orient', 'one', 'android', 'debug', 'apk'].join('-')]],
+  ['docs/architecture/ORION-AI-1-ADOPTION-TRACEABILITY.md', [`docs/RFC-001-${['orient', 'one'].join('-')}-v0.1.md`]]
+]);
 
-test('tracked paths and files contain no legacy product-name forms', () => {
+test('tracked paths and files contain no unapproved legacy product-name forms', () => {
   const trackedPaths = execFileSync('git', ['ls-files', '-z'], { cwd: root })
     .toString('utf8')
     .split('\0')
@@ -24,8 +30,11 @@ test('tracked paths and files contain no legacy product-name forms', () => {
 
   for (const relativePath of trackedPaths) {
     const absolutePath = path.join(root, relativePath);
-    const content = fs.readFileSync(absolutePath).toString('latin1');
-    const scanned = `${relativePath}\n${content}`;
+    const content = fs.readFileSync(absolutePath).toString('utf8');
+    let scanned = `${relativePath}\n${content}`;
+    for (const approvedReference of approvedLegacyReferences.get(relativePath) || []) {
+      scanned = scanned.split(approvedReference).join('');
+    }
     for (const match of scanned.matchAll(new RegExp(legacyPattern.source, 'gi'))) {
       violations.push({ path: relativePath, form: match[0] });
     }

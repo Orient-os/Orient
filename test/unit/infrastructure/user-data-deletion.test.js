@@ -75,13 +75,16 @@ test('installation deletion clears accounts and their activity, preserving the o
   const passwordHash = read(ownerDataRoot, 'owner.json').passwordHash;
   write(ownerDataRoot, 'users.json', [{ id: 'old-user' }]);
   write(ownerDataRoot, 'owner-chat-conversation.json', { history: ['private fixture'] });
-  fs.writeFileSync(path.join(agentDataDirectory, 'access-audit.jsonl.1'), 'private access metadata\n', { mode: 0o600 });
+  for (const file of ['access-audit.jsonl', 'access-audit.jsonl.1']) {
+    fs.writeFileSync(path.join(agentDataDirectory, file), 'private access metadata\n', { mode: 0o600 });
+  }
   for (const file of ['server-activity.jsonl', 'server-activity.jsonl.1']) {
     fs.writeFileSync(path.join(ownerDataRoot, file), 'private activity metadata\n', { mode: 0o600 });
   }
   await run({ ...site, scope: { kind: 'all' }, password, confirmation: 'DELETE:ALL' });
   assert.deepEqual(read(ownerDataRoot, 'users.json'), []);
   assert.equal(fs.existsSync(path.join(ownerDataRoot, 'owner-chat-conversation.json')), false);
+  assert.equal(fs.existsSync(path.join(agentDataDirectory, 'access-audit.jsonl')), false);
   assert.equal(fs.existsSync(path.join(agentDataDirectory, 'access-audit.jsonl.1')), false);
   assert.equal(fs.existsSync(path.join(ownerDataRoot, 'server-activity.jsonl')), false);
   assert.equal(fs.existsSync(path.join(ownerDataRoot, 'server-activity.jsonl.1')), false);
@@ -220,10 +223,26 @@ test('owner can abort a diverged deletion and unblock startup without changing a
   assert.throws(() => load(site), { code: 'DATA_DELETE_RESUME_REQUIRED' });
   await assert.rejects(abort({ ...site, confirmation: 'ABORT:DELETE', password: 'wrong' }), { code: 'BACKUP_OWNER_PASSWORD_REJECTED' });
   await assert.rejects(abort({ ...site, confirmation: 'wrong', password }), { code: 'DATA_DELETE_ABORT_CONFIRMATION_REQUIRED' });
-  assert.equal((await abort({ ...site, confirmation: 'ABORT:DELETE', password })).aborted, true);
+  const result = await abort({ ...site, confirmation: 'ABORT:DELETE', password });
+  assert.equal(result.aborted, true);
+  assert.equal(result.auditRecorded, true);
+  assert.equal(result.rollbackPerformed, false);
   assert.deepEqual(fs.readFileSync(path.join(site.ownerDataRoot, 'owner.json')), beforeOwner);
   assert.deepEqual(site.read(site.agentDataDirectory, 'executions.json'), intervening);
   assert.equal(fs.existsSync(path.join(site.agentDataDirectory, 'deletion-journal.json')), false);
   assert.match(await site.actionAudit.export(), /data\.deletion\.aborted/);
   assert.doesNotThrow(() => load(site));
+});
+
+
+test('abort can abandon a plan without deleting data even when the audit ledger is full', async t => {
+  const site = fixture(t);
+  const row = { executionId: 'a', metadata: { tenantId: 'tenant-a' } };
+  site.write(site.agentDataDirectory, 'executions.json', [row]);
+  const actionAudit = { async record() { throw Object.assign(new Error('full'), { code: 'ACTION_AUDIT_CAPACITY' }); } };
+  await assert.rejects(run({ ...site, ...authorize, actionAudit }), { code: 'ACTION_AUDIT_CAPACITY' });
+  const { abortUserDataDeletion } = require('../../../src/infrastructure/data-maintenance/user-data-deletion');
+  const result = await abortUserDataDeletion({ ...site, confirmation: 'ABORT:DELETE', password, actionAudit });
+  assert.deepEqual([result.aborted, result.auditRecorded, result.rollbackPerformed], [true, false, false]);
+  assert.deepEqual(site.read(site.agentDataDirectory, 'executions.json'), [row]);
 });

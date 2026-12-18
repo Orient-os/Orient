@@ -226,7 +226,7 @@ function runStartupRecoveryGate({
     catch (error) { if (error.code === 'ENOENT') return null; throw error; }
   };
   if (statWithoutFollowing(path.join(config.agentDataDirectory, 'deletion-journal.json'))) {
-    fail('DATA_DELETE_RESUME_REQUIRED', 'A user-data deletion is pending. Resume the confirmed deletion before starting ORIENT.');
+    fail('DATA_DELETE_RESUME_REQUIRED', 'A user-data deletion is pending. Resume it or use orient-data delete abort --confirm ABORT:DELETE before starting ORIENT.');
   }
   const restoreSnapshot = statWithoutFollowing(restoreJournalPath);
   const memorySnapshot = statWithoutFollowing(memoryJournalPath);

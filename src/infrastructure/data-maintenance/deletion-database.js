@@ -97,10 +97,12 @@ function openSqlite(config, scope) {
           for (const id of ids) statement.run(id);
         }
       },
-      commit() {
+      commit(tables) {
         db.exec('COMMIT');
+        if (tables.length) db.exec('VACUUM');
         const checkpoint = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
         if (checkpoint.busy) fail('DATA_DELETE_DATABASE_BUSY', 'SQLite could not checkpoint its write-ahead log');
+        return tables.length ? { operation: 'VACUUM', tables, skipped: [] } : null;
       },
       close() { db.close(); }
     };
@@ -155,7 +157,36 @@ async function openPostgres(config, scope) {
           if (deleted.rowCount !== count) fail('DATA_DELETE_VERIFICATION_FAILED', 'PostgreSQL deletion count did not match its plan');
         }
       },
-      async commit() { await client.query('COMMIT'); },
+      async commit(tables) {
+        await client.query('COMMIT');
+        if (!tables.length) return null;
+        const { rows: [server] } = await client.query("SELECT current_setting('server_version_num')::int AS version");
+        const maintain = server.version >= 170000 ? " OR pg_catalog.has_table_privilege(c.oid, 'MAINTAIN')" : '';
+        const { rows } = await client.query(
+          "SELECT c.relname AS name FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace " +
+          "WHERE n.nspname='public' AND c.relname=ANY($1) AND (pg_catalog.pg_has_role(c.relowner, 'USAGE')" + maintain + ')',
+          [tables]
+        );
+        const permitted = new Set(rows.map(row => row.name));
+        const completed = [];
+        const skipped = [];
+        await client.query("SET lock_timeout='2s'");
+        for (const table of tables) {
+          if (!permitted.has(table)) {
+            skipped.push({ table, reason: 'insufficient maintenance privileges' });
+            continue;
+          }
+          try {
+            // The service derives these names from the locked, static table list.
+            await client.query('VACUUM ANALYZE public.' + table);
+            completed.push(table);
+          } catch (error) {
+            if (!['42501', '55P03'].includes(error.code)) throw error;
+            skipped.push({ table, reason: error.code === '42501' ? 'insufficient maintenance privileges' : 'table busy' });
+          }
+        }
+        return { operation: 'VACUUM ANALYZE', tables: completed, skipped };
+      },
       close() { return client.end(); }
     };
   } catch (error) {

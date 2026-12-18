@@ -12,6 +12,21 @@ const openDeletionDatabase = require('./deletion-database');
 
 const JOURNAL_NAME = 'deletion-journal.json';
 const SHA256 = /^[a-f0-9]{64}$/;
+const ABORT_CONFIRMATION = 'ABORT:DELETE';
+const OPERATION_ID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+const OUTSIDE_SCOPE = [
+  'Files from an earlier persistence mode, such as memories.json after switching to SQLite',
+  'Physical SQLite free pages and PostgreSQL dead tuples, including storage snapshots',
+  'Installation owner email and password verifier',
+  'CLI session file (~/.orient/cli-session.json or ORIENT_CLI_SESSION_FILE); its server session is revoked',
+  'Existing backups, replication archives, external systems and user-created workspace files'
+];
+
+function assertDeletionPlatform() {
+  if (process.platform !== 'linux') {
+    fail('DATA_DELETE_PLATFORM_UNSUPPORTED', 'User-data deletion is Linux-only. No deletion or recovery command is available on Windows or macOS.');
+  }
+}
 
 function pendingDeletion(config) {
   const file = path.join(config.agentDataDirectory, JOURNAL_NAME);
@@ -43,7 +58,7 @@ function planFile(target, current, scope, owners) {
 
 function verifyPlan(journal, scope, config, ownerDataRoot, database) {
   if (journal?.version !== 1 || typeof journal.id !== 'string' ||
-      !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(journal.id) ||
+      !OPERATION_ID.test(journal.id) ||
       !Array.isArray(journal.files) || !Array.isArray(journal.tables) ||
       !['prepared', 'started'].includes(journal.phase)) {
     fail('DATA_DELETE_PLAN_INVALID', 'Deletion journal is invalid');
@@ -69,7 +84,7 @@ async function deleteUserData({
   repoRoot, config, ownerDataRoot, scope, confirmation, password, resume = false,
   actionAudit = null, afterWrite = null
 }) {
-  if (process.platform !== 'linux') fail('DATA_DELETE_PLATFORM_UNSUPPORTED', 'Data deletion requires Linux maintenance locking');
+  assertDeletionPlatform();
   if (!['json', 'sqlite', 'postgres'].includes(config?.persistenceMode) ||
       config.agentDataDirectory !== path.join(repoRoot, 'data', 'agent') ||
       config.dataFile !== path.join(repoRoot, 'data', 'memories.json')) {
@@ -160,12 +175,13 @@ async function deleteUserData({
     if (journal.files.some(entry => digest(read(targets.resolve(entry.id).file)) !== entry.after)) {
       fail('DATA_DELETE_VERIFICATION_FAILED', 'A file failed the deletion verification pass');
     }
+    let maintenance = null;
     if (database) {
       await database.remove(databaseRows);
       if ((await database.collect()).some(row => row.count !== 0)) {
         fail('DATA_DELETE_VERIFICATION_FAILED', 'Database rows remained in the selected scope');
       }
-      await database.commit();
+      maintenance = await database.commit(journal.tables.filter(table => table.count > 0).map(table => table.name));
     }
     await ledger.record({ type: 'data.deletion.completed', actionId: journal.id });
     writeDurably(journalFile, null);
@@ -175,11 +191,55 @@ async function deleteUserData({
         ...journal.files.filter(entry => entry.removed).map(({ id, removed }) => ({ store: id, removed })),
         ...journal.tables.filter(entry => entry.count).map(({ name, count }) => ({ store: name, removed: count }))
       ],
-      installationOwnerRetained: true
+      installationOwnerRetained: true,
+      maintenance,
+      outsideScope: [...OUTSIDE_SCOPE],
+      erasure: 'Logical deletion; this is not secure erasure'
     };
   } finally {
     try { await database?.close(); } finally { lock.release(); }
   }
 }
 
-module.exports = { deleteUserData, pendingDeletion };
+async function abortUserDataDeletion({ repoRoot, config, ownerDataRoot, confirmation, password, actionAudit = null }) {
+  assertDeletionPlatform();
+  if (confirmation !== ABORT_CONFIRMATION) {
+    fail('DATA_DELETE_ABORT_CONFIRMATION_REQUIRED', 'Use --confirm ' + ABORT_CONFIRMATION + ' to abandon the pending deletion');
+  }
+  if (config?.agentDataDirectory !== path.join(repoRoot, 'data', 'agent')) {
+    fail('DATA_DELETE_MODE_UNSUPPORTED', 'Deletion abort requires the installation data layout');
+  }
+  assertDataRootLayout(repoRoot, ownerDataRoot);
+  const lock = acquireMaintenanceLock({ repoRoot, kind: 'maintenance' });
+  try {
+    const owner = verifyOwnerPasswordReadOnly({ ownerDataRoot, password });
+    const file = path.join(config.agentDataDirectory, JOURNAL_NAME);
+    const pending = read(file);
+    if (pending === null) fail('DATA_DELETE_PLAN_MISSING', 'There is no pending deletion to abort');
+    const journal = readJson(pending);
+    if (journal?.version !== 1 || typeof journal.id !== 'string' || !OPERATION_ID.test(journal.id)) {
+      fail('DATA_DELETE_PLAN_INVALID', 'Deletion journal is invalid');
+    }
+    if (journal.ownerDataRoot !== ownerDataRoot) {
+      fail('DATA_DELETE_PLAN_MISMATCH', 'Authenticate using the owner data directory that approved the deletion');
+    }
+    if (digest(read(owner.stateFile)) !== owner.identitySha256 || digest(read(file)) !== digest(pending)) {
+      fail('DATA_DELETE_PLAN_DIVERGED', 'The owner record or deletion journal changed during abort');
+    }
+    writeDurably(file, null);
+
+    let auditRecorded = false;
+    try {
+      const ledger = actionAudit || new ActionAuditLedger(ActionAuditLedger.runtimeFile({ projectRoot: repoRoot, ownerDataRoot }));
+      await ledger.record({ type: 'data.deletion.aborted', actionId: journal.id });
+      auditRecorded = true;
+    } catch {
+      // Abort only drops the pending plan. It must still be possible when the ledger is full.
+    }
+    return { ok: true, aborted: true, operationId: journal.id, auditRecorded, rollbackPerformed: false };
+  } finally {
+    lock.release();
+  }
+}
+
+module.exports = { abortUserDataDeletion, deleteUserData, pendingDeletion };

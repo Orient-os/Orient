@@ -15,7 +15,7 @@ test('PostgreSQL tenant deletion verifies its isolated scope and installation de
   const admin = new Pool({ connectionString: process.env.DATABASE_URL });
   let created = false;
   t.after(async () => {
-    try { if (created) await admin.query('DROP DATABASE ' + name + ' WITH (FORCE)'); }
+    try { if (created) await admin.query('DROP DATABASE ' + name); }
     finally { await admin.end(); }
   });
   await admin.query('CREATE DATABASE ' + name);

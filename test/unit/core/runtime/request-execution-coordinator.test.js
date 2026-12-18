@@ -185,6 +185,59 @@ test('forwards request-local approval collection to execution without corrupting
   assert.equal(received.tenantId, 'tenant-a');
 });
 
+test('uses the authenticated persistence principal userId for the execution context', async () => {
+  let persistedContext = null;
+  const coordinator = new RequestExecutionCoordinator({
+    agentOrchestrator: {
+      plan: async () => ({
+        plan: { intent: 'test', steps: [{ step: 1, tool: 'test.tool' }] },
+        validation: { valid: true, steps: [{ step: 1, tool: 'test.tool' }] }
+      })
+    },
+    agentExecutionCoordinator: {
+      run: async args => {
+        args.context.transitionAgentTo(AgentState.LIFECYCLE.VALIDATING);
+        args.context.transitionAgentTo(AgentState.LIFECYCLE.EXECUTING);
+        args.context.transitionAgentTo(AgentState.LIFECYCLE.OBSERVING);
+        args.context.transitionAgentTo(AgentState.LIFECYCLE.EVALUATING);
+        return {
+          plan: args.plan,
+          loopResult: { result: { ok: true }, evaluation: { success: true } },
+          replanningDecision: { toJSON: () => ({ replanned: false }) }
+        };
+      }
+    },
+    recoveryCoordinator: { fail: async () => {} },
+    persistence: null,
+    persistenceCoordinator: {
+      persistExecution: async context => {
+        persistedContext = context;
+      },
+      persistEvents: async () => {}
+    },
+    quotaService: {
+      assertTenant: () => {},
+      assertInputSize: () => {}
+    },
+    quotaPolicy: { toJSON: () => ({}) },
+    tenantId: 'tenant-a',
+    userId: 'owner',
+    workspaceId: 'workspace-a',
+    maxInputChars: 1000
+  });
+
+  const principal = createPersistencePrincipal({
+    tenantId: 'tenant-a',
+    userId: 'user-b',
+    role: 'user',
+    sessionId: 'session-b'
+  });
+
+  await coordinator.execute('run as user b', { persistencePrincipal: principal });
+
+  assert.equal(persistedContext.userId, 'user-b');
+});
+
 
 test('persists approval resume authorization before re-entering the agent execution loop', async () => {
   const ExecutionContext = require('../../../../src/core/execution/execution-context');

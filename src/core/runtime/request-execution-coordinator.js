@@ -187,6 +187,9 @@ class RequestExecutionCoordinator {
 
   async execute(input, { approval = null, approvals = {}, executionId = null, ownerSessionContext = null, persistencePrincipal = null } = {}) {
     await this.assertOwnerSessionContext(ownerSessionContext);
+    const requestUserId = persistencePrincipal
+      ? (persistencePrincipal.userId || persistencePrincipal.ownerId)
+      : this.userId;
     const requestId = crypto.randomUUID();
     const text = String(input || '').trim();
 
@@ -212,7 +215,7 @@ class RequestExecutionCoordinator {
       input: text,
       ...(executionId ? { executionId } : {}),
       tenantId: this.tenantId,
-      userId: this.userId,
+      userId: requestUserId,
       workspaceId: this.workspaceId,
       metadata: ownerSessionContext ? { ownerSessionId: ownerSessionContext.sessionId } : {}
     });

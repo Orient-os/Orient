@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const { constants, realpathSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createHash } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const ensurePrivateStorageDirectory = require('../filesystem/private-storage-directory');
 
 const TYPES = new Set([
@@ -69,6 +69,7 @@ function inspect(raw, offset, previousHash) {
 class ActionAuditLedger {
   #queue = Promise.resolve();
   #tail = null;
+  #index = null;
 
   static runtimeFile({ projectRoot, ownerDataRoot, directory = process.env.ORIENT_ACTION_AUDIT_DIRECTORY ||
     path.join(os.homedir(), '.orient', 'action-audit') } = {}) {
@@ -147,13 +148,86 @@ class ActionAuditLedger {
     }
   }
 
-  async #archives(file, directory) {
-    const prefix = path.basename(file) + '.segment-';
-    return (await fs.readdir(directory))
-      .filter(name => name.startsWith(prefix))
-      .map(name => name.slice(prefix.length))
+  async #readIndex(indexFile, stamp) {
+    if (!stamp) return null;
+    if (this.#index?.file === indexFile && this.#index.stamp === stamp) return this.#index.data;
+    const handle = await this.#open(indexFile, constants.O_RDONLY);
+    try {
+      const data = JSON.parse(await handle.readFile('utf8'));
+      const isPositive = value => Number.isSafeInteger(value) && value > 0;
+      if (data?.version !== 1 || !Array.isArray(data.legacyEnds) ||
+          !data.legacyEnds.every((end, index, ends) => isPositive(end) && (index === 0 || end > ends[index - 1])) ||
+          !Number.isSafeInteger(data.parts) || data.parts < 0 ||
+          (data.pending !== null && (!isPositive(data.pending?.sequence) ||
+           typeof data.pending.hash !== 'string' || !/^[a-f0-9]{64}$/.test(data.pending.hash)))) {
+        throw auditError('ACTION_AUDIT_SEGMENT_INDEX_INVALID');
+      }
+      this.#index = { file: indexFile, stamp, data };
+      return data;
+    } finally {
+      await handle.close();
+    }
+  }
+
+  async #writeIndex(file, directory, data) {
+    const indexFile = file + '.segments';
+    const temporary = indexFile + '.tmp-' + randomUUID();
+    const handle = await fs.open(temporary, 'wx', 0o600);
+    try {
+      try {
+        await handle.writeFile(JSON.stringify(data) + '\n', 'utf8');
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      await fs.rename(temporary, indexFile);
+      await this.#syncDirectory(directory);
+      const stamp = await this.#stampFile(indexFile);
+      this.#index = { file: indexFile, stamp, data };
+      return stamp;
+    } finally {
+      await fs.rm(temporary, { force: true });
+    }
+  }
+
+  async #layout(file, directory) {
+    const name = path.basename(file);
+    const names = await fs.readdir(directory);
+    const numbers = prefix => names.filter(entry => entry.startsWith(prefix))
+      .map(entry => entry.slice(prefix.length))
       .filter(suffix => /^[1-9][0-9]*$/.test(suffix) && Number.isSafeInteger(Number(suffix)))
-      .sort((a, b) => Number(a) - Number(b));
+      .map(Number)
+      .sort((left, right) => left - right);
+    const legacy = numbers(name + '.segment-');
+    const parts = numbers(name + '.part-');
+    const indexFile = file + '.segments';
+    const stamp = await this.#stampFile(indexFile);
+    let index;
+    try {
+      index = await this.#readIndex(indexFile, stamp);
+    } catch (error) {
+      if (error instanceof SyntaxError || error.code === 'ACTION_AUDIT_SEGMENT_INDEX_INVALID') {
+        return { error: 'SEGMENT_INDEX_INVALID' };
+      }
+      throw error;
+    }
+    if (!index && parts.length) return { error: 'SEGMENT_INDEX_MISSING' };
+    index ||= { version: 1, legacyEnds: legacy, parts: 0, pending: null };
+    if (legacy.some(end => !index.legacyEnds.includes(end)) ||
+        parts.some(part => part > index.parts + Number(Boolean(index.pending)))) {
+      return { error: 'SEGMENT_UNEXPECTED' };
+    }
+
+    const archives = index.legacyEnds.map(end => ({ file: file + '.segment-' + end, end }));
+    // Include the expected filenames, including the first possible missing ordinal.
+    for (let ordinal = 1; ordinal <= Math.min(index.parts, parts.length + 1); ordinal++) {
+      archives.push({ file: file + '.part-' + ordinal });
+    }
+    const pendingSealed = Boolean(index.pending && parts.includes(index.parts + 1));
+    if (pendingSealed) {
+      archives.push({ file: file + '.part-' + (index.parts + 1), end: index.pending.sequence, hash: index.pending.hash });
+    }
+    return { archives, index, indexFile, stamp, pendingSealed };
   }
 
   #stamp(stat) {
@@ -170,19 +244,22 @@ class ActionAuditLedger {
   }
 
   async #tailState(file, directory) {
-    const archives = await this.#archives(file, directory);
-    const paths = [...archives.map(end => file + '.segment-' + end), file];
+    const layout = await this.#layout(file, directory);
+    if (layout.error) throw auditError('ACTION_AUDIT_INTEGRITY_FAILED');
+    const paths = [...layout.archives.map(archive => archive.file), file];
     const stamps = new Map(await Promise.all(paths.map(async entry => [entry, await this.#stampFile(entry)])));
+    stamps.set(layout.indexFile, layout.stamp);
     if (this.#tail?.stamps.size === stamps.size &&
         [...stamps].every(([entry, stamp]) => this.#tail.stamps.get(entry) === stamp)) {
-      return this.#tail;
+      return { ...this.#tail, layout };
     }
-    const { result, previousHash, activeBytes, totalBytes } = this.#verified(await this.#scan(file, directory, { archives }));
-    return { records: result.records, previousHash, activeBytes, totalBytes, stamps };
+    const { result, previousHash, activeBytes, totalBytes } = this.#verified(await this.#scan(file, directory, { layout }));
+    return { records: result.records, previousHash, activeBytes, totalBytes, stamps, layout };
   }
 
-  async #scan(file, directory, { recent = 0, exportAll = false, checkpoint = null, archives = null } = {}) {
-    const ends = (archives || await this.#archives(file, directory)).map(Number);
+  async #scan(file, directory, { recent = 0, exportAll = false, checkpoint = null, layout = null } = {}) {
+    layout ||= await this.#layout(file, directory);
+    if (layout.error) return { result: invalid(1, layout.error) };
     let records = 0;
     let previousHash = null;
     let activeBytes = 0;
@@ -191,16 +268,29 @@ class ActionAuditLedger {
     let present = false;
     let recentRecords = [];
     const raw = [];
-    for (const end of [...ends, null]) {
-      const segment = await this.#read(end === null ? file : file + '.segment-' + end, records, previousHash);
+    for (const archive of [...layout.archives, { file }]) {
+      const active = archive.file === file;
+      const segment = await this.#read(archive.file, records, previousHash);
       if (!segment) {
-        if (end === null) continue;
+        if (active && !layout.index.pending) {
+          if (!layout.stamp && layout.archives.length) {
+            return { result: invalid(records + 1, 'SEGMENT_INDEX_MISSING') };
+          }
+          continue;
+        }
+        if (active && layout.pendingSealed) continue;
         return { result: invalid(records + 1, 'SEGMENT_MISSING') };
       }
       present = true;
       if (!segment.result.ok) return segment;
-      if (end !== null && (end <= records || end !== records + segment.records.length)) {
+      if (!active && (!segment.records.length || (archive.end && archive.end !== records + segment.records.length))) {
         return { result: invalid(records + segment.records.length + 1, 'SEGMENT_LENGTH_MISMATCH') };
+      }
+      const reservedTail = active && !layout.pendingSealed ? layout.index.pending : null;
+      if ((archive.hash && archive.hash !== segment.previousHash) ||
+          (reservedTail && (reservedTail.sequence !== records + segment.records.length ||
+           reservedTail.hash !== segment.previousHash))) {
+        return { result: invalid(records + 1, 'SEGMENT_ROTATION_MISMATCH') };
       }
       if (checkpoint && checkpoint.sequence > records && checkpoint.sequence <= records + segment.records.length) {
         matchedHash = segment.records[checkpoint.sequence - records - 1].hash;
@@ -209,7 +299,7 @@ class ActionAuditLedger {
       if (exportAll) raw.push(segment.raw);
       const bytes = Buffer.byteLength(segment.raw);
       totalBytes += bytes;
-      if (end === null) activeBytes = bytes;
+      if (active) activeBytes = bytes;
       records += segment.records.length;
       previousHash = segment.previousHash;
     }
@@ -235,7 +325,7 @@ class ActionAuditLedger {
 
   record(event) {
     return this.#exclusive(async (file, directory) => {
-      const { records, previousHash, activeBytes, totalBytes, stamps } = await this.#tailState(file, directory);
+      const { records, previousHash, activeBytes, totalBytes, stamps, layout } = await this.#tailState(file, directory);
       const payload = {
         sequence: records + 1,
         timestamp: new Date(this.clock()).toISOString(),
@@ -249,12 +339,25 @@ class ActionAuditLedger {
         throw auditError('ACTION_AUDIT_CAPACITY');
       }
       this.#tail = null;
-      const rotate = activeBytes + lineBytes > this.segmentBytes;
+      let index = layout.index;
+      if (layout.pendingSealed) {
+        index = { ...index, parts: index.parts + 1, pending: null };
+        stamps.set(layout.indexFile, await this.#writeIndex(file, directory, index));
+      }
+      const rotate = Boolean(index.pending) || activeBytes + lineBytes > this.segmentBytes;
       if (rotate) {
-        const archive = file + '.segment-' + records;
+        if (!index.pending) {
+          index = { ...index, pending: { sequence: records, hash: previousHash } };
+          await this.#writeIndex(file, directory, index);
+        }
+        const archive = file + '.part-' + (index.parts + 1);
         await fs.rename(file, archive);
         stamps.set(archive, await this.#stampFile(archive));
         await this.#syncDirectory(directory);
+        index = { ...index, parts: index.parts + 1, pending: null };
+        stamps.set(layout.indexFile, await this.#writeIndex(file, directory, index));
+      } else if (!layout.stamp && index.legacyEnds.length) {
+        stamps.set(layout.indexFile, await this.#writeIndex(file, directory, index));
       }
       const handle = await this.#open(file, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND);
       try {

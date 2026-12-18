@@ -33,9 +33,10 @@ test('website passes the socket peer address to the shared owner login limiter',
   });
   t.after(() => new Promise(resolve => instance.server.close(() => resolve())));
 
-  const response = await fetch('http://127.0.0.1:' + instance.server.address().port + '/api/owner/login', {
+  const origin = 'http://127.0.0.1:' + instance.server.address().port;
+  const response = await fetch(origin + '/api/owner/login', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { Origin: origin, 'content-type': 'application/json' },
     body: JSON.stringify({ username: 'Admin', password: 'wrong-password' })
   });
 

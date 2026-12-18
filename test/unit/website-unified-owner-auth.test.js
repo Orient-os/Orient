@@ -21,7 +21,7 @@ async function listen(server) {
 test('the common sign-in endpoint authenticates the canonical owner email and keeps public users separate', async t => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-unified-owner-auth-'));
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-  const bootstrapPassword = String(crypto.randomInt(1000000000, 9999999999));
+  const bootstrapPassword = crypto.randomBytes(24).toString('base64url');
   const permanentPassword = crypto.randomBytes(24).toString('base64url') + '!A1';
   const ordinaryUserPassword = crypto.randomBytes(24).toString('base64url') + '!A1';
   const identity = new OwnerIdentityService({

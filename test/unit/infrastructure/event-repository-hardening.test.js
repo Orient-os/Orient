@@ -274,18 +274,18 @@ test('concurrent processes append without losing or overwriting events', { timeo
   assert.deepEqual(repository.findAll().map(event => event.id).sort(), ['concurrent-a', 'concurrent-b']);
 });
 
-test('clear removes all events while preserving a usable repository', t => {
+test('clear fails closed instead of bypassing user-scoped event isolation', t => {
   const { repository } = fixture(t);
   repository.appendMany([
     { id: 'clear-1', type: 'task.started', data: {} },
     { id: 'clear-2', type: 'task.completed', data: {} }
   ]);
 
-  repository.clear();
-
-  assert.equal(repository.count(), 0);
-  assert.deepEqual(repository.findAll(), []);
-  assert.equal(repository.append({ id: 'after-clear', type: 'task.started', data: {} }).id, 'after-clear');
+  assert.throws(
+    () => repository.clear(),
+    error => error.code === 'PERSISTENCE_USER_SCOPE_REQUIRED'
+  );
+  assert.equal(repository.count(), 2);
 });
 
 test('constructor rejects invalid arguments and accepts the minimum positive lock timeout', t => {

@@ -46,7 +46,15 @@ function withJsonPrincipal(repository, persistencePrincipal) {
         for (const record of records) {
           if (!record || typeof record !== 'object') continue;
           if (property === 'append' || property === 'appendMissionEvent') {
-            record.data = { ...(record.data || {}), userId: record.data?.userId || persistencePrincipal.userId };
+            record.userId = record.userId || persistencePrincipal.userId;
+            if (record.data && typeof record.data === 'object' && !Array.isArray(record.data)) {
+              record.data = { ...record.data, userId: record.data.userId || persistencePrincipal.userId };
+            }
+          } else if (property === 'appendMany') {
+            record.userId = record.userId || persistencePrincipal.userId;
+            if (record.data && typeof record.data === 'object' && !Array.isArray(record.data)) {
+              record.data = { ...record.data, userId: record.data.userId || persistencePrincipal.userId };
+            }
           } else if (property === 'save' && record.snapshot) {
             record.snapshot = {
               ...record.snapshot,

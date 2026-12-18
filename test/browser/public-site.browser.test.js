@@ -11,7 +11,9 @@ const { build } = require('../../website-public/build.cjs');
 
 const pages = ['', 'about/', 'install/', 'contact/', 'reports/', 'privacy/', 'terms/'];
 const routes = [...pages, ...pages.map(route => 'ar/' + route)];
-const canonicalRoot = 'https://orient-os.github.io/Orient/';
+const canonicalBase = new URL(process.env.ORIENT_SITE_URL || 'https://orient-os.is-a.dev/');
+if (!canonicalBase.pathname.endsWith('/')) canonicalBase.pathname += '/';
+const canonicalRoot = canonicalBase.href;
 const prefix = '/Orient/';
 const types = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -45,7 +47,8 @@ before(async () => {
     const pathname = new URL(req.url, 'http://localhost').pathname;
     const resource = resources.get(pathname);
     if (!resource) {
-      res.writeHead(404).end();
+      const notFound = resources.get(prefix + '404.html');
+      res.writeHead(404, { 'Content-Type': notFound.mediaType }).end(notFound.body);
       return;
     }
     res.writeHead(200, { 'Content-Type': resource.mediaType }).end(resource.body);
@@ -63,14 +66,14 @@ after(async () => {
   if (temp) await fs.rm(temp, { recursive: true, force: true });
 });
 
-test('Pages artifact exposes only the fourteen public documents and public assets', async () => {
+test('Pages artifact exposes only the fourteen public documents, 404 and public assets', async () => {
   const files = (await fs.readdir(artifact, { recursive: true, withFileTypes: true }))
     .filter(entry => entry.isFile())
     .map(entry => path.relative(artifact, path.join(entry.parentPath, entry.name)));
-  assert.deepEqual(files.filter(file => file.endsWith('.html')).sort(), routes.map(route => route + 'index.html').sort());
+  assert.deepEqual(files.filter(file => file.endsWith('.html')).sort(), ['404.html', ...routes.map(route => route + 'index.html')].sort());
   assert.ok(files.includes('.nojekyll'));
   assert.ok(files.every(file => file === '.nojekyll' || file.endsWith('/index.html') ||
-    file === 'index.html' || /^assets\/[\w-]+\.(?:css|png|svg|woff2|txt)$/.test(file)));
+    file === 'index.html' || file === '404.html' || /^assets\/[\w-]+\.(?:css|png|svg|woff2|txt)$/.test(file)));
   for (const route of ['auth', 'account', 'dashboard', 'owner']) {
     for (const variant of [route, route + '/', route + '.html']) {
       assert.equal((await fetch(base + variant)).status, 404, variant);
@@ -124,12 +127,13 @@ test('public documents render without JavaScript and all local links resolve und
     }
     await tab.goto(base);
     await tab.getByRole('link', { name: 'How to try it' }).click();
-    assert.equal(tab.url(), base + 'about/');
+    assert.equal(tab.url(), base + 'install/');
     await tab.getByRole('link', { name: 'العربية' }).click();
-    assert.equal(tab.url(), base + 'ar/about/');
-    await tab.getByRole('link', { name: 'التثبيت', exact: true }).first().click();
     assert.equal(tab.url(), base + 'ar/install/');
-    assert.match(await tab.locator('main').innerText(), /Node\.js 22/);
+    const installCopy = await tab.locator('main').innerText();
+    assert.match(installCopy, /Node\.js 22/);
+    assert.match(installCopy, /15 حرفًا/);
+    assert.doesNotMatch(installCopy, /10 أرقام/);
     assert.match(await tab.locator('pre').innerText(), /npm start/);
     for (const reportingPage of ['reports/', 'contact/', 'ar/reports/', 'ar/contact/']) {
       await tab.goto(base + reportingPage);
@@ -142,11 +146,7 @@ test('public documents render without JavaScript and all local links resolve und
       for (const address of external) {
         const response = await fetch(address, { signal: AbortSignal.timeout(20_000) });
         assert.equal(response.status, 200, address);
-        if (new URL(address).hash === '#first-local-run') {
-          assert.match(await response.text(), /id="(?:user-content-)?first-local-run"/);
-        } else {
-          await response.body?.cancel();
-        }
+        await response.body?.cancel();
       }
     }
   } finally {
@@ -185,3 +185,35 @@ for (const width of [390, 1440]) {
     }
   });
 }
+
+test('unknown paths serve the bilingual 404 with working home destinations', async () => {
+  const context = await browser.newContext({ javaScriptEnabled: false });
+  try {
+    const tab = await context.newPage();
+    assert.equal((await tab.goto(base + 'missing/nested/page/')).status(), 404);
+    assert.ok(await tab.getByRole('heading', { name: 'Page not found' }).isVisible());
+    assert.equal(await tab.getByRole('link', { name: 'Go to the English homepage' })
+      .evaluate(link => link.href), canonicalRoot);
+    assert.equal(await tab.getByRole('link', { name: 'انتقل إلى الصفحة الرئيسية بالعربية' })
+      .evaluate(link => link.href), canonicalRoot + 'ar/');
+  } finally {
+    await context.close();
+  }
+});
+
+test('a single deployment URL sets all publication metadata and the 404 base', async () => {
+  const fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'orient-pages-domain-'));
+  try {
+    const output = path.join(fixture, 'site');
+    const domain = 'https://docs.example.org/project';
+    build(output, domain);
+    const source = await fs.readFile(path.join(output, 'ar', 'install', 'index.html'), 'utf8');
+    assert.ok(source.includes(`rel="canonical" href="${domain}/ar/install/"`));
+    assert.ok(source.includes(`hreflang="en" href="${domain}/install/"`));
+    assert.ok(source.includes(`property="og:image" content="${domain}/assets/social.png"`));
+    const notFound = await fs.readFile(path.join(output, '404.html'), 'utf8');
+    assert.ok(notFound.includes(`<base href="${domain}/">`));
+  } finally {
+    await fs.rm(fixture, { recursive: true, force: true });
+  }
+});

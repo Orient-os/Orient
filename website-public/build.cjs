@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { content, repository, installCommands } = require('./content.cjs');
 
-const siteUrl = 'https://orient-os.github.io/Orient/';
+const defaultSiteUrl = 'https://orient-os.is-a.dev/';
 const pages = ['home', 'about', 'install', 'contact', 'reports', 'privacy', 'terms'];
 const assets = [
   'orient-logo.svg', 'social.png',
@@ -22,7 +22,7 @@ function route(language, page) {
   return [language === 'ar' ? 'ar' : '', page === 'home' ? '' : page].filter(Boolean).join('/');
 }
 
-function render(language, page) {
+function render(language, page, siteUrl) {
   const strings = content[language];
   const { labels, navigation } = strings;
   const info = strings[page];
@@ -47,7 +47,7 @@ function render(language, page) {
     <p class="status"><span class="signal" aria-hidden="true"></span>${info.stage}</p>
     <h1>${escape(info.title)}</h1>
     <p class="lead">${escape(info.description)}</p>
-    <div class="actions"><a class="primary" href="${relative('about')}">${labels.try}</a>
+    <div class="actions"><a class="primary" href="${relative('install')}">${labels.try}</a>
       ${projectLink(repository, labels.repo)}</div>
   </div>
   <figure class="instrument">
@@ -66,7 +66,7 @@ function render(language, page) {
       ? `<section><h2>${info.setup}</h2><p>${info.instructions}</p>
         <pre dir="ltr"><code>${escape(installCommands)}</code></pre></section>
       <section><h2>${info.connect}</h2><p>${escape(info.signIn).replace('http://127.0.0.1:8080/auth?mode=owner', '<code dir="ltr">http://127.0.0.1:8080/auth?mode=owner</code>')}</p>
-        <p class="local-note">${info.local}</p>${projectLink(repository + '#first-local-run', info.docs)}</section>`
+        <p class="local-note">${info.local}</p>${projectLink(repository + '/blob/main/docs/security/OWNER-IDENTITY-BOOTSTRAP.md', info.docs)}</section>`
       : fs.readFileSync(path.join(__dirname, 'documents', language, page + '.html'), 'utf8')
         .replace(/href="([a-z]+)\.html(#[^"]*)?"/g, (_, target, fragment = '') => {
           if (!pages.includes(target)) throw new Error('Unknown public page: ' + target);
@@ -97,7 +97,7 @@ function render(language, page) {
   <meta property="og:title" content="${escape(title)}">
   <meta property="og:description" content="${escape(info.description)}">
   <meta property="og:url" content="${canonical(language, page)}">
-  <meta property="og:image" content="${siteUrl}assets/social.png">
+  <meta property="og:image" content="${new URL('assets/social.png', siteUrl).href}">
   <meta property="og:image:alt" content="ORIENT ONE">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
@@ -127,13 +127,48 @@ function relativeToRoot(directory) {
   return directory ? directory + '/' : './';
 }
 
-function build(output) {
+function renderNotFound(siteUrl) {
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <base href="${escape(siteUrl.href)}">
+  <title>Page not found | ORIENT ONE</title>
+  <style>
+    html { color-scheme: dark; background: #141616; color: #f0f2ed; font-family: system-ui, sans-serif; }
+    main { max-width: 34rem; margin: 12vh auto; padding: 1.75rem; border: 1px solid #343a37; }
+    .status { color: #c1f464; font-family: monospace; }
+    a { color: inherit; text-underline-offset: .2em; }
+    a:focus-visible { outline: 2px solid #c1f464; outline-offset: .25rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <p class="status">404</p>
+    <h1>Page not found</h1>
+    <p>The address may have changed. <a href="./">Go to the English homepage</a>.</p>
+    <p lang="ar" dir="rtl">هذه الصفحة غير موجودة. <a href="./ar/">انتقل إلى الصفحة الرئيسية بالعربية</a>.</p>
+  </main>
+</body>
+</html>
+`;
+}
+
+function build(output, deploymentUrl = process.env.ORIENT_SITE_URL || defaultSiteUrl) {
+  const siteUrl = new URL(deploymentUrl);
+  if (siteUrl.protocol !== 'https:' || siteUrl.username || siteUrl.password || siteUrl.search || siteUrl.hash) {
+    throw new TypeError('ORIENT_SITE_URL must be an HTTPS site address without credentials, query parameters or a fragment');
+  }
+  if (!siteUrl.pathname.endsWith('/')) siteUrl.pathname += '/';
+
   fs.mkdirSync(output);
   for (const language of Object.keys(content)) {
     for (const page of pages) {
       const directory = path.join(output, route(language, page));
       fs.mkdirSync(directory, { recursive: true });
-      fs.writeFileSync(path.join(directory, 'index.html'), render(language, page));
+      fs.writeFileSync(path.join(directory, 'index.html'), render(language, page, siteUrl));
     }
   }
   const assetOutput = path.join(output, 'assets');
@@ -142,6 +177,7 @@ function build(output) {
     fs.copyFileSync(path.join(__dirname, 'assets', file), path.join(assetOutput, file));
   }
   fs.copyFileSync(path.join(__dirname, 'instrument.css'), path.join(assetOutput, 'instrument.css'));
+  fs.writeFileSync(path.join(output, '404.html'), renderNotFound(siteUrl));
   fs.writeFileSync(path.join(output, '.nojekyll'), '');
 }
 

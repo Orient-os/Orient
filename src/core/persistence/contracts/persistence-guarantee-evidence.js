@@ -143,6 +143,22 @@ const CAPABILITY_EVIDENCE = Object.freeze({
         testName: 'execution cancellation is durable, tenant-scoped, and idempotent'
       })])
     }),
+    'execution.resumeLease': Object.freeze({
+      'execution.resume.lease-ownership': Object.freeze([
+        Object.freeze({
+          file: 'test/unit/infrastructure/checkpoint-repository-concurrency.test.js',
+          testName: 'durable resume lease allows one concurrent recovery owner and expires after crash'
+        }),
+        Object.freeze({
+          file: 'test/unit/infrastructure/checkpoint-repository.test.js',
+          testName: 'resume lease renewal extends only the current unexpired owner lease'
+        }),
+        Object.freeze({
+          file: 'test/unit/infrastructure/checkpoint-repository.test.js',
+          testName: 'checkpoint saves preserve an active resume lease until its owner releases it'
+        })
+      ])
+    }),
     'execution.atomicCommit': Object.freeze({
       'execution.aggregate.atomicity': Object.freeze([
         Object.freeze({

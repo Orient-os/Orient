@@ -7,14 +7,25 @@ const os = require('node:os');
 const path = require('node:path');
 const OwnerAuthService = require('../../../../src/core/security/owner-auth-service');
 
-test('owner auth denies unconfigured access and verifies a legacy password', async () => {
+test('owner auth denies unconfigured access', async () => {
   const unconfigured = new OwnerAuthService({ password: '' });
   assert.deepEqual(await unconfigured.login({ password: 'anything' }), {
     ok: false,
     code: 'OWNER_AUTH_NOT_CONFIGURED'
   });
-  const legacy = new OwnerAuthService({ password: 'legacy-value' });
-  assert.equal((await legacy.login({ password: 'legacy-value' })).ok, true);
+});
+
+test('ORIENT_OWNER_PASSWORD must contain at least 16 characters for Runtime owner auth', async t => {
+  const prior = process.env.ORIENT_OWNER_PASSWORD;
+  t.after(() => {
+    if (prior === undefined) delete process.env.ORIENT_OWNER_PASSWORD;
+    else process.env.ORIENT_OWNER_PASSWORD = prior;
+  });
+  process.env.ORIENT_OWNER_PASSWORD = 'x'.repeat(15);
+  assert.throws(() => new OwnerAuthService(), { code: 'OWNER_PASSWORD_TOO_WEAK' });
+  process.env.ORIENT_OWNER_PASSWORD = 'x'.repeat(16);
+  const service = new OwnerAuthService();
+  assert.equal((await service.login({ password: process.env.ORIENT_OWNER_PASSWORD })).ok, true);
 });
 
 test('owner auth issues opaque sessions, checks CSRF, and expires sessions', async () => {

@@ -27,7 +27,7 @@ test('dashboard route serves the local control UI with security headers', async 
   assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
   assert.equal(response.headers.get('cache-control'), 'no-store');
   assert.match(response.headers.get('content-security-policy') || '', /default-src 'self'/);
-  assert.match(html, /ORIENT ONE/);
+  assert.match(html, /ORIENT/);
   assert.match(html, /fetch\('\/agent'/);
   assert.match(html, /maxlength="5000"/);
   assert.match(html, /تعذر الاتصال بالخادم/);

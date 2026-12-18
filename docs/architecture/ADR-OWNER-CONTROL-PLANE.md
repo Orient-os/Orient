@@ -2,11 +2,11 @@
 
 - **Status:** Accepted design direction; implementation pending
 - **Date:** 2026-10-10
-- **Decision owners:** ORIENT ONE project maintainer
+- **Decision owners:** ORIENT project maintainer
 
 ## Context
 
-The current local dashboard is an operations view, not a separate authenticated owner console. The HTTP server deliberately binds only to loopback because a complete remote authentication/session boundary is not implemented. ORIENT ONE also needs an Android adapter, stronger access auditing, and a growing catalog of search, read/write/edit, communication, and device capabilities.
+The current local dashboard is an operations view, not a separate authenticated owner console. The HTTP server deliberately binds only to loopback because a complete remote authentication/session boundary is not implemented. ORIENT also needs an Android adapter, stronger access auditing, and a growing catalog of search, read/write/edit, communication, and device capabilities.
 
 Adding controls directly to the existing dashboard or letting the model invoke device and filesystem operations would blur trust boundaries and risk bypassing the canonical runtime.
 
@@ -14,7 +14,7 @@ Adding controls directly to the existing dashboard or letting the model invoke d
 
 1. Keep the existing dashboard as an operational view; introduce a separate owner control plane with distinct routes, authentication/session handling, and server-side owner authorization.
 2. Preserve the canonical Runtime, tool registry, capability policy, authorization service, risk classification, human approval, persistence, and recovery paths as the only route to execution.
-3. Implement access and action audit as a typed, privacy-minimized durable subsystem; log actions performed through ORIENT ONE, not unrelated activity outside it.
+3. Implement access and action audit as a typed, privacy-minimized durable subsystem; log actions performed through ORIENT, not unrelated activity outside it.
 4. Build Android as a Kotlin adapter/client over a versioned, authenticated interface. Keep Android-specific APIs out of the core runtime.
 5. Register each tool with a schema, capability identifier, risk tier, timeout/resource limits, permission requirements, audit behavior, and verification strategy.
 6. Keep HTTP bound to loopback until the complete authentication, session, CSRF, rate-limit, and transport boundary is implemented and tested.

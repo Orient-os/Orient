@@ -1,4 +1,4 @@
-# ORIENT ONE public website
+# ORIENT public website
 
 Build the static English and Arabic pages with Node.js 22.
 

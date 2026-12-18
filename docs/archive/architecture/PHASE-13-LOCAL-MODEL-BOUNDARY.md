@@ -1,10 +1,10 @@
 > **Historical archive (2026-10-13):** This note is retained for traceability, not as a current implementation contract. Prefer the active architecture ownership matrix, unified task API contract, product contract, and current tests.
 
-# ORIENT ONE — Phase 13 Local Model Boundary
+# ORIENT — Phase 13 Local Model Boundary
 
 ## Decision
 
-ORIENT ONE now has a real zero-budget model-provider path without coupling the Runtime or Planner to a vendor SDK.
+ORIENT now has a real zero-budget model-provider path without coupling the Runtime or Planner to a vendor SDK.
 
 The provider boundary is:
 
@@ -26,7 +26,7 @@ The application uses Node's built-in `fetch`; no provider SDK or paid API is req
 
 The model does not execute tools directly. It proposes a plan. `PlanValidator` rejects unregistered tools, and the canonical AgentLoop performs the existing authorization and capability checks immediately before execution.
 
-If the local model is unavailable, times out, returns invalid JSON, or proposes an invalid plan, ORIENT ONE records the model-planning fallback and uses the deterministic planner.
+If the local model is unavailable, times out, returns invalid JSON, or proposes an invalid plan, ORIENT records the model-planning fallback and uses the deterministic planner.
 
 ## Production invariant
 
@@ -39,4 +39,4 @@ No model provider may bypass:
 5. Risk/approval controls
 6. Durable runtime execution
 
-This preserves ORIENT ONE's canonical Runtime architecture.
+This preserves ORIENT's canonical Runtime architecture.

@@ -103,11 +103,11 @@ test('relevance ranking combines lexical match, confidence and importance', () =
   const weak = service.add('Python is useful', {
     type: 'fact', confidence: 0.2, importance: 0.2
   }, context);
-  const strong = service.add('Python is useful for ORIENT ONE tooling', {
+  const strong = service.add('Python is useful for ORIENT tooling', {
     type: 'fact', confidence: 0.95, importance: 0.95
   }, context);
 
-  const results = service.search('Python ORIENT ONE', context);
+  const results = service.search('Python ORIENT', context);
   assert.equal(results[0].id, strong.id);
   assert.ok(results[0].relevance > 0);
   assert.notEqual(results[0].id, weak.id);

@@ -1,4 +1,4 @@
-package com.orientone.companion
+package com.orient.companion
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity

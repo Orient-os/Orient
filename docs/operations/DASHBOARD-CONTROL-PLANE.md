@@ -1,4 +1,4 @@
-# ORIENT ONE Dashboard and Control Plane
+# ORIENT Dashboard and Control Plane
 
 ## Status and scope
 

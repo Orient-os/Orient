@@ -1,4 +1,4 @@
-# ORIENT ONE — Architecture Ownership Matrix V1
+# ORIENT — Architecture Ownership Matrix V1
 
 Status: ACTIVE
 Scope: Product Core V1
@@ -110,7 +110,7 @@ If these questions cannot be answered, the change is not ready for implementatio
 
 ## 6. External architecture influence
 
-Ideas from ZeroClaw, OpenClaw, Letta, Mem0 and sandbox runtimes may inform adapters and boundaries, but ORIENT ONE remains the source of truth for:
+Ideas from ZeroClaw, OpenClaw, Letta, Mem0 and sandbox runtimes may inform adapters and boundaries, but ORIENT remains the source of truth for:
 
 Runtime → Policy → Authorization → Tool → Execution → Evaluation → Memory → Trace.
 

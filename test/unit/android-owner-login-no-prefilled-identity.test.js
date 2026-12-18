@@ -10,7 +10,7 @@ const test = require("node:test");
 const root = path.resolve(__dirname, "../..");
 const mainActivityPath = path.join(
   root,
-  "android/app/src/main/java/com/orientone/companion/MainActivity.kt"
+  "android/app/src/main/java/com/orient/companion/MainActivity.kt"
 );
 const ownerConsoleDocPath = path.join(root, "docs/security/owner-console.md");
 
@@ -58,7 +58,7 @@ test("owner composition, identity defaults, and Android fixtures use only neutra
   const files = [
     "app.js",
     "src/core/security/owner-identity-service.js",
-    "android/app/src/test/java/com/orientone/companion/OwnerSessionClientTest.kt"
+    "android/app/src/test/java/com/orient/companion/OwnerSessionClientTest.kt"
   ];
   for (const file of files) {
     const source = fs.readFileSync(path.join(root, file), "utf8");

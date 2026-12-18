@@ -38,7 +38,7 @@ const config = Object.freeze({
   ollamaBaseUrl: process.env.ORIENT_OLLAMA_BASE_URL || 'http://127.0.0.1:11434',
   ollamaModel: process.env.ORIENT_OLLAMA_MODEL || 'llama3.2:3b',
   ollamaTimeoutMs: positiveInteger(process.env.ORIENT_OLLAMA_TIMEOUT_MS, 60000),
-  appName: 'ORIENT ONE',
+  appName: 'ORIENT',
   version
 });
 

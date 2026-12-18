@@ -1,4 +1,4 @@
-package com.orientone.companion
+package com.orient.companion
 
 import android.content.Intent
 import org.junit.Assert.assertEquals

@@ -1,4 +1,4 @@
-# ORIENT ONE — Product Completion Roadmap
+# ORIENT — Product Completion Roadmap
 
 **Status:** execution plan; not a declaration of production readiness  
 **Baseline reviewed:** `main` after Project Builder resource-enforcement follow-up  
@@ -140,6 +140,6 @@ Security work is not a separate infinite project: it is a gate embedded in each 
 
 ## Completion definition
 
-ORIENT ONE is not “finished” because a CI run is green or because the architecture has many components. The first meaningful product milestone is achieved when a clean installation can accept a user task, use scoped memory, create and validate a plan, request and enforce approval for consequential actions, execute authorized tools, persist and report the outcome, and recover safely from an injected failure—with an end-to-end test proving that entire path.
+ORIENT is not “finished” because a CI run is green or because the architecture has many components. The first meaningful product milestone is achieved when a clean installation can accept a user task, use scoped memory, create and validate a plan, request and enforce approval for consequential actions, execute authorized tools, persist and report the outcome, and recover safely from an injected failure—with an end-to-end test proving that entire path.
 
 The broader product is release-ready only when the supported workflows, installation/upgrade path, security limitations, data handling, and operator experience are documented and verified.

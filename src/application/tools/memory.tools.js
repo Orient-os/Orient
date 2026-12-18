@@ -3,7 +3,7 @@ const ToolInterface = require('../../core/tools/tool.interface');
 function createMemoryTools(memoryService) {
   const searchMemory = new ToolInterface({
     name: 'memory.search',
-    description: 'البحث داخل ذاكرة ORIENT ONE',
+    description: 'البحث داخل ذاكرة ORIENT',
     effects: 'read_only',
     idempotency: 'idempotent',
     execute: async (input, context) => {
@@ -30,7 +30,7 @@ function createMemoryTools(memoryService) {
 
   const addMemory = new ToolInterface({
     name: 'memory.add',
-    description: 'إضافة معلومة جديدة إلى ذاكرة ORIENT ONE',
+    description: 'إضافة معلومة جديدة إلى ذاكرة ORIENT',
     effects: 'local_mutation',
     idempotency: 'unknown',
     execute: async (input, context) => {
@@ -58,7 +58,7 @@ function createMemoryTools(memoryService) {
 
   const memoryHistory = new ToolInterface({
     name: 'memory.history',
-    description: 'عرض سجل التدقيق والقرارات المرتبطة بذاكرة ORIENT ONE',
+    description: 'عرض سجل التدقيق والقرارات المرتبطة بذاكرة ORIENT',
     effects: 'read_only',
     idempotency: 'idempotent',
     execute: async (input, context) => {
@@ -76,7 +76,7 @@ function createMemoryTools(memoryService) {
 
   const deleteMemory = new ToolInterface({
     name: 'memory.delete',
-    description: 'حذف معلومة من ذاكرة ORIENT ONE',
+    description: 'حذف معلومة من ذاكرة ORIENT',
     effects: 'local_mutation',
     idempotency: 'unknown',
     execute: async (input, context) => {

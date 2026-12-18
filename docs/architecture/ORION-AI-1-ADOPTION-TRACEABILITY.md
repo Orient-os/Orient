@@ -1,7 +1,7 @@
 # Orion-AI-1 / Orioncv Adoption and Source Audit
 
 **Status:** architecture contract mapped; related public historical repository inspected; no upstream implementation code imported  
-**Target:** ORIENT ONE architecture on `main`, reviewed 2026-10-12  
+**Target:** ORIENT architecture on `main`, reviewed 2026-10-12  
 **References:**  
 - Architecture contract: `Orion-AI-1`
 - Related historical application repository: `Orioncv`

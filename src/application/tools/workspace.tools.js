@@ -111,7 +111,7 @@ function createWorkspaceTools(projectBuilder) {
 
   const readFile = new ToolInterface({
     name: 'workspace.read',
-    description: 'قراءة ملف نصي مسموح داخل مساحة عمل ORIENT ONE مع حماية المسارات الحساسة',
+    description: 'قراءة ملف نصي مسموح داخل مساحة عمل ORIENT مع حماية المسارات الحساسة',
     capabilities: ['workspace.read'],
     risk: 'low',
     effects: 'read_only',

@@ -1,4 +1,4 @@
-package com.orientone.companion
+package com.orient.companion
 
 import android.content.Context
 import android.content.Intent

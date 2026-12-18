@@ -15,10 +15,10 @@ const installCommands = [
 
 const en = {
   navigation: { home: 'Home', about: 'About', install: 'Install', contact: 'Contact', reports: 'Reports', privacy: 'Privacy', terms: 'Terms' },
-  labels: { nav: 'Main navigation', footer: 'Other pages', skip: 'Skip to content', try: 'How to try it', repo: 'View repository', contributors: 'Built by ORIENT ONE contributors' },
+  labels: { nav: 'Main navigation', footer: 'Other pages', skip: 'Skip to content', try: 'How to try it', repo: 'View repository', contributors: 'Built by ORIENT contributors' },
   home: {
     title: 'Personal AI. Under your control.',
-    description: 'ORIENT ONE is a local AI runtime for turning goals into reviewable work, with approvals and a record of what ran.',
+    description: 'ORIENT is a local AI runtime for turning goals into reviewable work, with approvals and a record of what ran.',
     stage: 'In active development',
     diagram: { caption: 'Execution path', input: 'Your goal', plan: 'Review the plan', approval: 'Approve consequential actions', result: 'Inspect the result', local: 'Runs on your machine' },
     features: [
@@ -28,8 +28,8 @@ const en = {
     ]
   },
   about: {
-    title: 'About ORIENT ONE',
-    description: 'A personal AI runtime built in the open by ORIENT ONE contributors.'
+    title: 'About ORIENT',
+    description: 'A personal AI runtime built in the open by ORIENT contributors.'
   },
   install: {
     title: 'Install ORIENT locally',
@@ -55,16 +55,16 @@ const en = {
   },
   terms: {
     title: 'Terms of use',
-    description: 'Terms for using the ORIENT ONE public website and trying the development version.'
+    description: 'Terms for using the ORIENT public website and trying the development version.'
   }
 };
 
 const ar = {
   navigation: { home: 'الرئيسية', about: 'عن المشروع', install: 'التثبيت', contact: 'التواصل', reports: 'البلاغات', privacy: 'الخصوصية', terms: 'شروط الاستخدام' },
-  labels: { nav: 'التنقل الرئيسي', footer: 'صفحات أخرى', skip: 'انتقل إلى المحتوى', try: 'كيف تجرّبه', repo: 'المستودع على GitHub', contributors: 'تطوير مساهمي ORIENT ONE' },
+  labels: { nav: 'التنقل الرئيسي', footer: 'صفحات أخرى', skip: 'انتقل إلى المحتوى', try: 'كيف تجرّبه', repo: 'المستودع على GitHub', contributors: 'تطوير مساهمي ORIENT' },
   home: {
     title: 'ذكاء اصطناعي شخصي تحت سيطرتك',
-    description: 'أورينت ون بيئة تشغيل محلية تحوّل أهدافك إلى عمل يمكنك مراجعته، مع موافقات وسجل لما نُفّذ.',
+    description: 'أورينت بيئة تشغيل محلية تحوّل أهدافك إلى عمل يمكنك مراجعته، مع موافقات وسجل لما نُفّذ.',
     stage: 'قيد التطوير',
     diagram: { caption: 'مسار التنفيذ', input: 'حدّد هدفك', plan: 'راجع الخطة', approval: 'وافق على الإجراءات المؤثرة', result: 'افحص النتيجة', local: 'التشغيل على جهازك' },
     features: [
@@ -74,8 +74,8 @@ const ar = {
     ]
   },
   about: {
-    title: 'عن أورينت ون',
-    description: 'بيئة تشغيل شخصية للذكاء الاصطناعي يطوّرها مساهمو ORIENT ONE بصورة علنية.'
+    title: 'عن أورينت',
+    description: 'بيئة تشغيل شخصية للذكاء الاصطناعي يطوّرها مساهمو ORIENT بصورة علنية.'
   },
   install: {
     title: 'ثبّت أورينت على جهازك',
@@ -101,7 +101,7 @@ const ar = {
   },
   terms: {
     title: 'شروط الاستخدام',
-    description: 'شروط استخدام الموقع العام لأورينت ون وتجربة نسخة التطوير.'
+    description: 'شروط استخدام الموقع العام لأورينت وتجربة نسخة التطوير.'
   }
 };
 

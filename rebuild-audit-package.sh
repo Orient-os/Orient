@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-OUT="ORIENT-ONE-AUDIT-PACKAGE.md"
+OUT="ORIENT-AUDIT-PACKAGE.md"
 TMP_LIST="$(mktemp)"
 trap 'rm -f "$TMP_LIST"' EXIT
 
@@ -22,7 +22,7 @@ is_excluded() {
     data|data/*|secrets|secrets/*|node_modules|node_modules/*|.git|.git/*) return 0 ;;
     *.pem|*.key|*.p12|*.pfx|*.crt|*.log|*.tmp|*.sqlite|*.sqlite-*|*.db) return 0 ;;
     *secret*|*credential*|*token-dump*|*memory-dump*|*customer-data*) return 0 ;;
-    ORIENT-ONE-AUDIT-PACKAGE*.md) return 0 ;;
+    ORIENT-AUDIT-PACKAGE*.md) return 0 ;;
   esac
   return 1
 }
@@ -36,7 +36,7 @@ for file in "${tracked_files[@]}"; do
 done
 
 {
-  echo "# ORIENT ONE — ARCHITECTURE AUDIT PACKAGE"
+  echo "# ORIENT — ARCHITECTURE AUDIT PACKAGE"
   echo
   echo "Generated only from tracked repository files."
   echo "Local runtime data, secrets, environment files, and generated bundles are excluded."

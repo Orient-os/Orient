@@ -95,7 +95,7 @@ test('HTTP memory task persists across repository restart and remains tenant-sco
     agentRegistry
   });
 
-  const config = { appName: 'ORIENT ONE', version: '0.12.0', defaultTenantId: tenantId };
+  const config = { appName: 'ORIENT', version: '0.12.0', defaultTenantId: tenantId };
   const server = createServer({
     ownerAuth,
     tenantId: tenantId,
@@ -122,17 +122,17 @@ test('HTTP memory task persists across repository restart and remains tenant-sco
   const response = await fetch(`${baseUrl}/agent`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', Origin: baseUrl, Cookie: cookie, 'x-orient-csrf': csrfToken },
-    body: JSON.stringify({ input: 'احفظ أنني أختبر ORIENT ONE' })
+    body: JSON.stringify({ input: 'احفظ أنني أختبر ORIENT' })
   });
   assert.equal(response.status, 200);
   const result = await response.json();
   assert.equal(result.type, 'memory_result');
   assert.equal(result.execution.status, 'completed');
-  assert.equal(result.result.text, 'أنني أختبر ORIENT ONE');
+  assert.equal(result.result.text, 'أنني أختبر ORIENT');
 
   const homeResponse = await fetch(baseUrl, { headers: { Cookie: cookie } });
   assert.equal(homeResponse.status, 200);
-  assert.match(await homeResponse.text(), /أنني أختبر ORIENT ONE/);
+  assert.match(await homeResponse.text(), /أنني أختبر ORIENT/);
 
   const restartedRepository = new JsonMemoryRepository(memoryFile);
   const restartedService = new MemoryService(restartedRepository, {
@@ -146,7 +146,7 @@ test('HTTP memory task persists across repository restart and remains tenant-sco
   };
   const recovered = restartedService.list('أختبر', context);
   assert.equal(recovered.length, 1);
-  assert.equal(recovered[0].text, 'أنني أختبر ORIENT ONE');
+  assert.equal(recovered[0].text, 'أنني أختبر ORIENT');
 
   const otherTenant = restartedService.list('أختبر', {
     ...context,

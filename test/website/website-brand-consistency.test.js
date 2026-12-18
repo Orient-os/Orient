@@ -13,11 +13,12 @@ const publicPages = [
   'website/owner.html',
   'website/dashboard.html'
 ];
+const legacyProductName = new RegExp(['ORIENT', 'ONE'].join(' '), 'i');
 
 test('public website pages use the ORIENT brand consistently', () => {
   for (const relativePath of publicPages) {
     const html = fs.readFileSync(path.join(root, relativePath), 'utf8');
-    assert.doesNotMatch(html, /ORIENT ONE/, relativePath);
+    assert.doesNotMatch(html, legacyProductName, relativePath);
     assert.match(html, /ORIENT/, relativePath);
   }
 });
@@ -25,6 +26,6 @@ test('public website pages use the ORIENT brand consistently', () => {
 test('contributor and security policies use the current ORIENT brand', () => {
   for (const relativePath of ['CONTRIBUTING.md', 'SECURITY.md']) {
     const document = fs.readFileSync(path.join(root, relativePath), 'utf8');
-    assert.doesNotMatch(document, /ORIENT ONE/, relativePath);
+    assert.doesNotMatch(document, legacyProductName, relativePath);
   }
 });

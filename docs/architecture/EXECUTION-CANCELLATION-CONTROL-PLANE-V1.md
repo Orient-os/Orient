@@ -1,4 +1,4 @@
-# ORIENT ONE — Execution Cancellation Control Plane V1
+# ORIENT — Execution Cancellation Control Plane V1
 
 ## Contract
 

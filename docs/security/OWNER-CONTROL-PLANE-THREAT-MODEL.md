@@ -1,14 +1,14 @@
 # Owner Control Plane Threat Model
 
 **Status:** Design baseline; implementation not yet complete  
-**Scope:** ORIENT ONE owner console, HTTP access boundary, Android companion, tool execution, access/audit events  
+**Scope:** ORIENT owner console, HTTP access boundary, Android companion, tool execution, access/audit events  
 **Date:** 2026-10-10
 
 ## Security objectives
 
 1. Only the authenticated owner can use owner-administration functions.
 2. Ordinary clients cannot grant capabilities, approve their own high-risk actions, read another tenant's records, or change security policy.
-3. Every operation executed through ORIENT ONE has a traceable, privacy-minimized audit trail.
+3. Every operation executed through ORIENT has a traceable, privacy-minimized audit trail.
 4. The central Runtime and authorization boundary remain authoritative; the dashboard is never a bypass.
 5. Android capabilities remain bounded by OS permissions, user-visible consent, and supported platform APIs.
 6. Secrets and private task content are not copied into security logs.

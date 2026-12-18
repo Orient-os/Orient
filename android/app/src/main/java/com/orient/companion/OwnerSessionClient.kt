@@ -1,4 +1,4 @@
-package com.orientone.companion
+package com.orient.companion
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext

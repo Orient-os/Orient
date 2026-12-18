@@ -12,6 +12,7 @@ This document separates repository/CI evidence from physical-device evidence. A 
 - CI run: [Strict CI #2163](https://github.com/Orient-os/Orient/actions/runs/38656583096)
 - CI Android job: **Android Companion (Gradle 9.6 / JDK 17)** — passed.
 - Artifact: `orient-one-android-debug-apk`, 11,240,178 bytes, SHA-256 digest reported by GitHub for the artifact archive: `57544bebc26b28c4dca385f5acc9d43e10d9e3c599a1434a3b27418937bc6dc9`.
+- Artifact name for workflow runs going forward: `orient-android-debug-apk`; the historical references in this record remain unchanged.
 - Artifact archive expires **2026-10-21**. Download it from the linked Actions run's **Artifacts** section. The archive digest identifies the ZIP artifact, not the APK file inside it.
 - This is a **debug candidate**, not a signed production release. Do not distribute it as a stable public release.
 

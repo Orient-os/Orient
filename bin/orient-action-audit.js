@@ -1,17 +1,22 @@
 #!/usr/bin/env node
 'use strict';
 
+const path = require('node:path');
+const { resolveOwnerDataRoot } = require('../src/core/config/owner-data-root');
 const ActionAuditLedger = require('../src/infrastructure/security/action-audit-ledger');
 
 async function main() {
   const [command, file, extra] = process.argv.slice(2);
-  if (!file || extra || !['verify', 'export'].includes(command)) {
-    process.stderr.write('Usage: npm run orient-action-audit -- <verify|export> <agent-actions.jsonl>\n');
+  if (extra || !['verify', 'export'].includes(command)) {
+    process.stderr.write('Usage: npm run orient-action-audit -- <verify|export> [agent-actions.jsonl]\n');
     process.exitCode = 2;
     return;
   }
 
-  const ledger = new ActionAuditLedger(file);
+  const projectRoot = path.resolve(__dirname, '..');
+  const ledger = new ActionAuditLedger(file || ActionAuditLedger.runtimeFile({
+    projectRoot, ownerDataRoot: resolveOwnerDataRoot({ repoRoot: projectRoot })
+  }));
   if (command === 'export') {
     process.stdout.write(await ledger.export());
     return;

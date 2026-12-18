@@ -190,3 +190,19 @@ test('audit unavailability is a hard stop for retryable, idempotent high-risk ac
     attempt: 1, error, tool: { effects: 'local_mutation', idempotency: 'idempotent', retryable: true }
   }).allowed, false);
 });
+
+test('Runtime stores its audit outside the workspace that agents can edit', async t => {
+  const project = path.dirname(await fixture(t));
+  const separate = path.dirname(await fixture(t));
+  const ActionAuditLedger = require('../../src/infrastructure/security/action-audit-ledger');
+  const options = { projectRoot: project, ownerDataRoot: path.join(project, 'data') };
+  assert.throws(() => ActionAuditLedger.runtimeFile({ ...options, directory: path.join(project, 'audit') }),
+    { code: 'ACTION_AUDIT_INSIDE_WORKSPACE' });
+  const file = ActionAuditLedger.runtimeFile({ ...options, directory: separate });
+  assert.equal(path.dirname(path.dirname(file)), separate);
+  assert.equal(path.basename(file), 'agent-actions.jsonl');
+  const alias = path.join(separate, 'alias');
+  await fs.symlink(project, alias, 'dir');
+  assert.throws(() => ActionAuditLedger.runtimeFile({ ...options, directory: alias }),
+    { code: 'ACTION_AUDIT_INSIDE_WORKSPACE' });
+});

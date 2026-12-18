@@ -1,7 +1,8 @@
 'use strict';
 
 const fs = require('node:fs/promises');
-const { constants } = require('node:fs');
+const { constants, realpathSync } = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const ensurePrivateStorageDirectory = require('../filesystem/private-storage-directory');
@@ -63,6 +64,23 @@ function inspect(raw) {
 
 class ActionAuditLedger {
   #queue = Promise.resolve();
+
+  static runtimeFile({ projectRoot, ownerDataRoot, directory = process.env.ORIENT_ACTION_AUDIT_DIRECTORY ||
+    path.join(os.homedir(), '.orient', 'action-audit') } = {}) {
+    const root = realpathSync(projectRoot);
+    const deployment = createHash('sha256').update(JSON.stringify([root, path.resolve(ownerDataRoot)])).digest('hex');
+    const requested = path.resolve(directory, deployment);
+    function assertOutsideWorkspace(candidate) {
+      const relative = path.relative(root, candidate);
+      if (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)) {
+        throw auditError('ACTION_AUDIT_INSIDE_WORKSPACE');
+      }
+    }
+    assertOutsideWorkspace(requested);
+    const canonical = ensurePrivateStorageDirectory(requested, { create: false });
+    assertOutsideWorkspace(canonical);
+    return path.join(canonical, 'agent-actions.jsonl');
+  }
 
   constructor(file, { clock = () => new Date() } = {}) {
     this.file = path.resolve(file);

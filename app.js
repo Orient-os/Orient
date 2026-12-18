@@ -250,7 +250,10 @@ const memoryService =
     transactionCoordinator: memoryTransactionCoordinator
   });
 
-const actionAudit = new ActionAuditLedger(path.join(config.agentDataDirectory, 'agent-actions.jsonl'));
+const actionAudit = new ActionAuditLedger(ActionAuditLedger.runtimeFile({
+  projectRoot: __dirname,
+  ownerDataRoot: websiteDataDir
+}));
 const toolRegistry =
   new ToolRegistry({ actionAudit });
 

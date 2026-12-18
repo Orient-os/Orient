@@ -10,6 +10,8 @@ class ExecutionPersistenceCoordinator {
   }
 
   usesAtomicCommit() {
+    const declaration = this.persistenceCapabilities?.capabilities?.['execution.atomicCommit'];
+    if (declaration) return declaration.status === CAPABILITY_STATUS.SUPPORTED;
     return typeof this.persistence?.commitExecutionAggregate === 'function';
   }
 

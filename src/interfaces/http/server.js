@@ -7,6 +7,7 @@ const logger = require('../../core/logging/logger');
 const isSameOrigin = require('./same-origin');
 const { createAccessAuditEvent } = require('../../core/security/access-audit-event');
 const { createPersistencePrincipal } = require('../../core/security/persistence-principal');
+const { PASSWORD_POLICY_MESSAGE } = require('../../core/security/password-policy');
 
 function readBody(req, maxBytes = 1024 * 1024) {
   return new Promise((resolve, reject) => {
@@ -321,7 +322,7 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, ownerAuth
           if (!result.ok) {
             const status = result.code === 'OWNER_AUTH_REQUIRED' ? 401 :
               ['OWNER_PASSWORD_POLICY_REJECTED', 'OWNER_PASSWORD_CONFIRMATION_MISMATCH', 'OWNER_PASSWORD_REUSE_REJECTED'].includes(result.code) ? 400 : 500;
-            sendJson(res, status, { ok: false, code: result.code, message: 'تعذر تغيير كلمة المرور.' });
+            sendJson(res, status, { ok: false, code: result.code, message: result.code === 'OWNER_PASSWORD_POLICY_REJECTED' ? PASSWORD_POLICY_MESSAGE : 'تعذر تغيير كلمة المرور.' });
             return;
           }
           const secure = req.socket?.encrypted ? '; Secure' : '';

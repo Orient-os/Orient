@@ -283,7 +283,7 @@ test('owner approval inbox is private and approve/cancel actions require CSRF', 
 test('runtime owner login validates the canonical email against the shared owner identity', async t => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-runtime-owner-email-'));
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-  const bootstrapPassword = String(crypto.randomInt(1000000000, 9999999999));
+  const bootstrapPassword = crypto.randomBytes(24).toString('base64url');
   const identity = new OwnerIdentityService({
     stateFile: path.join(dataDir, 'owner.json'),
     ownerEmail: 'owner@example.com',
@@ -320,7 +320,7 @@ test('canonical owner login lockout survives restart and persists only a keyed s
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
   const stateFile = path.join(dataDir, 'owner.json');
   const sourceIp = '203.0.113.77';
-  const bootstrapPassword = String(crypto.randomInt(1000000000, 9999999999));
+  const bootstrapPassword = crypto.randomBytes(24).toString('base64url');
   let now = 1_800_000_000_000;
   const options = {
     stateFile,
@@ -381,7 +381,7 @@ test('concurrent owner failures cannot bypass the persisted per-source threshold
   const identity = new OwnerIdentityService({
     stateFile: path.join(dataDir, 'owner.json'),
     ownerEmail: 'owner@example.com',
-    bootstrapPassword: String(crypto.randomInt(1000000000, 9999999999)),
+    bootstrapPassword: crypto.randomBytes(24).toString('base64url'),
     maxLoginFailures: 3,
     loginLockoutMs: 60_000
   });

@@ -14,6 +14,17 @@ function fixture(t) {
   return { directory, stateFile: path.join(directory, 'owner.json') };
 }
 
+test('canonical owner first-run setup rejects the legacy ten-digit bootstrap password', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-owner-short-bootstrap-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const stateFile = path.join(root, 'owner.json');
+  assert.throws(
+    () => new OwnerIdentityService({ stateFile, bootstrapPassword: '3917284056' }),
+    { code: 'OWNER_PASSWORD_POLICY_REJECTED' }
+  );
+  assert.equal(fs.existsSync(stateFile), false);
+});
+
 test('owner identity bootstrap stores only a password hash and forces rotation', t => {
   const { directory, stateFile } = fixture(t);
   const temporary = 'temporary-owner-password-9F!x';

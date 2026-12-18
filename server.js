@@ -11,7 +11,7 @@ const isSameOrigin = require('./src/interfaces/http/same-origin');
 const ROOT = __dirname;
 const WEB_ROOT = path.join(ROOT, 'website');
 const COOKIE = 'orient_owner_session';
-const PASSWORD_MIN_LENGTH = 14;
+const { isAllowedNewPassword, PASSWORD_POLICY_MESSAGE } = require('./src/core/security/password-policy');
 const MAX_BODY_BYTES = 8192;
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -91,7 +91,12 @@ function createOwnerServer(options = {}) {
       if (error.code !== 'ENOENT') throw new Error('Cannot read owner credentials safely: ' + error.message);
       const bootstrapPassword = options.bootstrapPassword || process.env.ORIENT_OWNER_BOOTSTRAP_PASSWORD || process.env.ORIENT_OWNER_PASSWORD;
       if (!bootstrapPassword) {
-        throw new Error('First-run owner setup requires ORIENT_OWNER_BOOTSTRAP_PASSWORD (minimum 14 characters); no credential was generated or logged.');
+        throw new Error('First-run owner setup requires ORIENT_OWNER_BOOTSTRAP_PASSWORD; no credential was generated or logged.');
+      }
+      if (!isAllowedNewPassword(bootstrapPassword)) {
+        throw Object.assign(new RangeError('Bootstrap password does not meet the password policy'), {
+          code: 'OWNER_PASSWORD_POLICY_REJECTED'
+        });
       }
       state = {
         version: 1,
@@ -248,7 +253,7 @@ function createOwnerServer(options = {}) {
         const password = body.password;
         if (!/^[A-Za-z0-9_ -]{3,32}$/.test(username)) return sendJson(res, 400, { error: 'اسم المستخدم يجب أن يكون من 3 إلى 32 حرفًا أو رقمًا.' });
         if (username.toLowerCase() === 'admin') return sendJson(res, 400, { error: 'اسم المستخدم محجوز.' });
-        if (typeof password !== 'string' || password.length < 12 || password.length > 1024) return sendJson(res, 400, { error: 'استخدم كلمة مرور لا تقل عن 12 حرفًا.' });
+        if (!isAllowedNewPassword(password)) return sendJson(res, 400, { error: PASSWORD_POLICY_MESSAGE });
         if (users.some(user => user.username.toLowerCase() === username.toLowerCase())) return sendJson(res, 409, { error: 'اسم المستخدم مستخدم بالفعل.' });
         const user = { id: crypto.randomUUID(), username, password: hashPassword(password), role: 'user', createdAt: new Date().toISOString(), disabled: false };
         try { persistUsers([...users, user]); }
@@ -292,8 +297,8 @@ function createOwnerServer(options = {}) {
             typeof body.confirmPassword !== 'string') {
           return sendJson(res, 400, { error: 'أكمل حقول كلمة المرور.' });
         }
-        if (body.password.length < 12 || body.password.length > 1024) {
-          return sendJson(res, 400, { error: 'استخدم كلمة مرور جديدة لا تقل عن 12 حرفًا.' });
+        if (!isAllowedNewPassword(body.password)) {
+          return sendJson(res, 400, { error: PASSWORD_POLICY_MESSAGE });
         }
         if (body.password !== body.confirmPassword) {
           return sendJson(res, 400, { error: 'كلمتا المرور الجديدتان غير متطابقتين.' });
@@ -454,15 +459,15 @@ function createOwnerServer(options = {}) {
           if (!result.ok) {
             const status = result.code === 'OWNER_AUTH_REQUIRED' ? 401 :
               result.code === 'OWNER_PASSWORD_POLICY_REJECTED' || result.code === 'OWNER_PASSWORD_CONFIRMATION_MISMATCH' || result.code === 'OWNER_PASSWORD_REUSE_REJECTED' ? 400 : 500;
-            return sendJson(res, status, { error: 'Could not change owner password', code: result.code });
+            return sendJson(res, status, { error: result.code === 'OWNER_PASSWORD_POLICY_REJECTED' ? PASSWORD_POLICY_MESSAGE : 'Could not change owner password', code: result.code });
           }
           const maxAge = Math.max(1, Math.floor((result.expiresAt - Date.now()) / 1000));
           return sendJson(res, 200, { ok: true, passwordChangeRequired: false, csrfToken: result.csrfToken, expiresAt: result.expiresAt }, {
             'Set-Cookie': sessionCookie(result.token, req).replace('Max-Age=28800', 'Max-Age=' + maxAge)
           });
         }
-        if (typeof body.password !== 'string' || body.password.length < PASSWORD_MIN_LENGTH || body.password.length > 1024) {
-          return sendJson(res, 400, { error: 'Use a password of at least 14 characters.' });
+        if (!isAllowedNewPassword(body.password)) {
+          return sendJson(res, 400, { error: PASSWORD_POLICY_MESSAGE });
         }
         if (body.password !== body.confirmPassword) {
           return sendJson(res, 400, { error: 'Passwords do not match.' });

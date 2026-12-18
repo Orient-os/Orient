@@ -90,6 +90,16 @@ function assertUserPersistencePrincipal(persistencePrincipal) {
   return principal;
 }
 
+function assertPrincipalTenant(persistencePrincipal, tenantId) {
+  const principal = assertPersistencePrincipal(persistencePrincipal);
+  if (tenantId !== null && tenantId !== undefined && tenantId !== principal.tenantId) {
+    throw Object.assign(new Error('Persistence principal tenant mismatch'), {
+      code: 'TENANT_PERSISTENCE_MISMATCH'
+    });
+  }
+  return principal;
+}
+
 function resolveRecordUserId(record, paths = [['userId'], ['metadata', 'userId']]) {
   const values = paths
     .map(path => path.reduce((value, key) => value?.[key], record))
@@ -131,6 +141,7 @@ module.exports = {
   assertPersistencePrincipal,
   resolvePersistenceRequestScope,
   assertUserPersistencePrincipal,
+  assertPrincipalTenant,
   resolveRecordUserId,
   assertRecordBelongsToPrincipal
 };

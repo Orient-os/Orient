@@ -5,7 +5,8 @@ const { isDeepStrictEqual } = require('node:util');
 const ensurePrivateStorageDirectory = require('../../filesystem/private-storage-directory');
 const {
   assertUserPersistencePrincipal,
-  assertRecordBelongsToPrincipal
+  assertRecordBelongsToPrincipal,
+  assertPrincipalTenant
 } = require('../../../core/security/persistence-principal');
 
 const MAX_EVENT_FILE_BYTES = 64 * 1024 * 1024;
@@ -240,7 +241,8 @@ class EventRepository {
   }
 
   append(event, { tenantId = null, persistencePrincipal } = {}) {
-    const principal = assertUserPersistencePrincipal(persistencePrincipal);
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     this.recordScope(event, principal, { forWrite: true });
     const normalized = this.normalize(event);
     if (tenantId && normalized.data?.tenantId && normalized.data.tenantId !== tenantId) throw Object.assign(new Error('Event tenant mismatch'), { code: 'EVENT_TENANT_MISMATCH' });
@@ -261,7 +263,8 @@ class EventRepository {
   }
 
   appendMany(events, { tenantId = null, persistencePrincipal } = {}) {
-    const principal = assertUserPersistencePrincipal(persistencePrincipal);
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     if (!Array.isArray(events)) {
       throw new TypeError('events must be an array');
     }
@@ -304,7 +307,8 @@ class EventRepository {
   }
 
   findAll({ tenantId = null, persistencePrincipal, includeUnowned = false } = {}) {
-    const principal = assertUserPersistencePrincipal(persistencePrincipal);
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     return this.read()
       .filter(event => {
         const owner = this.recordScope(event, principal, { allowUnowned: includeUnowned });
@@ -332,7 +336,8 @@ class EventRepository {
   }
 
   appendMissionEvent(event, { tenantId = null, workerPrincipal = null, persistencePrincipal } = {}) {
-    const principal = assertUserPersistencePrincipal(persistencePrincipal);
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     this.recordScope(event, principal, { forWrite: true });
     if (workerPrincipal) {
       throw Object.assign(new Error('JSON persistence cannot verify worker sessions and lease fencing for mission-event writes'), {

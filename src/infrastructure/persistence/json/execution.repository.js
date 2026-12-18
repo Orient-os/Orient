@@ -5,7 +5,8 @@ const { isDeepStrictEqual } = require('node:util');
 const { assertExecutionIdentityUnchanged, preserveExecutionIdentity } = require('../execution-identity');
 const {
   assertUserPersistencePrincipal,
-  assertRecordBelongsToPrincipal
+  assertRecordBelongsToPrincipal,
+  assertPrincipalTenant
 } = require('../../../core/security/persistence-principal');
 
 const TERMINAL_EXECUTION_STATUSES = new Set(['completed', 'failed', 'cancelled']);
@@ -289,7 +290,8 @@ class ExecutionRepository {
   }
 
   findAll({ tenantId = null, persistencePrincipal, includeUnowned = false } = {}) {
-    const principal = assertUserPersistencePrincipal(persistencePrincipal);
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     return this.readRaw()
       .filter(execution => {
         const owner = assertRecordBelongsToPrincipal(execution, principal, { allowUnowned: includeUnowned });
@@ -311,7 +313,8 @@ class ExecutionRepository {
   }
 
   insert(execution, { tenantId = null, persistencePrincipal } = {}) {
-    const principal = assertUserPersistencePrincipal(persistencePrincipal);
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     assertRecordBelongsToPrincipal(execution, principal, { forWrite: true });
     const normalized = this.normalize(execution);
     if (tenantId && normalized.metadata?.tenantId !== tenantId) {
@@ -341,7 +344,8 @@ class ExecutionRepository {
   }
 
   update(executionId, patch, { tenantId = null, persistencePrincipal } = {}) {
-    const principal = assertUserPersistencePrincipal(persistencePrincipal);
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     if (!executionId) {
       throw new TypeError('executionId is required');
     }
@@ -406,7 +410,8 @@ class ExecutionRepository {
   }
 
   requestCancellation(executionId, reason = 'Execution cancellation requested', { tenantId = null, persistencePrincipal } = {}) {
-    const principal = assertUserPersistencePrincipal(persistencePrincipal);
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     if (!executionId) throw new TypeError('executionId is required');
 
     return this.withLock(() => {
@@ -435,7 +440,8 @@ class ExecutionRepository {
   }
 
   deleteById(executionId, { tenantId = null, persistencePrincipal } = {}) {
-    const principal = assertUserPersistencePrincipal(persistencePrincipal);
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
     return this.withLock(() => {
       const executions = this.readRaw();
 

@@ -31,19 +31,24 @@ before(async () => {
     artifact = path.join(temp, 'artifact');
     build(artifact);
   }
-  server = http.createServer(async (req, res) => {
+  const entries = await fs.readdir(artifact, { recursive: true, withFileTypes: true });
+  const resources = new Map();
+  for (const entry of entries.filter(item => item.isFile())) {
+    const filename = path.join(entry.parentPath, entry.name);
+    const address = prefix + path.relative(artifact, filename).split(path.sep).join('/');
+    const mediaType = types[path.extname(filename)] || 'application/octet-stream';
+    const response = { body: await fs.readFile(filename), mediaType };
+    resources.set(address, response);
+    if (entry.name === 'index.html') resources.set(address.slice(0, -entry.name.length), response);
+  }
+  server = http.createServer((req, res) => {
     const pathname = new URL(req.url, 'http://localhost').pathname;
-    if (!pathname.startsWith(prefix)) {
+    const resource = resources.get(pathname);
+    if (!resource) {
       res.writeHead(404).end();
       return;
     }
-    const file = path.join(artifact, pathname.slice(prefix.length), pathname.endsWith('/') ? 'index.html' : '');
-    try {
-      const body = await fs.readFile(file);
-      res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream' }).end(body);
-    } catch {
-      res.writeHead(404).end();
-    }
+    res.writeHead(200, { 'Content-Type': resource.mediaType }).end(resource.body);
   });
   await new Promise((resolve, reject) => server.listen(0, '127.0.0.1', resolve).once('error', reject));
   base = `http://127.0.0.1:${server.address().port}${prefix}`;
@@ -126,6 +131,13 @@ test('public documents render without JavaScript and all local links resolve und
     assert.equal(tab.url(), base + 'ar/install/');
     assert.match(await tab.locator('main').innerText(), /Node\.js 22/);
     assert.match(await tab.locator('pre').innerText(), /npm start/);
+    for (const reportingPage of ['reports/', 'contact/', 'ar/reports/', 'ar/contact/']) {
+      await tab.goto(base + reportingPage);
+      const copy = await tab.locator('main').innerText();
+      assert.match(copy, /5 (?:working days|أيام عمل)/);
+      assert.match(copy, /10 (?:working days|أيام عمل)/);
+      assert.match(copy, /domain is registered|حتى تسجيل النطاق/);
+    }
     if (process.env.PAGES_CHECK_EXTERNAL === '1') {
       for (const address of external) {
         const response = await fetch(address, { signal: AbortSignal.timeout(20_000) });

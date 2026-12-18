@@ -62,7 +62,7 @@ main { flex: 1; }
 .signal { display: inline-block; inline-size: .48rem; block-size: .48rem; flex: 0 0 auto; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px #c1f46545; }
 
 h1 { max-inline-size: 13ch; font-size: clamp(3.2rem, 7vw, 6.6rem); line-height: .97; font-weight: 650; }
-:lang(en) h1 { letter-spacing: -.065em; }
+:lang(en) h1 { letter-spacing: -.045em; }
 [dir="rtl"] h1 { max-inline-size: 16ch; line-height: 1.28; font-size: clamp(2.7rem, 5.5vw, 5.1rem); }
 .lead { max-inline-size: 46ch; margin-block-start: 1.5rem; color: var(--muted); font-size: clamp(1.08rem, 1.5vw, 1.32rem); line-height: 1.55; }
 [dir="rtl"] .lead { line-height: 1.85; }

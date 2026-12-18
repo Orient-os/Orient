@@ -36,7 +36,7 @@ function render(language, page) {
   const canonical = (lang, id) => new URL(relativeToRoot(route(lang, id)), siteUrl).href;
   const link = (id) => `<a href="${relative(id)}"${page === id ? ' aria-current="page"' : ''}>${navigation[id]}</a>`;
   const title = info.title + ' | ORIENT ONE';
-  const projectLink = (url, caption) => `<a class="text-link" href="${url}">${caption} <span aria-hidden="true">↗</span></a>`;
+  const projectLink = (url, caption) => `<a class="text-link" href="${url}">${caption}</a>`;
   const diagram = strings.home.diagram;
   const footerNav = ['about', 'install', 'contact', 'reports', 'privacy', 'terms'].map(link).join('');
   let main;
@@ -47,7 +47,7 @@ function render(language, page) {
     <p class="status"><span class="signal" aria-hidden="true"></span>${info.stage}</p>
     <h1>${escape(info.title)}</h1>
     <p class="lead">${escape(info.description)}</p>
-    <div class="actions"><a class="primary" href="${relative('about')}">${labels.try} <span aria-hidden="true">↗</span></a>
+    <div class="actions"><a class="primary" href="${relative('about')}">${labels.try}</a>
       ${projectLink(repository, labels.repo)}</div>
   </div>
   <figure class="instrument">
@@ -72,7 +72,8 @@ function render(language, page) {
           if (!pages.includes(target)) throw new Error('Unknown public page: ' + target);
           return `href="${relative(target)}${fragment}"`;
         })
-        .replaceAll('href="#main"', 'href="#content"');
+        .replaceAll('href="#main"', 'href="#content"')
+        .replaceAll(' ↗', '');
     main = `<article class="document">
   <header><h1>${escape(info.title)}</h1><p class="lead">${escape(info.description)}</p></header>
   <div class="document-sections">${sections}</div>

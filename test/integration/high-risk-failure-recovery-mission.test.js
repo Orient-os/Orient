@@ -19,7 +19,8 @@ const CapabilityMapper = require('../../src/core/agent/capability/capability-map
 const PolicyEngine = require('../../src/core/agent/policy/policy-engine');
 const AuthorizationService = require('../../src/core/agent/authorization/authorization-service');
 const ApprovalService = require('../../src/core/agent/approval/approval-service');
-const JsonPersistence = require('../../src/infrastructure/persistence/json/json-persistence');
+const JsonPersistence = require('../../src/infrastructure/persistence/json-persistence');
+const verifiedJsonPersistenceCapabilities = require('../helpers/json-persistence-capabilities');
 const WorkspacePolicy = require('../../src/core/agent/project-builder/workspace/workspace-policy');
 const CommandRunner = require('../../src/core/agent/project-builder/workspace/command-runner');
 const ProjectOperationReceiptStore = require('../../src/infrastructure/execution/project-operation-receipt-store');
@@ -47,6 +48,7 @@ function createRuntime(root, { approvalService = null, persistence: persisted = 
   fs.mkdirSync(path.join(root, 'src'), { recursive: true });
   if (!fs.existsSync(path.join(root, 'AGENT.md'))) fs.writeFileSync(path.join(root, 'AGENT.md'), '# mission fixture\n');
   const persistence = persisted || new JsonPersistence({ rootDir: path.join(root, '.orient-state') });
+  const persistenceCapabilities = verifiedJsonPersistenceCapabilities(persistence);
   const registry = new AgentRegistry();
   registerDefaultAgents(registry);
 
@@ -94,6 +96,7 @@ function createRuntime(root, { approvalService = null, persistence: persisted = 
     authorizationService,
     approvalService: approvals,
     persistence,
+    persistenceCapabilities,
     tenantId: 'tenant-mission-8',
     agentRegistry: registry
   });

@@ -172,9 +172,10 @@ function createContext() {
 
 function createPersistence(appendMany = async events => events) {
   return {
-    executions: { async update(_id, snapshot) { return snapshot; } },
-    events: { appendMany },
-    checkpoints: { async save(snapshot) { return snapshot; } }
+    async commitExecutionAggregate({ execution, events, checkpoint, options }) {
+      const persistedEvents = events.length ? await appendMany(events, options) : [];
+      return { snapshot: execution, events: persistedEvents, checkpoint };
+    }
   };
 }
 

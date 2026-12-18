@@ -19,7 +19,8 @@ const CapabilityMapper = require('../../src/core/agent/capability/capability-map
 const PolicyEngine = require('../../src/core/agent/policy/policy-engine');
 const AuthorizationService = require('../../src/core/agent/authorization/authorization-service');
 const ApprovalService = require('../../src/core/agent/approval/approval-service');
-const JsonPersistence = require('../../src/infrastructure/persistence/json/json-persistence');
+const JsonPersistence = require('../../src/infrastructure/persistence/json-persistence');
+const verifiedJsonPersistenceCapabilities = require('../helpers/json-persistence-capabilities');
 const WorkspacePolicy = require('../../src/core/agent/project-builder/workspace/workspace-policy');
 const CommandRunner = require('../../src/core/agent/project-builder/workspace/command-runner');
 const ProjectOperationReceiptStore = require('../../src/infrastructure/execution/project-operation-receipt-store');
@@ -46,6 +47,7 @@ function createRuntime(root, { secure = false, approvalService = null, projectPo
   fs.mkdirSync(path.join(root, 'src'), { recursive: true });
   if (!fs.existsSync(path.join(root, 'AGENT.md'))) fs.writeFileSync(path.join(root, 'AGENT.md'), '# mission fixture\n');
   const persistence = new JsonPersistence({ rootDir: path.join(root, '.orient-state') });
+  const persistenceCapabilities = verifiedJsonPersistenceCapabilities(persistence);
   const agentDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-mission-agent-data-'));
   const operationReceiptStore = new ProjectOperationReceiptStore({
     directory: path.join(agentDataRoot, 'project-operation-receipts')
@@ -57,7 +59,7 @@ function createRuntime(root, { secure = false, approvalService = null, projectPo
     operationReceiptStore
   })) toolRegistry.register(tool);
   const orchestrator = new AgentOrchestrator({ planner: new PlannerService(), planValidator: new PlanValidator({ maxSteps: 5, toolRegistry }), replanner: new Replanner({ maxReplans: 1 }), decisionEngine: new DecisionEngine(), recoveryEngine: new RecoveryEngine() });
-  if (!secure) { const runtime = new OrientRuntime({ toolRegistry, agentOrchestrator: orchestrator, persistence, tenantId: 'tenant-mission', agentRegistry: registry }); runtime.projectDoctorTestStateRoot = agentDataRoot; return runtime; }
+  if (!secure) { const runtime = new OrientRuntime({ toolRegistry, agentOrchestrator: orchestrator, persistence, persistenceCapabilities, tenantId: 'tenant-mission', agentRegistry: registry }); runtime.projectDoctorTestStateRoot = agentDataRoot; return runtime; }
   const approvals = approvalService || new ApprovalService({ tenantId: 'tenant-mission' });
   const authorizationService = new AuthorizationService({
     capabilityMapper: new CapabilityMapper({
@@ -79,6 +81,7 @@ function createRuntime(root, { secure = false, approvalService = null, projectPo
     authorizationService,
     approvalService: approvals,
     persistence,
+    persistenceCapabilities,
     tenantId: 'tenant-mission',
     agentRegistry: registry
   });

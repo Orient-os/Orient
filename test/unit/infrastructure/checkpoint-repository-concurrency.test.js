@@ -66,7 +66,7 @@ test('durable JSON checkpoints serialize concurrent saves and preserve sequence'
 });
 
 
-test('durable resume lease allows one concurrent recovery owner and expires after crash', async () => {
+test('durable resume lease excludes concurrent recovery per tenant and expires after crash', async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-resume-lease-'));
   const filePath = path.join(directory, 'checkpoints.json');
   const modulePath = path.resolve(__dirname, '../../../src/infrastructure/persistence/json/checkpoint.repository.js');

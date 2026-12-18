@@ -16,9 +16,10 @@ const PROFILE_REQUIREMENTS = Object.freeze({
       'workflow.durable': capabilityPolicy(true, ['workflow.state.durability']),
       'workflow.ephemeral': capabilityPolicy(true, ['workflow.persistence.ephemeral']),
       'approval.durable': capabilityPolicy(false, ['approval.decision.atomicity']),
-      'execution.resumeLease': capabilityPolicy(false, ['execution.resume.lease-ownership']),
+      'execution.resumeLease': capabilityPolicy(false, ['execution.resume.tenant-lease-exclusion']),
       'worker.fencing': capabilityPolicy(false, ['worker.lease.fencing']),
-      'execution.cancellation': capabilityPolicy(false, ['execution.cancellation.durability'])
+      'execution.cancellation': capabilityPolicy(false, ['execution.cancellation.durability']),
+      'execution.atomicCommit': capabilityPolicy(false, ['execution.aggregate.atomicity'])
     })
   }),
   postgres: Object.freeze({
@@ -27,9 +28,10 @@ const PROFILE_REQUIREMENTS = Object.freeze({
       'workflow.durable': capabilityPolicy(false, ['workflow.state.durability']),
       'workflow.ephemeral': capabilityPolicy(false, ['workflow.persistence.ephemeral']),
       'approval.durable': capabilityPolicy(false, ['approval.decision.atomicity']),
-      'execution.resumeLease': capabilityPolicy(false, ['execution.resume.lease-ownership']),
+      'execution.resumeLease': capabilityPolicy(false, ['execution.resume.tenant-lease-exclusion']),
       'worker.fencing': capabilityPolicy(false, ['worker.lease.fencing']),
-      'execution.cancellation': capabilityPolicy(false, ['execution.cancellation.durability'])
+      'execution.cancellation': capabilityPolicy(false, ['execution.cancellation.durability']),
+      'execution.atomicCommit': capabilityPolicy(false, ['execution.aggregate.atomicity'])
     })
   })
 });

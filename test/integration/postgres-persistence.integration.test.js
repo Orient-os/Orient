@@ -139,7 +139,7 @@ test('PostgreSQL checkpoints preserve ordered history on a real server', async (
 });
 
 
-test('PostgreSQL resume leases are atomic, tenant-scoped, and releasable only by the owner', async () => {
+test('PostgreSQL resume leases are tenant-scoped and renew or release only with the current leaseId token', async () => {
   const executionId = 'resume-lease-' + Date.now();
   const tenantId = 'tenant-resume-lease';
   await persistence.checkpoints.save({

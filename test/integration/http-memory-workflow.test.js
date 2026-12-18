@@ -27,7 +27,8 @@ const registerDefaultToolCapabilities = require('../../src/core/agent/capability
 const CapabilityPolicy = require('../../src/core/agent/policy/capability-policy');
 const AuthorizationService = require('../../src/core/agent/authorization/authorization-service');
 const CapabilityGovernance = require('../../src/core/agent/capability/capability-governance');
-const JsonPersistence = require('../../src/infrastructure/persistence/json/json-persistence');
+const JsonPersistence = require('../../src/infrastructure/persistence/json-persistence');
+const verifiedJsonPersistenceCapabilities = require('../helpers/json-persistence-capabilities');
 const AgentService = require('../../src/application/agent/agent.service');
 const createAgentRoutes = require('../../src/interfaces/http/routes/agent.routes');
 const createMemoryRoutes = require('../../src/interfaces/http/routes/memory.routes');
@@ -85,6 +86,7 @@ test('HTTP memory task persists across repository restart and remains tenant-sco
     authorizationService,
     capabilityGovernance,
     persistence,
+    persistenceCapabilities: verifiedJsonPersistenceCapabilities(persistence),
     tenantId,
     agentRegistry
   });

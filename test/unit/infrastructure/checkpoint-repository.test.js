@@ -91,7 +91,63 @@ test('checkpoint repository rejects tampered snapshots', () => {
   });
 });
 
-test('resume lease renewal extends only the current unexpired owner lease', () => {
+test('JSON resume lease is tenant-scoped and renews or releases only with its opaque leaseId token', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-checkpoint-lease-token-'));
+  try {
+    const repository = new CheckpointRepository(path.join(directory, 'checkpoints.json'));
+    repository.save({
+      executionId: 'exec-lease-token',
+      tenantId: 'tenant-a',
+      metadata: { tenantId: 'tenant-a' },
+      status: 'running'
+    }, { tenantId: 'tenant-a' });
+
+    const lease = repository.acquireResumeLease('exec-lease-token', {
+      tenantId: 'tenant-a',
+      leaseDurationMs: 30000
+    });
+    assert.ok(lease?.leaseId);
+    assert.deepEqual(Object.keys(lease).sort(), [
+      'acquiredAt', 'expiresAt', 'expiresAtMs', 'leaseId'
+    ]);
+    assert.equal(Object.hasOwn(lease, 'ownerId'), false);
+    assert.equal(Object.hasOwn(lease, 'version'), false);
+    assert.equal(Object.hasOwn(lease, 'fencingToken'), false);
+    assert.equal(repository.acquireResumeLease('exec-lease-token', {
+      tenantId: 'tenant-b',
+      leaseDurationMs: 30000
+    }), null);
+    assert.equal(repository.renewResumeLease('exec-lease-token', 'not-the-token', {
+      tenantId: 'tenant-a',
+      leaseDurationMs: 30000
+    }), null);
+    const renewed = repository.renewResumeLease('exec-lease-token', lease.leaseId, {
+      tenantId: 'tenant-a',
+      leaseDurationMs: 60000
+    });
+    assert.equal(renewed.leaseId, lease.leaseId);
+    assert.ok(renewed.expiresAtMs > lease.expiresAtMs);
+    assert.equal(repository.releaseResumeLease('exec-lease-token', 'not-the-token', {
+      tenantId: 'tenant-a'
+    }), false);
+    assert.equal(repository.releaseResumeLease('exec-lease-token', lease.leaseId, {
+      tenantId: 'tenant-b'
+    }), false);
+    assert.equal(repository.releaseResumeLease('exec-lease-token', lease.leaseId, {
+      tenantId: 'tenant-a'
+    }), true);
+    const replacement = repository.acquireResumeLease('exec-lease-token', {
+      tenantId: 'tenant-a',
+      leaseDurationMs: 30000
+    });
+    assert.ok(replacement.leaseId);
+    assert.notEqual(replacement.leaseId, lease.leaseId);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('resume lease renewal extends only the current unexpired tenant lease', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-checkpoint-renew-'));
   const repository = new CheckpointRepository(path.join(directory, 'checkpoints.json'));
   repository.save({
@@ -121,7 +177,7 @@ test('resume lease renewal extends only the current unexpired owner lease', () =
   fs.rmSync(directory, { recursive: true, force: true });
 });
 
-test('checkpoint saves preserve an active resume lease until its owner releases it', () => {
+test('checkpoint saves preserve an active resume lease until its leaseId token releases it', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-checkpoint-resume-lease-'));
   const repository = new CheckpointRepository(path.join(directory, 'checkpoints.json'));
 

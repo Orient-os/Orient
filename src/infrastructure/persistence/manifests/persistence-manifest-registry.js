@@ -15,6 +15,9 @@ function capability(status, guarantees = [], interfaces = []) {
 
 // This registry is the only authority for adapter capability declarations.
 // Adapters cannot add capabilities dynamically at runtime.
+// Resume leases are tenant-scoped exclusion records identified by an opaque
+// leaseId capability token. They do not claim owner identity, execution
+// version, or fencing-token semantics.
 const MANIFESTS = Object.freeze({
   json: Object.freeze({
     adapter: 'json',
@@ -28,12 +31,19 @@ const MANIFESTS = Object.freeze({
       'event.identity.idempotency'
     ]),
     capabilities: Object.freeze({
-      'approval.durable': capability(UNSUPPORTED),
-      'execution.resumeLease': capability(UNSUPPORTED),
+      'approval.durable': capability(SUPPORTED, ['approval.decision.atomicity'], [
+        'approvals.findByExecution', 'approvals.findPending', 'approvals.save',
+        'approvals.findById', 'approvals.consume', 'approvals.recordDecision'
+      ]),
+      'execution.resumeLease': capability(SUPPORTED, ['execution.resume.tenant-lease-exclusion'], [
+        'checkpoints.acquireResumeLease', 'checkpoints.renewResumeLease',
+        'checkpoints.releaseResumeLease'
+      ]),
       'worker.fencing': capability(UNSUPPORTED),
       'workflow.durable': capability(UNSUPPORTED),
       'workflow.ephemeral': capability(DEGRADED, ['workflow.persistence.ephemeral']),
-      'execution.cancellation': capability(SUPPORTED, ['execution.cancellation.durability'], ['executions.requestCancellation'])
+      'execution.cancellation': capability(SUPPORTED, ['execution.cancellation.durability'], ['executions.requestCancellation']),
+      'execution.atomicCommit': capability(SUPPORTED, ['execution.aggregate.atomicity'], ['persistence.commitExecutionAggregate'])
     })
   }),
   sqlite: Object.freeze({
@@ -61,7 +71,8 @@ const MANIFESTS = Object.freeze({
         'workflowLeases.delete'
       ]),
       'workflow.ephemeral': capability(UNSUPPORTED),
-      'execution.cancellation': capability(UNSUPPORTED)
+      'execution.cancellation': capability(UNSUPPORTED),
+      'execution.atomicCommit': capability(SUPPORTED, ['execution.aggregate.atomicity'], ['persistence.commitExecutionAggregate'])
     })
   }),
   postgres: Object.freeze({
@@ -80,7 +91,7 @@ const MANIFESTS = Object.freeze({
         'approvals.findByExecution', 'approvals.findPending', 'approvals.save',
         'approvals.findById', 'approvals.consume', 'approvals.recordDecision'
       ]),
-      'execution.resumeLease': capability(SUPPORTED, ['execution.resume.lease-ownership'], [
+      'execution.resumeLease': capability(SUPPORTED, ['execution.resume.tenant-lease-exclusion'], [
         'checkpoints.acquireResumeLease', 'checkpoints.renewResumeLease',
         'checkpoints.releaseResumeLease'
       ]),
@@ -96,7 +107,8 @@ const MANIFESTS = Object.freeze({
         'workflowLeases.delete'
       ]),
       'workflow.ephemeral': capability(UNSUPPORTED),
-      'execution.cancellation': capability(SUPPORTED, ['execution.cancellation.durability'], ['executions.requestCancellation'])
+      'execution.cancellation': capability(SUPPORTED, ['execution.cancellation.durability'], ['executions.requestCancellation']),
+      'execution.atomicCommit': capability(UNSUPPORTED)
     })
   })
 });

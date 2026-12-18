@@ -140,7 +140,12 @@ test('runtime executes a validated replan instead of only recording the decision
 
   const runtime = new OrientRuntime({
     toolRegistry,
-    agentOrchestrator
+    agentOrchestrator,
+    persistence: {
+      async commitExecutionAggregate({ execution, events, checkpoint }) {
+        return { snapshot: execution, events, checkpoint };
+      }
+    }
   });
 
   const result = await runtime.execute('start the task');

@@ -22,7 +22,8 @@ const ProjectOperationReceiptStore = require('../../src/infrastructure/execution
 const CapabilityMapper = require('../../src/core/agent/capability/capability-mapper');
 const PolicyEngine = require('../../src/core/agent/policy/policy-engine');
 const AuthorizationService = require('../../src/core/agent/authorization/authorization-service');
-const JsonPersistence = require('../../src/infrastructure/persistence/json/json-persistence');
+const JsonPersistence = require('../../src/infrastructure/persistence/json-persistence');
+const verifiedJsonPersistenceCapabilities = require('../helpers/json-persistence-capabilities');
 const AgentService = require('../../src/application/agent/agent.service');
 const ApprovalService = require('../../src/core/agent/approval/approval-service');
 const OwnerAuthService = require('../../src/core/security/owner-auth-service');
@@ -91,6 +92,7 @@ function createRuntime(root, persistence, ownerAuth) {
     authorizationService: authorization,
     approvalService: approvals,
     persistence,
+    persistenceCapabilities: verifiedJsonPersistenceCapabilities(persistence),
     tenantId: TENANT,
     userId: 'owner',
     agentRegistry: registry,

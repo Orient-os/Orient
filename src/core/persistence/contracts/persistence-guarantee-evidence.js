@@ -119,6 +119,18 @@ const EVIDENCE = Object.freeze({
 
 const CAPABILITY_EVIDENCE = Object.freeze({
   json: Object.freeze({
+    'approval.durable': Object.freeze({
+      'approval.decision.atomicity': Object.freeze([
+        Object.freeze({
+          file: 'test/unit/infrastructure/approval-repository-concurrency.test.js',
+          testName: 'durable approval consume is atomic across processes'
+        }),
+        Object.freeze({
+          file: 'test/unit/infrastructure/approval-repository-concurrency.test.js',
+          testName: 'durable approval decision is immutable across independent processes'
+        })
+      ])
+    }),
     'workflow.ephemeral': Object.freeze({
       'workflow.persistence.ephemeral': Object.freeze([Object.freeze({
         file: 'test/unit/infrastructure/persistence-factory.test.js',
@@ -130,6 +142,54 @@ const CAPABILITY_EVIDENCE = Object.freeze({
         file: 'test/unit/infrastructure/persistence/json/execution-repository.cancellation.test.js',
         testName: 'execution cancellation is durable, tenant-scoped, and idempotent'
       })])
+    }),
+    'execution.resumeLease': Object.freeze({
+      'execution.resume.tenant-lease-exclusion': Object.freeze([
+        Object.freeze({
+          file: 'test/unit/infrastructure/checkpoint-repository.test.js',
+          testName: 'JSON resume lease is tenant-scoped and renews or releases only with its opaque leaseId token'
+        }),
+        Object.freeze({
+          file: 'test/unit/infrastructure/checkpoint-repository-concurrency.test.js',
+          testName: 'durable resume lease excludes concurrent recovery per tenant and expires after crash'
+        }),
+        Object.freeze({
+          file: 'test/unit/infrastructure/checkpoint-repository.test.js',
+          testName: 'resume lease renewal extends only the current unexpired tenant lease'
+        }),
+        Object.freeze({
+          file: 'test/unit/infrastructure/checkpoint-repository.test.js',
+          testName: 'checkpoint saves preserve an active resume lease until its leaseId token releases it'
+        })
+      ])
+    }),
+    'execution.atomicCommit': Object.freeze({
+      'execution.aggregate.atomicity': Object.freeze([
+        Object.freeze({
+          file: 'test/unit/core/runtime/execution-persistence-coordinator.test.js',
+          testName: 'JSON adapter reads no partial aggregate after checkpoint commit failure'
+        }),
+        Object.freeze({
+          file: 'test/unit/infrastructure/persistence/json/json-persistence.aggregate-recovery.test.js',
+          testName: 'prepared aggregate journal restores all before-images on restart'
+        }),
+        Object.freeze({
+          file: 'test/unit/infrastructure/persistence/json/json-persistence.aggregate-recovery.test.js',
+          testName: 'committed aggregate journal preserves committed state and clears the journal'
+        }),
+        Object.freeze({
+          file: 'test/unit/infrastructure/persistence/json/json-persistence.aggregate-recovery.test.js',
+          testName: 'orphan aggregate temp files are cleaned without changing committed state'
+        }),
+        Object.freeze({
+          file: 'test/unit/infrastructure/persistence/json/json-persistence.aggregate-recovery.test.js',
+          testName: 'aggregate storage with an extra hard link is rejected before journaling'
+        }),
+        Object.freeze({
+          file: 'test/unit/infrastructure/persistence/json/json-persistence.aggregate-recovery.test.js',
+          testName: 'production JSON composition reads aggregate journal state from the handle'
+        })
+      ])
     })
   }),
   sqlite: Object.freeze({
@@ -147,6 +207,12 @@ const CAPABILITY_EVIDENCE = Object.freeze({
         file: 'test/unit/infrastructure/sqlite-persistence.test.js',
         testName: 'SQLite workflow repair uses revision compare-and-set and rejects stale writers'
       })])
+    }),
+    'execution.atomicCommit': Object.freeze({
+      'execution.aggregate.atomicity': Object.freeze([Object.freeze({
+        file: 'test/unit/infrastructure/sqlite-persistence.test.js',
+        testName: 'SQLite execution aggregate commit rolls back all repositories on checkpoint failure'
+      })])
     })
   }),
   postgres: Object.freeze({
@@ -157,9 +223,9 @@ const CAPABILITY_EVIDENCE = Object.freeze({
       })])
     }),
     'execution.resumeLease': Object.freeze({
-      'execution.resume.lease-ownership': Object.freeze([Object.freeze({
+      'execution.resume.tenant-lease-exclusion': Object.freeze([Object.freeze({
         file: 'test/integration/postgres-persistence.integration.test.js',
-        testName: 'PostgreSQL resume leases are atomic, tenant-scoped, and releasable only by the owner'
+        testName: 'PostgreSQL resume leases are tenant-scoped and renew or release only with the current leaseId token'
       })])
     }),
     'worker.fencing': Object.freeze({

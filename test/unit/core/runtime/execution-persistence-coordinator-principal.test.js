@@ -52,6 +52,18 @@ test('execution persistence coordinator passes immutable principal per operation
         calls.push({ method: 'checkpoint', owner: snapshot.userId, principal: options.persistencePrincipal });
         return { executionId: snapshot.executionId };
       }
+    },
+    async commitExecutionAggregate({ execution, executionMode, events, checkpoint, options }) {
+      const persistedExecution = executionMode === 'insert'
+        ? await this.executions.insert(execution, options)
+        : await this.executions.update(execution.executionId, execution, options);
+      const persistedEvents = await this.events.appendMany(events, options);
+      const persistedCheckpoint = await this.checkpoints.save(checkpoint, options);
+      return {
+        snapshot: persistedExecution,
+        events: persistedEvents,
+        checkpoint: persistedCheckpoint
+      };
     }
   };
   const coordinator = new ExecutionPersistenceCoordinator({ persistence, tenantId: 'tenant-a' });

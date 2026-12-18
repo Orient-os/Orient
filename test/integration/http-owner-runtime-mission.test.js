@@ -22,7 +22,8 @@ const CapabilityMapper = require('../../src/core/agent/capability/capability-map
 const PolicyEngine = require('../../src/core/agent/policy/policy-engine');
 const AuthorizationService = require('../../src/core/agent/authorization/authorization-service');
 const ApprovalService = require('../../src/core/agent/approval/approval-service');
-const JsonPersistence = require('../../src/infrastructure/persistence/json/json-persistence');
+const JsonPersistence = require('../../src/infrastructure/persistence/json-persistence');
+const verifiedJsonPersistenceCapabilities = require('../helpers/json-persistence-capabilities');
 const AgentService = require('../../src/application/agent/agent.service');
 const OwnerAuthService = require('../../src/core/security/owner-auth-service');
 const createAgentRoutes = require('../../src/interfaces/http/routes/agent.routes');
@@ -74,6 +75,7 @@ test('authenticated dashboard request completes a harmless mission through the r
     authorizationService,
     approvalService,
     persistence,
+    persistenceCapabilities: verifiedJsonPersistenceCapabilities(persistence),
     tenantId: 'tenant-owner-runtime',
     userId: 'owner',
     agentRegistry,

@@ -1,9 +1,18 @@
+const { CAPABILITY_STATUS } = require('../persistence/contracts/persistence-capability.constants');
+
 class ExecutionPersistenceCoordinator {
-  constructor({ persistence = null, tenantId = 'local', persistedEventOffsets = null, progressHub = null } = {}) {
+  constructor({ persistence = null, tenantId = 'local', persistedEventOffsets = null, progressHub = null, persistenceCapabilities = null } = {}) {
     this.persistence = persistence;
     this.tenantId = tenantId || 'local';
     this.persistedEventOffsets = persistedEventOffsets || new WeakMap();
     this.progressHub = progressHub;
+    this.persistenceCapabilities = persistenceCapabilities;
+  }
+
+  usesAtomicCommit() {
+    const declaration = this.persistenceCapabilities?.capabilities?.['execution.atomicCommit'];
+    if (declaration) return declaration.status === CAPABILITY_STATUS.SUPPORTED;
+    return typeof this.persistence?.commitExecutionAggregate === 'function';
   }
 
   persistEvents(context, persistencePrincipal = null) {
@@ -48,6 +57,73 @@ class ExecutionPersistenceCoordinator {
   async checkpoint(context, mode = 'update', reason = 'runtime_checkpoint', persistencePrincipal = null) {
     if (!context) throw new TypeError('context is required');
 
+    if (!this.usesAtomicCommit()) {
+      return this.checkpointWithLegacyPersistence(context, mode, reason, persistencePrincipal);
+    }
+
+    if (typeof this.persistence?.commitExecutionAggregate !== 'function') {
+      throw Object.assign(
+        new Error('Persistence adapter does not support atomic execution aggregate commits'),
+        { code: 'ATOMIC_EXECUTION_COMMIT_UNSUPPORTED' }
+      );
+    }
+
+    const snapshot = context.snapshot();
+    if (snapshot.tenantId && snapshot.tenantId !== this.tenantId) {
+      throw Object.assign(
+        new Error('Execution tenant does not match runtime tenant'),
+        { code: 'TENANT_CONTEXT_MISMATCH' }
+      );
+    }
+
+    const events = Array.isArray(context.events) ? context.events : [];
+    let offset = this.persistedEventOffsets.get(context) || 0;
+    if (offset > events.length) offset = 0;
+
+    const pendingEvents = events.slice(offset).map(event => ({
+      ...event,
+      data: {
+        ...(event.data || {}),
+        tenantId: context.tenantId
+      }
+    }));
+
+    const options = {
+      reason,
+      tenantId: this.tenantId,
+      ...(persistencePrincipal ? { persistencePrincipal } : {})
+    };
+
+    const committed = await this.persistence.commitExecutionAggregate({
+      execution: snapshot,
+      executionMode: mode,
+      events: pendingEvents,
+      checkpoint: snapshot,
+      options
+    });
+
+    const persistedEvents = committed.events;
+    this.persistedEventOffsets.set(context, events.length);
+
+    if (this.progressHub && Array.isArray(persistedEvents) && persistedEvents.length) {
+      try {
+        this.progressHub.publish({
+          tenantId: context.tenantId,
+          executionId: context.executionId,
+          events: persistedEvents
+        });
+      } catch {}
+    }
+
+    return {
+      snapshot: committed.snapshot,
+      events: persistedEvents,
+      eventCount: persistedEvents.length,
+      checkpoint: committed.checkpoint
+    };
+  }
+
+  async checkpointWithLegacyPersistence(context, mode = 'update', reason = 'runtime_checkpoint', persistencePrincipal = null) {
     const snapshot = (await this.persistExecution(context, mode, persistencePrincipal)) || context.snapshot();
     const events = Array.isArray(context.events) ? context.events : [];
     let offset = this.persistedEventOffsets.get(context) || 0;

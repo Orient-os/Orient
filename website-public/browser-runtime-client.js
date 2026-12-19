@@ -9,40 +9,38 @@
   if (!form || !codeInput || !connectButton || !disconnectButton || !status) return;
 
   const API_VERSION = 1;
-  const connectionErrors = new Map([
-    ['BROWSER_GATEWAY_UNAVAILABLE', [
-      'Browser pairing is disabled on this Runtime.',
-      'الاقتران من المتصفح مقفول على النسخة دي'
+  const newCode = [
+    ' Generate a new code and try again.',
+    ' أنشئ كودًا جديدًا وأعد المحاولة.'
+  ];
+  const pairingErrors = new Map([
+    ['LOCAL_RUNTIME_HTTPS_REQUIRED', [
+      'Open the ORIENT website over HTTPS to connect.',
+      'افتح موقع ORIENT عبر HTTPS عشان تتصل.'
     ]],
     ['LOCAL_NETWORK_PERMISSION_DENIED', [
-      "The browser permission was denied. To try again, open site settings, allow loopback access, then select Retry connection.",
-      'رفض المتصفح إذن الاتصال المحلي. إذا أردت المحاولة مجددًا، اسمح بالاتصال بهذا الجهاز من إعدادات الموقع ثم اختر إعادة محاولة الاتصال.'
-    ]],
-    ['LOCAL_RUNTIME_UNREACHABLE_OR_PERMISSION_REQUIRED', [
-      "Could not reach the local Runtime. Check that ORIENT is running and review this site's local network permission, then select Retry connection.",
-      'تعذر الوصول إلى نواة التشغيل المحلية. تأكد من تشغيل ORIENT وراجع إذن الاتصال المحلي في إعدادات الموقع، ثم اختر إعادة محاولة الاتصال.'
-    ]],
-    ['LOCAL_RUNTIME_HTTPS_REQUIRED', [
-      'Open the ORIENT website over HTTPS to connect to the local Runtime.',
-      'افتح موقع ORIENT عبر HTTPS للاتصال بنواة التشغيل المحلية.'
-    ]],
-    ['BROWSER_PAIRING_DECLINED', [
-      'Pairing was declined in the Runtime. To try again, generate a new one-time code in the Runtime and select Retry connection.',
-      'تم رفض الاقتران في نواة التشغيل. إذا أردت المحاولة مجددًا، أنشئ كودًا جديدًا لمرة واحدة ثم اختر إعادة محاولة الاتصال.'
+      'The browser blocked local access. Allow loopback access in site settings and try again.',
+      'المتصفح منع الاتصال المحلي. اسمح بالوصول للجهاز من إعدادات الموقع وأعد المحاولة.'
     ]],
     ['BROWSER_PAIRING_CODE_INVALID', [
-      'The pairing code is invalid or expired. Generate a new one-time code and select Retry connection.',
-      'رمز الاقتران غير صحيح أو انتهت صلاحيته. أنشئ كودًا جديدًا لمرة واحدة ثم اختر إعادة محاولة الاتصال.'
+      'The pairing code is incorrect.' + newCode[0],
+      'رمز الاقتران غير صحيح.' + newCode[1]
+    ]],
+    ['BROWSER_PAIRING_DECLINED', [
+      'Pairing was declined in the local app.' + newCode[0],
+      'تم رفض الاقتران من التطبيق المحلي.' + newCode[1]
     ]],
     ['BROWSER_PAIRING_EXPIRED', [
-      'The pairing request expired. Generate a new one-time code and select Retry connection.',
-      'انتهت صلاحية طلب الاقتران. أنشئ كودًا جديدًا لمرة واحدة ثم اختر إعادة محاولة الاتصال.'
+      'The pairing request has expired.' + newCode[0],
+      'انتهت صلاحية طلب الاقتران.' + newCode[1]
     ]],
     ['BROWSER_VERSION_INCOMPATIBLE', [
-      'This website and the local Runtime use incompatible versions. Update the Runtime and select Retry connection.',
-      'إصدار نواة التشغيل المحلية غير متوافق مع هذا الموقع. حدّث نواة التشغيل ثم اختر إعادة محاولة الاتصال.'
+      'Incompatible version. Update the local ORIENT Runtime and try again.',
+      'الإصدار غير متوافق. حدّث تطبيق ORIENT المحلي وأعد المحاولة.'
     ]]
   ]);
+  class NetworkFailure extends Error {}
+
   let sessionToken = null;
   const runtimeBase = 'http://127.0.0.1:8080';
 
@@ -55,6 +53,15 @@
   function show(message, error = false, arabic = message) {
     setText(status, message, arabic);
     status.classList.toggle('error', error);
+  }
+
+  function showPairingFailure(error) {
+    const [english, arabic] = error instanceof NetworkFailure
+      ? ['Could not connect. Open the local ORIENT app for details, then try again.',
+        'تعذّر الاتصال. افتح تطبيق ORIENT المحلي للتفاصيل، ثم أعد المحاولة.']
+      : pairingErrors.get(error.message) || ['Could not complete the request. Try again.',
+        'تعذّر إكمال الطلب. أعد المحاولة.'];
+    show(english, true, arabic);
   }
 
   async function loopbackPermissionDenied() {
@@ -83,12 +90,11 @@
         method, mode: 'cors', credentials: 'omit', cache: 'no-store', redirect: 'error',
         headers, body: body === undefined ? undefined : JSON.stringify(body)
       });
-    } catch {
-      const denied = await loopbackPermissionDenied();
-      throw new Error(denied ? 'LOCAL_NETWORK_PERMISSION_DENIED' : 'LOCAL_RUNTIME_UNREACHABLE_OR_PERMISSION_REQUIRED');
+    } catch (error) {
+      throw new NetworkFailure('The Runtime response was unavailable', { cause: error });
     }
     const result = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(result.code || 'LOCAL_RUNTIME_REQUEST_FAILED');
+    if (!response.ok) throw new Error(result?.code || 'LOCAL_RUNTIME_REQUEST_FAILED');
     return result;
   }
 
@@ -97,6 +103,10 @@
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (sessionToken || connectButton.disabled) return;
+    if (window.location.protocol !== 'https:') {
+      showPairingFailure(new Error('LOCAL_RUNTIME_HTTPS_REQUIRED'));
+      return;
+    }
     const code = codeInput.value.trim();
     if (!/^\d{6}$/.test(code)) {
       show('Enter the six-digit pairing code.', true, 'أدخل رمز الاقتران المكوّن من ستة أرقام.');
@@ -105,7 +115,6 @@
     connectButton.disabled = true;
     show('Checking local Runtime compatibility…', false, 'جارٍ التحقق من توافق نواة التشغيل المحلية…');
     try {
-      if (window.location.protocol !== 'https:') throw new Error('LOCAL_RUNTIME_HTTPS_REQUIRED');
       if (await loopbackPermissionDenied()) throw new Error('LOCAL_NETWORK_PERMISSION_DENIED');
       const version = await call('/browser-runtime/version');
       if (version.apiVersion !== API_VERSION) throw new Error('BROWSER_VERSION_INCOMPATIBLE');
@@ -135,12 +144,8 @@
       throw new Error('BROWSER_PAIRING_EXPIRED');
     } catch (error) {
       sessionToken = null;
-      const [message, arabic] = connectionErrors.get(error.message) || [
-        'Could not connect. Check that the local Runtime is running, then select Retry connection.',
-        'تعذر الاتصال. تأكد من تشغيل نواة التشغيل المحلية ثم اختر إعادة محاولة الاتصال.'
-      ];
       setText(connectButton, 'Retry connection', 'إعادة محاولة الاتصال');
-      show(message, true, arabic);
+      showPairingFailure(error);
     } finally {
       connectButton.disabled = false;
     }
@@ -154,8 +159,8 @@
     try {
       if (token) await call('/browser-runtime/session', { method: 'DELETE', token });
       show('Disconnected. The browser session has been revoked.', false, 'تم قطع الاتصال وإلغاء جلسة المتصفح.');
-    } catch (_) {
-      show('Disconnected in this tab. Close the session in the local Runtime to revoke it.', true, 'تم قطع الاتصال في الصفحة. ألغِ الجلسة من نواة التشغيل المحلية.');
+    } catch (error) {
+      showPairingFailure(error);
     }
   });
 

@@ -28,6 +28,7 @@
 
   function showRequestError(error, fallback) {
     const messages = {
+      BROWSER_GATEWAY_UNAVAILABLE: 'الاقتران من المتصفح مقفول على النسخة دي',
       BROWSER_LOCAL_AUTH_REQUIRED: 'سجّل الدخول محليًا بحسابك لإدارة الاقتران.',
       OWNER_AUTH_NOT_CONFIGURED: 'مصادقة المالك غير مهيأة.',
       OWNER_PASSWORD_CHANGE_REQUIRED: 'غيّر كلمة مرور المالك قبل إدارة الاقتران.',

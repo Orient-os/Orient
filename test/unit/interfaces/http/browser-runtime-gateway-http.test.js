@@ -39,6 +39,7 @@ async function fixture(t, options = {}) {
     sessionTtlMs: options.sessionTtlMs || 60_000,
     now: () => now
   });
+  if (options.missingApiVersion) gateway.apiVersion = null;
   let ownerAuth = new OwnerAuthService({ password: OWNER_PASSWORD });
   let websiteHandler;
   let ownerPassword = OWNER_PASSWORD;
@@ -194,7 +195,7 @@ test('gateway answers private-network preflight only for the exact configured we
   assert.notEqual(preflight.headers['access-control-allow-origin'], '*');
 });
 
-test('the gateway handles incompatible versions and exposes only a fixed status when disabled', async t => {
+test('the configured website receives the version and incompatible clients are rejected', async t => {
   const context = await fixture(t);
   const version = await request(context.base, '/browser-runtime/version', {
     headers: { Origin: WEBSITE_ORIGIN }
@@ -203,6 +204,17 @@ test('the gateway handles incompatible versions and exposes only a fixed status 
   assert.equal(version.headers['access-control-allow-origin'], WEBSITE_ORIGIN);
   assert.equal(version.body.apiVersion, 1);
   assert.equal(version.body.runtimeVersion, '1.2.3');
+  const preflight = await request(context.base, '/browser-runtime/version', {
+    method: 'OPTIONS',
+    headers: {
+      Origin: WEBSITE_ORIGIN,
+      'Access-Control-Request-Method': 'GET',
+      'Access-Control-Request-Private-Network': 'true'
+    }
+  });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers['access-control-allow-origin'], WEBSITE_ORIGIN);
+  assert.equal(preflight.headers['access-control-allow-private-network'], 'true');
 
   const challenge = context.gateway.createChallenge(principal);
   const incompatible = await request(context.base, '/browser-runtime/pair/request', {
@@ -212,23 +224,25 @@ test('the gateway handles incompatible versions and exposes only a fixed status 
   assert.equal(incompatible.status, 426);
   assert.equal(incompatible.body.code, 'BROWSER_VERSION_INCOMPATIBLE');
 
-  const { base } = await fixture(t, { disabled: true });
-  const disabled = await request(base, '/browser-runtime/version', { headers: { Origin: WEBSITE_ORIGIN } });
-  assert.equal(disabled.status, 503);
-  assert.deepEqual(disabled.body, { ok: false, code: 'BROWSER_GATEWAY_UNAVAILABLE' });
-  assert.equal(disabled.headers['access-control-allow-origin'], WEBSITE_ORIGIN);
-  assert.equal(disabled.headers['access-control-allow-credentials'], undefined);
+});
 
-  const preflight = await request(base, '/browser-runtime/version', {
+test('external version requests have no CORS or PNA when the Runtime pairing origin is unset', async t => {
+  const { base } = await fixture(t, { disabled: true });
+  const headers = { Origin: WEBSITE_ORIGIN };
+  const get = await request(base, '/browser-runtime/version', { headers });
+  const options = await request(base, '/browser-runtime/version', {
     method: 'OPTIONS',
     headers: {
-      Origin: WEBSITE_ORIGIN,
+      ...headers,
       'Access-Control-Request-Method': 'GET',
       'Access-Control-Request-Private-Network': 'true'
     }
   });
-  assert.equal(preflight.status, 204);
-  assert.equal(preflight.headers['access-control-allow-private-network'], 'true');
+  const permissionHeaders = response => Object.fromEntries(Object.entries(response.headers).filter(([name]) =>
+    ['access-control-allow-origin', 'access-control-allow-private-network'].includes(name)));
+  assert.deepEqual({ GET: permissionHeaders(get), OPTIONS: permissionHeaders(options) }, { GET: {}, OPTIONS: {} });
+  assert.equal(get.status, 403);
+  assert.equal(options.status, 403);
   for (const [route, options] of [
     ['/browser-runtime/pair/request', { method: 'POST', headers: { Origin: WEBSITE_ORIGIN } }],
     ['/browser-runtime/version', { method: 'POST', headers: { Origin: WEBSITE_ORIGIN } }],
@@ -238,6 +252,29 @@ test('the gateway handles incompatible versions and exposes only a fixed status 
     const rejected = await request(base, route, options);
     assert.equal(rejected.status, 403);
     assert.equal(rejected.headers['access-control-allow-origin'], undefined);
+  }
+});
+
+test('an unrelated origin gets the same version denial with pairing enabled or disabled', async t => {
+  const enabled = await fixture(t);
+  const disabled = await fixture(t, { disabled: true });
+  for (const method of ['GET', 'OPTIONS']) {
+    const options = {
+      method,
+      headers: {
+        Origin: 'https://other.example',
+        'Access-Control-Request-Method': 'GET',
+        'Access-Control-Request-Private-Network': 'true'
+      }
+    };
+    const rejected = await Promise.all([enabled, disabled].map(({ base }) =>
+      request(base, '/browser-runtime/version', options)));
+    for (const response of rejected) {
+      assert.equal(response.status, 403);
+      assert.equal(response.headers['access-control-allow-origin'], undefined);
+      assert.equal(response.headers['access-control-allow-private-network'], undefined);
+    }
+    assert.deepEqual(rejected[0].body, rejected[1].body);
   }
 });
 
@@ -652,4 +689,18 @@ test('successful browser and local revocations enter the action ledger without s
   for (const secret of [localToken, browserToken, sessionId]) {
     assert.equal(JSON.stringify(revocations).includes(secret), false);
   }
+});
+
+
+test('a missing gateway API version returns 503 only to the configured origin', async t => {
+  const { base } = await fixture(t, { missingApiVersion: true });
+  const url = '/browser-runtime/version';
+  const allowed = await request(base, url, { headers: { Origin: WEBSITE_ORIGIN } });
+  assert.equal(allowed.status, 503);
+  assert.deepEqual(allowed.body, { ok: false, code: 'BROWSER_GATEWAY_UNAVAILABLE' });
+  assert.equal(allowed.headers['access-control-allow-origin'], WEBSITE_ORIGIN);
+
+  const foreign = await request(base, url, { headers: { Origin: 'https://other.example' } });
+  assert.equal(foreign.status, 403);
+  assert.equal(foreign.headers['access-control-allow-origin'], undefined);
 });

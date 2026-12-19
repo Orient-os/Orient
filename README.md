@@ -150,6 +150,8 @@ The owner console also provides owner-scoped chat, profile, audit, approval, exe
 
 API details and limits can evolve with the implementation. Use the route handlers and tests as the source of truth for exact request/response schemas.
 
+A successful HTTP response means the request was accepted or a response was returned; it does not by itself prove that a downstream action completed successfully. Project audit and proposal are separate from writes: project-controlled commands remain untrusted, and a proposed write does not silently enable test execution. On supported Linux CI hosts, workspace commands are tested with Bubblewrap, AppArmor, and systemd/cgroup controls; this does not prove protection against kernel escapes or equivalent isolation on every developer device.
+
 ## Persistence
 
 The configured persistence mode defaults to JSON. The persistence factory currently supports:

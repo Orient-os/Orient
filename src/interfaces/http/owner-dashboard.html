@@ -6,22 +6,86 @@
 <meta name="color-scheme" content="dark">
 <title>ORIENT · Owner Console</title>
 <style>
-:root{color-scheme:dark;--bg:#080b12;--panel:#101722;--line:#253344;--text:#f3f6fb;--muted:#9caabd;--blue:#83f2d0;--red:#ff9b9b;--amber:#d7bd87}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.7 system-ui,-apple-system,"Segoe UI",sans-serif}.wrap{max-width:1100px;margin:auto;padding:28px 18px}.brand{display:flex;align-items:center;gap:10px;color:var(--blue);font-size:12px;letter-spacing:.12em;font-weight:800}.brand-logo{width:32px;height:32px;display:block;flex:none;border-radius:9px}.head{display:flex;justify-content:space-between;align-items:center;gap:16px;margin:8px 0 24px}.head h1{margin:0;font-size:clamp(24px,4vw,36px)}.card{border:1px solid var(--line);border-radius:16px;background:var(--panel);padding:20px;margin:14px 0}.muted{color:var(--muted)}label{display:block;margin:8px 0}.input{width:100%;max-width:520px;background:#080e18;border:1px solid #394b64;border-radius:10px;color:var(--text);padding:12px;font:inherit}.btn{border:1px solid #3d5f91;background:#203b60;color:white;border-radius:10px;padding:10px 15px;font:inherit;font-weight:700;cursor:pointer}.btn.secondary{background:#151e2b;border-color:var(--line)}.error{color:var(--red);min-height:1.5em}.status{color:var(--amber);font-weight:700}.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:right;padding:10px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--blue)}code{overflow-wrap:anywhere}.approval-change{border:1px solid var(--line);border-radius:10px;padding:12px;margin:10px 0;background:#0b121d}.approval-change h4{margin:0 0 8px}.code-preview{white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto;background:#070b12;border:1px solid var(--line);border-radius:8px;padding:12px;direction:ltr;text-align:left;font:12px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace}.metric-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;margin-top:16px}.metric-card{border:1px solid var(--line);border-radius:12px;padding:14px;background:#0b121d}.metric-card strong{display:block;font-size:24px;color:var(--blue);direction:ltr;text-align:right;overflow-wrap:anywhere}.metric-card span{font-size:12px;color:var(--muted)}.metrics-updated{font-size:12px;color:var(--muted)}.hidden{display:none!important}.pill{display:inline-block;border:1px solid var(--line);border-radius:99px;padding:2px 9px;color:var(--muted);font-size:12px}
+:root{color-scheme:dark;--gold:#ffc764;--gold-soft:#ffe6ad;--violet:#6f6bff;--bg:#050508;--panel:#111116;--line:rgba(255,205,110,.16);--line-soft:rgba(255,255,255,.08);--text:#f4f1ea;--muted:#a7abb8;--blue:#ffc764;--red:#ff9b9b;--amber:#ffc764}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:radial-gradient(900px 480px at 50% -8%,rgba(255,196,84,.16),transparent 62%),radial-gradient(720px 540px at 94% 82%,rgba(111,107,255,.14),transparent 64%),radial-gradient(700px 520px at 4% 78%,rgba(255,170,70,.08),transparent 62%),#050508;color:var(--text);font:15px/1.7 system-ui,-apple-system,"Segoe UI",sans-serif}
+body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background:radial-gradient(circle at 86% 14%,transparent 0 240px,rgba(255,205,110,.22) 242px,rgba(255,205,110,.06) 246px,transparent 252px),radial-gradient(circle at 88% 16%,transparent 0 330px,rgba(255,205,110,.10) 332px,transparent 336px),radial-gradient(circle at 12% 86%,transparent 0 300px,rgba(255,190,90,.12) 302px,rgba(255,190,90,.04) 306px,transparent 312px),radial-gradient(circle at 10% 88%,transparent 0 390px,rgba(111,107,255,.10) 392px,transparent 396px)}
+.wrap{max-width:1100px;margin:auto;padding:28px 18px}
+.brand{display:flex;align-items:center;gap:10px;color:var(--gold-soft);font-size:12px;letter-spacing:.12em;font-weight:800}
+.brand-logo{width:32px;height:32px;display:block;flex:none;border-radius:9px;box-shadow:0 0 20px rgba(255,199,100,.25)}
+.head{display:flex;justify-content:space-between;align-items:center;gap:16px;margin:8px 0 24px}
+.head h1{margin:0;font-size:clamp(24px,4vw,36px)}
+.card{border:1px solid var(--line);border-radius:18px;background:linear-gradient(180deg,#18181d 0%,#101015 58%,#0b0b10 100%);padding:20px;margin:14px 0;box-shadow:0 24px 60px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.06)}
+.card h2,.card h3{color:#fff}
+.muted{color:var(--muted)}
+label{display:block;margin:8px 0}
+.input{width:100%;max-width:520px;background:#0b0b10;border:1px solid rgba(255,255,255,.12);border-radius:14px;color:#f7f3ea;padding:12px 15px;font:inherit;box-shadow:inset 0 1px 0 rgba(255,255,255,.04)}
+.input:focus{outline:none;border-color:rgba(255,205,110,.78);box-shadow:0 0 0 4px rgba(255,190,90,.13),0 0 24px rgba(255,190,90,.20)}
+.btn{border:1px solid rgba(255,225,165,.7);background:linear-gradient(120deg,#ffe9b8,#ffc764 46%,#ff9f43);color:#1d1406;border-radius:999px;padding:10px 17px;font:inherit;font-weight:800;cursor:pointer;box-shadow:0 10px 28px rgba(255,170,70,.24),inset 0 1px 0 rgba(255,250,235,.75)}
+.btn:hover{border-color:rgba(255,225,165,.9);box-shadow:0 14px 36px rgba(255,170,70,.34)}
+.btn:disabled{opacity:.55;cursor:not-allowed}
+.btn.secondary{background:rgba(255,255,255,.04);border-color:rgba(255,205,110,.28);color:var(--gold-soft);box-shadow:none}
+.btn.secondary:hover{border-color:rgba(255,205,110,.6);background:rgba(255,199,100,.08)}
+.error{color:var(--red);min-height:1.5em}
+.status{color:var(--gold-soft);font-weight:700}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.table-wrap{overflow:auto;border:1px solid var(--line);border-radius:14px;background:rgba(11,11,16,.72)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:right;padding:10px;border-bottom:1px solid rgba(255,205,110,.10);vertical-align:top}
+th{color:var(--gold-soft)}
+code{overflow-wrap:anywhere}
+.approval-change{border:1px solid var(--line);border-radius:16px;padding:16px;margin:12px 0;background:linear-gradient(180deg,#18181d 0%,#0e0e13 72%,#0b0b10 100%);box-shadow:inset 0 1px 0 rgba(255,255,255,.05)}
+.approval-change h4{margin:0 0 8px;color:var(--gold-soft)}
+.code-preview{white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto;background:#07070a;border:1px solid var(--line);border-radius:10px;padding:12px;direction:ltr;text-align:left;font:12px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace}
+.metric-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;margin-top:16px}
+.metric-card{border:1px solid var(--line);border-radius:14px;padding:14px;background:linear-gradient(180deg,#17171c,#0e0e13);box-shadow:inset 0 1px 0 rgba(255,255,255,.04)}
+.metric-card strong{display:block;font-size:24px;color:var(--gold-soft);direction:ltr;text-align:right;overflow-wrap:anywhere}
+.metric-card span{font-size:12px;color:var(--muted)}
+.metrics-updated{font-size:12px;color:var(--muted)}
+.hidden{display:none!important}
+.pill{display:inline-block;border:1px solid rgba(255,205,110,.32);border-radius:99px;padding:2px 10px;color:var(--gold-soft);font-size:12px;background:rgba(255,199,100,.06)}
+a{color:var(--gold-soft)}
+/* OTP verification gate shared by every owner pairing/connection screen */
+.otp-shell{width:min(100%,500px);margin:clamp(10px,4vh,40px) auto 6px;display:grid;gap:16px}
+.otp-shell.hidden{display:none!important}
+.otp-frame{position:relative;border:1.5px solid rgba(255,205,110,.85);border-radius:14px;padding:clamp(14px,3.4vw,22px) clamp(16px,4vw,28px);text-align:center;background:linear-gradient(180deg,rgba(40,31,17,.94),rgba(15,13,10,.96));color:#fff8ec;font-size:clamp(21px,5vw,32px);font-weight:900;letter-spacing:.08em;line-height:1.25;text-shadow:0 0 20px rgba(255,205,110,.55);box-shadow:inset 0 0 26px rgba(255,190,90,.18),inset 0 1px 0 rgba(255,238,198,.65),0 0 0 1px rgba(255,190,90,.22),0 0 30px rgba(255,190,90,.55),0 0 90px rgba(255,160,60,.28)}
+.otp-frame small{display:block;margin-top:6px;color:#ffd98f;font-size:11px;font-weight:700;letter-spacing:.18em;text-shadow:none}
+.otp-tiles{display:flex;align-items:center;justify-content:center;gap:clamp(12px,3vw,20px);margin:2px 0 0}
+.otp-tile{width:50px;height:50px;display:grid;place-items:center;border-radius:14px;border:1.5px solid rgba(111,107,255,.85);background:#0b0b13;color:#d9dbff;font-size:20px;font-weight:800;box-shadow:0 0 16px rgba(111,107,255,.45),0 0 34px rgba(111,107,255,.18),inset 0 1px 0 rgba(255,255,255,.10)}
+.otp-tile:nth-child(1){transform:rotate(-12deg) translateY(4px)}
+.otp-tile:nth-child(2){transform:rotate(10deg) translateY(-6px)}
+.otp-tile:nth-child(3){transform:rotate(-9deg) translateY(8px)}
+.otp-tile:nth-child(4){transform:rotate(12deg) translateY(-4px)}
+.otp-card{border:1px solid rgba(255,255,255,.06);border-radius:22px;padding:clamp(24px,5vw,36px) clamp(18px,4vw,30px);background:linear-gradient(180deg,#18181d 0%,#101015 58%,#0b0b10 100%);box-shadow:0 28px 80px rgba(0,0,0,.62),inset 0 1px 0 rgba(255,255,255,.07)}
+.otp-card .brand{justify-content:center;margin-bottom:16px}
+.otp-card h2{margin:0 0 6px;text-align:center;font-size:clamp(22px,4.4vw,28px);color:#fff}
+.otp-card>p{max-width:360px;margin:0 auto 18px;text-align:center;font-size:12.5px;line-height:1.75;color:var(--muted)}
+.otp-card form{display:grid;gap:6px}
+.otp-card .input{max-width:none}
+.otp-card .btn{width:100%;margin-top:12px;padding:13px 18px}
+.otp-card #login-status{display:block;margin-top:8px;text-align:center}
+@media (max-width:620px){.wrap{padding:18px 14px}.head{flex-wrap:wrap}.otp-tile{width:44px;height:44px}.otp-card{border-radius:20px}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
 <main class="wrap">
   <div class="brand"><img class="brand-logo" src="/assets/orient-logo.svg" alt="" aria-hidden="true"><span>ORIENT · PRIVATE ADMINISTRATION</span></div>
   <header class="head"><h1>لوحة تحكم المالك</h1><div class="row"><span class="pill">وصول محلي</span></div></header>
-  <section id="login-card" class="card">
-    <h2>تسجيل دخول آمن</h2>
-    <p class="muted">لوحة إحصائيات الحسابات ونشاط السيرفر وإعدادات المزودات.</p>
-    <form id="login-form">
-      <label for="password">كلمة مرور المالك</label>
-      <input class="input" id="password" name="password" type="password" autocomplete="current-password" maxlength="1024" required>
-      <div class="row" style="margin-top:14px"><button class="btn" type="submit">دخول</button><span id="login-status" class="error" role="status"></span></div>
-    </form>
+  <section id="login-card" class="otp-shell">
+    <div class="otp-frame">OWNER VERIFICATION<small>ORIENT · تحقق المالك</small></div>
+    <div class="otp-tiles" aria-hidden="true"><span class="otp-tile">2</span><span class="otp-tile">3</span><span class="otp-tile">5</span><span class="otp-tile">4</span></div>
+    <div class="otp-card">
+      <div class="brand"><img class="brand-logo" src="/assets/orient-logo.svg" alt="" aria-hidden="true"><span>ORIENT · PRIVATE ADMINISTRATION</span></div>
+      <h2>تسجيل دخول آمن</h2>
+      <p class="muted">لوحة إحصائيات الحسابات ونشاط السيرفر وإعدادات المزودات.</p>
+      <form id="login-form">
+        <label for="password">كلمة مرور المالك</label>
+        <input class="input" id="password" name="password" type="password" autocomplete="current-password" maxlength="1024" required>
+        <button class="btn" type="submit">دخول</button>
+        <span id="login-status" class="error" role="status"></span>
+      </form>
+    </div>
   </section>
   <section id="console" class="hidden">
     <div class="card">
@@ -36,6 +100,8 @@
       <div id="metrics-windows" class="muted" role="note"></div>
     </section>
     <div class="card" id="provider-card">
+      <div class="otp-frame" style="margin-bottom:12px">PROVIDER CONNECTION<small>ORIENT · ربط المزودات</small></div>
+      <div class="otp-tiles" aria-hidden="true"><span class="otp-tile">2</span><span class="otp-tile">3</span><span class="otp-tile">5</span><span class="otp-tile">4</span></div>
       <h2>المزودات الخارجية</h2>
       <p class="muted">عند منح الموافقة وحفظ المفتاح، قد يغادر الجهاز هدفك وتعليمات النظام ومعلومات الأدوات، وكذلك نتائج التنفيذ ومخرجات الأدوات حتى 12000 حرف، بما قد يشمل الذاكرة وملفات المشروع وقراءات الملفات. لا تُرسل الطلبات إلى مزود خارجي قبل وجود الموافقة والمفتاح معاً. الموافقة وحدها لا تحفظ المفتاح.</p>
       <div id="provider-status" class="muted" role="status">جارٍ تحميل إعدادات المزودات…</div>

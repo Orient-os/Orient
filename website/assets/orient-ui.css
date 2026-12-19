@@ -194,6 +194,13 @@ html { scroll-behavior: smooth; }
     0 0 70px rgba(140, 170, 255, .45),
     0 38px 90px rgba(70, 100, 170, .22);
   isolation: isolate;
+  transform-origin: 50% 50%;
+}
+.o-ring-wrap.is-turning {
+  animation: o-orb-turn .95s cubic-bezier(.3, .7, .3, 1);
+}
+.o-ring-wrap.is-turning::before {
+  animation: o-ring-spin 34s linear infinite, o-orb-bloom .95s ease;
 }
 .o-ring-wrap::before {
   content: "";
@@ -1043,8 +1050,55 @@ html { scroll-behavior: smooth; }
 .o-otp-page .o-profile .o-name { color: #f4f1ea; }
 .o-otp-page .o-ring-panel > .o-otp-frame { width: 100%; margin-bottom: 16px; }
 
+/* Every dark connection/pairing surface shares the OTP obsidian + gold language */
+.o-otp-page .o-glass,
+.o-otp-page .o-card {
+  border-color: rgba(255, 205, 110, .18);
+  background: linear-gradient(180deg, #18181d 0%, #101015 58%, #0b0b10 100%);
+  box-shadow: 0 28px 80px rgba(0, 0, 0, .62), inset 0 1px 0 rgba(255, 255, 255, .07);
+}
+.o-otp-page .o-glass::before { display: none; }
+.o-otp-page .o-stat {
+  border-color: rgba(255, 205, 110, .16);
+  background: linear-gradient(180deg, #18181d 0%, #101015 58%, #0b0b10 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .06);
+}
+.o-otp-page .o-stat strong { color: var(--g-gold-soft); }
+.o-otp-page .o-table-wrap {
+  border-color: rgba(255, 205, 110, .16);
+  background: rgba(11, 11, 16, .78);
+}
+.o-otp-page .o-table th { color: var(--g-gold-soft); }
+.o-otp-page .o-table th,
+.o-otp-page .o-table td { border-bottom-color: rgba(255, 205, 110, .10); }
+.o-otp-page .o-topbar {
+  border-bottom-color: rgba(255, 205, 110, .16);
+  background: rgba(5, 5, 8, .80);
+}
+.o-otp-page .o-topbar .o-brand { color: #f4f1ea; }
+.o-otp-page .o-topbar .o-brand small { color: var(--g-gold-soft); }
+.o-otp-page .o-topbar .o-brand .brand-logo { box-shadow: 0 0 24px rgba(255, 199, 100, .26); }
+.o-otp-page .o-section-title { color: #ffffff; }
+.o-otp-page .o-hero h1 { color: #ffffff; }
+.o-otp-page .o-eyebrow { color: var(--g-gold-soft); }
+.o-otp-page .o-muted { color: #a7abb8; }
+.o-otp-page .o-note { color: #8c8fa0; }
+.o-otp-page .o-status-ok { color: var(--g-gold-soft); }
+.o-otp-page .status { color: var(--g-gold-soft); }
+.o-otp-page .error { color: #ff9b9b; }
+.o-otp-page .o-ring-wrap.is-turning { animation: o-orb-turn .95s cubic-bezier(.3, .7, .3, 1); }
+
 /* Motion */
 @keyframes o-ring-spin { to { transform: rotate(360deg); } }
+@keyframes o-orb-turn {
+  0% { transform: rotate(0deg) scale(1); }
+  45% { transform: rotate(165deg) scale(.965); }
+  100% { transform: rotate(360deg) scale(1); }
+}
+@keyframes o-orb-bloom {
+  0%, 100% { opacity: .55; filter: blur(38px); }
+  50% { opacity: .96; filter: blur(48px); }
+}
 @keyframes o-pulse { 0%, 100% { opacity: .55; transform: scale(.9); } 50% { opacity: 1; transform: scale(1.15); } }
 
 @media (prefers-reduced-motion: reduce) {

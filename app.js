@@ -146,6 +146,8 @@ const createAgentRoutes =
 
 const createServer =
   require('./src/interfaces/http/server');
+const BrowserRuntimeGateway = require('./src/interfaces/http/browser-runtime-gateway');
+const { parseBrowserRuntimeOrigin } = require('./src/interfaces/http/browser-runtime-origin-policy');
 
 // Resolve owner storage and acquire the shared process barrier before any
 // persistence adapter, journal recovery, repository migration, or owner store.
@@ -235,7 +237,16 @@ const ownerIdentityService = new OwnerIdentityService({
   ownerEmail
 });
 const ownerAuthService = new OwnerIdentityRuntimeAdapter({ identity: ownerIdentityService });
+const browserRuntimeOrigin = parseBrowserRuntimeOrigin(process.env.ORIENT_BROWSER_RUNTIME_ORIGIN);
+if (browserRuntimeOrigin && (config.host !== '127.0.0.1' || config.port !== 8080)) {
+  throw new Error('Browser Runtime pairing requires HOST=127.0.0.1 and PORT=8080');
+}
+const browserRuntimeGateway = browserRuntimeOrigin
+  ? new BrowserRuntimeGateway({ allowedOrigin: browserRuntimeOrigin })
+  : null;
+
 const website = createOwnerServer({
+  onUserPairingRevoked: userId => browserRuntimeGateway?.revokeUser(config.defaultTenantId, userId),
   dataDir: websiteDataDir,
   identity: ownerAuthService,
   activityAudit: ownerActivityRepository,
@@ -570,6 +581,8 @@ const server =
       }
     },
     websiteHandler: website.handler,
+    browserRuntimeGateway,
+    browserRuntimeVersion: config.version,
     userSessionResolver: website.resolveUserSession,
     tenantId: config.defaultTenantId,
     ownerId: 'owner',

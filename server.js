@@ -168,9 +168,20 @@ function createOwnerServer(options = {}) {
     return { token: match[1], ...session };
   }
 
+  function startUserSession(token, user) {
+    userSessions.set(token, {
+      userId: user.id,
+      username: user.username,
+      role: 'user',
+      sessionId: crypto.randomUUID(),
+      csrfToken: crypto.randomBytes(32).toString('base64url'),
+      expiresAt: Date.now() + 8 * 60 * 60 * 1000
+    });
+  }
+
   function resolveUserSession(req) {
     const session = userSessionFor(req);
-    return session ? { userId: session.userId, sessionId: session.sessionId } : null;
+    return session ? { userId: session.userId, sessionId: session.sessionId, csrfToken: session.csrfToken } : null;
   }
 
   function userCookie(token, req) {
@@ -267,7 +278,7 @@ function createOwnerServer(options = {}) {
         try { persistUsers([...users, user]); }
         catch { return sendJson(res, 500, { error: 'تعذر حفظ الحساب بأمان.' }); }
         const token = crypto.randomBytes(32).toString('base64url');
-        userSessions.set(token, { userId: user.id, username: user.username, role: 'user', sessionId: crypto.randomUUID(), expiresAt: Date.now() + 8 * 60 * 60 * 1000 });
+        startUserSession(token, user);
         return sendJson(res, 201, { ok: true, username, role: 'user' }, { 'Set-Cookie': userCookie(token, req) });
       }
 
@@ -298,7 +309,7 @@ function createOwnerServer(options = {}) {
         void recordAuthenticationActivity(activityAudit, 'user_login_success');
         attempts.delete(ip);
         const token = crypto.randomBytes(32).toString('base64url');
-        userSessions.set(token, { userId: user.id, username: user.username, role: 'user', sessionId: crypto.randomUUID(), expiresAt: Date.now() + 8 * 60 * 60 * 1000 });
+        startUserSession(token, user);
         return sendJson(res, 200, { ok: true, username: user.username, role: 'user' }, { 'Set-Cookie': userCookie(token, req) });
       }
 
@@ -331,11 +342,12 @@ function createOwnerServer(options = {}) {
         try { persistUsers(nextUsers); }
         catch { return sendJson(res, 500, { error: 'تعذر حفظ كلمة المرور بأمان.' }); }
         attempts.delete(ip);
+        options.onUserPairingRevoked?.(currentUser.id);
         for (const [token, activeSession] of userSessions) {
           if (activeSession.userId === currentUser.id) userSessions.delete(token);
         }
         const token = crypto.randomBytes(32).toString('base64url');
-        userSessions.set(token, { userId: currentUser.id, username: currentUser.username, role: 'user', sessionId: crypto.randomUUID(), expiresAt: Date.now() + 8 * 60 * 60 * 1000 });
+        startUserSession(token, currentUser);
         return sendJson(res, 200, { ok: true }, { 'Set-Cookie': userCookie(token, req) });
       }
 
@@ -366,6 +378,7 @@ function createOwnerServer(options = {}) {
       try { persistUsers(nextUsers); }
       catch { return sendJson(res, 500, { error: 'Could not safely save the account status.' }); }
       if (body.disabled) {
+        options.onUserPairingRevoked?.(userId);
         for (const [token, userSession] of userSessions) {
           if (userSession.userId === userId) userSessions.delete(token);
         }
@@ -422,6 +435,7 @@ function createOwnerServer(options = {}) {
         try { persistUsers(nextUsers); }
         catch { return sendJson(res, 500, { error: 'Could not safely update the account.' }); }
         if (body.disabled) {
+          options.onUserPairingRevoked?.(userId);
           for (const [token, session] of userSessions) {
             if (session.userId === userId) userSessions.delete(token);
           }

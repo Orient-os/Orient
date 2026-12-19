@@ -961,7 +961,7 @@ html { scroll-behavior: smooth; }
   justify-content: center;
   gap: 8px;
   margin-top: 14px;
-  color: #8c8fa0;
+  color: #cac4b8;
   font-size: 14px;
 }
 .o-otp-page .o-auth-submit { width: 100%; }
@@ -1007,7 +1007,7 @@ html { scroll-behavior: smooth; }
 .o-otp-owner .o-auth-sub { color: #a7abb8; }
 .o-otp-owner .o-auth-row { color: #8c8fa0; }
 .o-otp-owner .o-link { color: var(--g-gold-soft); }
-.o-otp-owner .o-auth-switch { color: #8c8fa0; }
+.o-otp-owner .o-auth-switch { color: #cac4b8; }
 .o-otp-owner .o-switch-btn { color: var(--g-gold-soft); }
 .o-otp-owner .o-auth-hint { color: #8c8fa0; }
 .o-otp-owner .o-back { color: #c9b98f; }

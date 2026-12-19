@@ -97,7 +97,7 @@ test('owner alone can open the dashboard after mandatory password replacement', 
   }
   const setupPage = await fetch(base + '/account.html', { headers: { cookie }, redirect: 'manual' });
   assert.equal(setupPage.status, 200);
-  assert.match(await setupPage.text(), /OWNER CAPABILITIES/);
+  assert.match(await setupPage.text(), /ADMIN CAPABILITIES/);
 
   const changed = await fetch(base + '/api/owner/password', {
     method: 'POST', headers: { Origin: base, 'content-type': 'application/json', cookie },

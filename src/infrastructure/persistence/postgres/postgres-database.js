@@ -3,6 +3,8 @@ const { assertPersistencePrincipal } = require('./persistence-principal');
 const { assertMigrationDatabaseRole } = require('./assert-migration-database-role');
 const { assertWorkerPersistencePrincipal } = require('../../../core/security/worker-persistence-principal');
 
+const SCHEMA_MIGRATION_LOCK = 1407827128;
+
 const BASE_SCHEMA = `
 CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
 CREATE TABLE IF NOT EXISTS executions (execution_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, payload JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL);
@@ -219,16 +221,57 @@ class PostgresDatabase {
   async migrateWithProvisionedRole() {
     return this.#applyMigrations({ useMigrationRole: true });
   }
-  async #applyMigrations({ useMigrationRole = false } = {}) {
-    const client=await this.pool.connect();
+  async checkSchemaWithProvisionedRole() {
+    return this.#schemaTransaction({ useMigrationRole: true, readOnly: true }, async client => {
+      const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
+      const exists = await client.query("SELECT to_regclass('public.schema_migrations') AS ledger");
+      if (!exists.rows[0]?.ledger) {
+        fail('PERSISTENCE_SCHEMA_NOT_INITIALIZED', 'The PostgreSQL migration ledger does not exist.');
+      }
+      const { rows } = await client.query('SELECT version FROM public.schema_migrations ORDER BY version');
+      if (rows.length === 0) {
+        fail('PERSISTENCE_SCHEMA_NOT_INITIALIZED', 'The PostgreSQL migration ledger is empty.');
+      }
+      const expected = MIGRATIONS.map(migration => migration.version);
+      const currentVersion = rows.at(-1).version;
+      if (currentVersion > expected.at(-1)) {
+        fail('PERSISTENCE_SCHEMA_AHEAD', 'The PostgreSQL migration ledger is newer than this ORIENT version.');
+      }
+      if (rows.some((row, index) => row.version !== expected[index])) {
+        fail('PERSISTENCE_SCHEMA_HISTORY_INVALID', 'The PostgreSQL migration ledger is not a known migration prefix.');
+      }
+      if (rows.length < expected.length) {
+        fail('PERSISTENCE_SCHEMA_BEHIND', 'The PostgreSQL migration ledger has pending migrations.');
+      }
+      return { currentVersion };
+    });
+  }
+  async #schemaTransaction({ useMigrationRole, readOnly }, work) {
+    const client = await this.pool.connect();
     try {
-      await client.query('BEGIN');
+      await client.query(readOnly ? 'BEGIN READ ONLY' : 'BEGIN');
       if (useMigrationRole) {
         await assertMigrationDatabaseRole(client);
         await client.query('SET LOCAL ROLE orient_owner');
         await client.query('SET LOCAL search_path TO public');
       }
-      await client.query('SELECT pg_advisory_xact_lock($1)',[1407827128]);
+      if (readOnly) await client.query("SET LOCAL lock_timeout = '5s'");
+      await client.query(
+        readOnly ? 'SELECT pg_advisory_xact_lock_shared($1)' : 'SELECT pg_advisory_xact_lock($1)',
+        [SCHEMA_MIGRATION_LOCK]
+      );
+      const result = await work(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      try { await client.query('ROLLBACK'); } catch {}
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+  async #applyMigrations({ useMigrationRole = false } = {}) {
+    return this.#schemaTransaction({ useMigrationRole, readOnly: false }, async client => {
       await client.query(BASE_SCHEMA);
       const current=await client.query('SELECT COALESCE(MAX(version),0)::int AS version FROM schema_migrations');
       const version=Number(current.rows[0].version);
@@ -243,8 +286,7 @@ class PostgresDatabase {
           await client.query('INSERT INTO schema_migrations(version) VALUES($1)',[migration.version]);
         }
       }
-      await client.query('COMMIT');
-    } catch(error){try{await client.query('ROLLBACK');}catch{}throw error;} finally{client.release();}
+    });
   }
   async query(text,values=[]){return this.pool.query(text,values);}
   async transaction(work){const client=await this.pool.connect();try{await client.query('BEGIN');const result=await work(client);await client.query('COMMIT');return result;}catch(error){try{await client.query('ROLLBACK');}catch{}throw error;}finally{client.release();}}

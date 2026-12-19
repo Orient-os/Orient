@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { PostgresDatabase, BASE_SCHEMA, MIGRATIONS } = require('../../../src/infrastructure/persistence/postgres/postgres-database');
 const { MIGRATION_ROLE_QUERY } = require('../../../src/infrastructure/persistence/postgres/assert-migration-database-role');
-const { migratePostgres } = require('../../../scripts/migrate-postgres');
+const { migratePostgres, checkPostgresSchema } = require('../../../scripts/migrate-postgres');
 const connectionString = 'postgresql://orient_migrator@127.0.0.1/orient_test';
 const env = { ORIENT_MIGRATION_DATABASE_URL: connectionString };
 const latestVersion = MIGRATIONS.at(-1).version;
@@ -15,13 +15,15 @@ const migrator = {
   can_create_public_schema_objects: false, owns_application_relations: false
 };
 
-function fixture({ version = 0, failSql = null, role = migrator } = {}) {
+function fixture({ version = 0, failSql = null, role = migrator, versions = null } = {}) {
   const calls = [];
   const client = {
     async query(sql, parameters) {
       calls.push([sql, parameters]);
       if (sql === failSql) throw new Error('migration DDL failed');
       if (sql === MIGRATION_ROLE_QUERY) return { rows: [role] };
+      if (sql.includes('to_regclass')) return { rows: [{ ledger: versions === null ? null : 'schema_migrations' }] };
+      if (sql.startsWith('SELECT version FROM public.schema_migrations')) return { rows: versions.map(version => ({ version })) };
       if (sql.includes('MAX(version)')) return { rows: [{ version }] };
       return { rows: [] };
     },
@@ -85,4 +87,32 @@ test('explicit migration rolls back and closes the separate pool on DDL failure'
   await assert.rejects(migratePostgres({ env, createPool: () => pool }), /migration DDL failed/);
   assert.deepEqual(calls.slice(-3).map(([sql]) => sql), ['ROLLBACK', 'RELEASE', 'END']);
   assert.equal(calls.some(([sql]) => sql === 'COMMIT'), false);
+});
+
+test('schema check is read-only and shares the migration coordination lock', async () => {
+  const versions = MIGRATIONS.map(migration => migration.version);
+  const { calls, pool } = fixture({ versions });
+  assert.deepEqual(await checkPostgresSchema({ env, createPool: () => pool }), { currentVersion: latestVersion });
+  assert.deepEqual(calls.map(([sql]) => sql), [
+    'BEGIN READ ONLY', MIGRATION_ROLE_QUERY, 'SET LOCAL ROLE orient_owner', 'SET LOCAL search_path TO public',
+    "SET LOCAL lock_timeout = '5s'", 'SELECT pg_advisory_xact_lock_shared($1)',
+    "SELECT to_regclass('public.schema_migrations') AS ledger", 'SELECT version FROM public.schema_migrations ORDER BY version',
+    'COMMIT', 'RELEASE', 'END'
+  ]);
+});
+
+test('schema check reports missing, behind, ahead, and inconsistent histories without changing them', async () => {
+  const versions = MIGRATIONS.map(migration => migration.version);
+  for (const [label, pending, code] of [
+    ['missing', null, 'PERSISTENCE_SCHEMA_NOT_INITIALIZED'],
+    ['empty', [], 'PERSISTENCE_SCHEMA_NOT_INITIALIZED'],
+    ['behind', versions.slice(0, -1), 'PERSISTENCE_SCHEMA_BEHIND'],
+    ['ahead', [...versions, latestVersion + 1], 'PERSISTENCE_SCHEMA_AHEAD'],
+    ['hole', versions.filter((_, index) => index !== 1), 'PERSISTENCE_SCHEMA_HISTORY_INVALID']
+  ]) {
+    const { calls, pool } = fixture({ versions: pending });
+    await assert.rejects(checkPostgresSchema({ env, createPool: () => pool }), { code }, label);
+    assert.deepEqual(calls.slice(-3).map(([sql]) => sql), ['ROLLBACK', 'RELEASE', 'END']);
+    assert.equal(calls.some(([sql]) => sql === BASE_SCHEMA || sql.startsWith('INSERT INTO')), false);
+  }
 });

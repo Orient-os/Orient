@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { Pool } = require('pg');
 const { MIGRATIONS } = require('../../src/infrastructure/persistence/postgres/postgres-database');
-const { migratePostgres } = require('../../scripts/migrate-postgres');
+const { migratePostgres, checkPostgresSchema } = require('../../scripts/migrate-postgres');
 const { provisionPostgresRoles } = require('../../scripts/provision-postgres-roles');
 
 const enabled = process.env.ORIENT_RUN_ROLE_PROVISIONING_INTEGRATION === '1';
@@ -93,6 +93,9 @@ test('PostgreSQL 17 provisions isolated ORIENT roles and transfers owned objects
         migratorUrl.username = 'orient_migrator';
         migratorUrl.password = migratorPassword;
         const env = { ORIENT_MIGRATION_DATABASE_URL: migratorUrl.toString() };
+        await assert.rejects(checkPostgresSchema({ env }), { code: 'PERSISTENCE_SCHEMA_NOT_INITIALIZED' });
+        const ledgerBefore = await targetAdmin.query("SELECT to_regclass('public.schema_migrations') AS ledger");
+        assert.equal(ledgerBefore.rows[0].ledger, null);
         await migratePostgres({ env });
         const before = await targetAdmin.query('SELECT version, applied_at FROM schema_migrations ORDER BY version');
         assert.deepEqual(before.rows.map(row => row.version), MIGRATIONS.map(migration => migration.version));
@@ -103,6 +106,14 @@ test('PostgreSQL 17 provisions isolated ORIENT roles and transfers owned objects
         await migratePostgres({ env });
         const after = await targetAdmin.query('SELECT version, applied_at FROM schema_migrations ORDER BY version');
         assert.deepEqual(after.rows, before.rows);
+        const currentVersion = MIGRATIONS.at(-1).version;
+        assert.deepEqual(await checkPostgresSchema({ env }), { currentVersion });
+        const afterCheck = await targetAdmin.query('SELECT version, applied_at FROM schema_migrations ORDER BY version');
+        assert.deepEqual(afterCheck.rows, before.rows);
+        await targetAdmin.query('DELETE FROM schema_migrations WHERE version = $1', [currentVersion]);
+        await assert.rejects(checkPostgresSchema({ env }), { code: 'PERSISTENCE_SCHEMA_BEHIND' });
+        const stillBehind = await targetAdmin.query('SELECT MAX(version) AS version FROM schema_migrations');
+        assert.equal(stillBehind.rows[0].version, currentVersion - 1);
       } finally {
         await targetAdmin.end();
         await pool.query('DROP DATABASE ' + databaseName);

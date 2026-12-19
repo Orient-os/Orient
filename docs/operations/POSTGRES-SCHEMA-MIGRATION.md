@@ -22,3 +22,16 @@ The temporary role and schema search path do not persist after the transaction.
 This phase does not change grants to the runtime login or select it as the
 startup default. A later permissions and startup cutover needs its own review
 and database smoke test.
+
+## Read-only migration preflight
+
+Run `npm run db:check` with the same restricted migration login to read the
+migration ledger without applying migrations. The command opens a read-only
+transaction and takes a shared advisory lock with a bounded wait so it cannot
+inspect an in-progress migration. It fails distinctly for a missing, behind,
+ahead, or inconsistent ledger. Never attempt to repair an ahead or invalid
+ledger automatically.
+
+A successful check proves that the saved migration versions match this ORIENT
+build. It is not a physical schema, data integrity, or runtime-permission
+audit. Runtime startup is unchanged; no database role cutover is performed.

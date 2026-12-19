@@ -348,12 +348,14 @@ test('POST v1 task creation requires the owner session and same-origin request',
 });
 
 
-test('authenticated user sessions can read only their own task summaries', async t => {
+test('authenticated user sessions cannot read owner-only task summaries', async t => {
+  let taskCalls = 0;
   const principals = [];
   const server = createServer({
     memoryRoutes: { home() {}, add() {}, delete() {} },
     agentRoutes: {
       async tasks(_req, res, principal) {
+        taskCalls++;
         principals.push(principal);
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ apiVersion: 'v1', items: [] }));
@@ -389,17 +391,19 @@ test('authenticated user sessions can read only their own task summaries', async
     const response = await fetch(`${origin}/api/v1/tasks`, {
       headers: { Cookie: 'orient_user_session=' + userId }
     });
-    assert.equal(response.status, 200);
-    assert.equal((await response.json()).apiVersion, 'v1');
+    assert.equal(response.status, 401);
+    assert.equal((await response.json()).code, 'OWNER_AUTH_REQUIRED');
+    assert.equal(taskCalls, 0);
+    assert.deepEqual(principals, []);
   }
 
   const owner = await fetch(`${origin}/api/v1/tasks`, {
     headers: { Cookie: 'orient_owner_session=valid-owner-session' }
   });
   assert.equal(owner.status, 200);
+  assert.equal((await owner.json()).apiVersion, 'v1');
+  assert.equal(taskCalls, 1);
   assert.deepEqual(principals, [
-    { tenantId: 'local', userId: 'user-a', role: 'user', sessionId: 'session-user-a' },
-    { tenantId: 'local', userId: 'user-b', role: 'user', sessionId: 'session-user-b' },
     { tenantId: 'local', userId: 'owner', role: 'owner', sessionId: 'owner-session' }
   ]);
 });

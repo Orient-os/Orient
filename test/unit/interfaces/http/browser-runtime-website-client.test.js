@@ -39,7 +39,7 @@ test('Runtime pairing UI requires local approval and supports session revocation
 });
 
 
-function websiteFixture({ permissions, fetch, protocol = 'https:' }) {
+function websiteFixture({ permissions, fetch, protocol = 'https:', lang = 'en' }) {
   let submit;
   const connectButton = { disabled: false, hidden: false, dataset: {} };
   const disconnectButton = { hidden: true, addEventListener() {} };
@@ -53,7 +53,7 @@ function websiteFixture({ permissions, fetch, protocol = 'https:' }) {
   };
   const location = { protocol };
   runInNewContext(websiteClient, {
-    document: { getElementById: id => elements[id], documentElement: { lang: 'en' } },
+    document: { getElementById: id => elements[id], documentElement: { lang } },
     window: { addEventListener() {}, location },
     navigator: { permissions },
     location,
@@ -96,7 +96,7 @@ test('denied loopback permission shows a manual retry and stops requests until t
   assert.deepEqual(requests, ['http://127.0.0.1:8080/browser-runtime/version']);
 });
 
-test('browser-blocked fetch explains permission and Runtime availability when permission state is unavailable', async () => {
+test('the Connect page distinguishes a disabled gateway from an unreachable Runtime', async () => {
   let requests = 0;
   const fixture = websiteFixture({ async fetch() { requests++; throw new TypeError('Failed to fetch'); } });
   await fixture.submit();
@@ -105,6 +105,16 @@ test('browser-blocked fetch explains permission and Runtime availability when pe
   assert.match(fixture.status.textContent, /permission/i);
   assert.match(fixture.connectButton.textContent, /retry connection/i);
   assert.equal(fixture.connectButton.disabled, false);
+
+  const disabled = websiteFixture({
+    lang: 'ar',
+    async fetch(url) {
+      assert.equal(new URL(url).pathname, '/browser-runtime/version');
+      return jsonResponse(503, { code: 'BROWSER_GATEWAY_UNAVAILABLE' });
+    }
+  });
+  await disabled.submit();
+  assert.equal(disabled.status.textContent, 'الاقتران من المتصفح مقفول على النسخة دي');
 });
 
 test('public browser pairing requires an HTTPS page', async () => {

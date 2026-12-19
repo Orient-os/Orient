@@ -310,6 +310,8 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
       if (browserRuntimeApiPath) {
         const browserPolicy = validateBrowserRuntimeRequest(req, {
           allowedOrigin: browserRuntimeGateway?.allowedOrigin,
+          allowDisabledStatus: !browserRuntimeGateway && requestUrl.pathname === '/browser-runtime/version' &&
+            ['GET', 'OPTIONS'].includes(req.method),
           port: req.socket?.localPort
         });
         if (!browserPolicy.ok) {

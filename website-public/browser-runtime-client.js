@@ -10,6 +10,10 @@
 
   const API_VERSION = 1;
   const connectionErrors = new Map([
+    ['BROWSER_GATEWAY_UNAVAILABLE', [
+      'Browser pairing is disabled on this Runtime.',
+      'الاقتران من المتصفح مقفول على النسخة دي'
+    ]],
     ['LOCAL_NETWORK_PERMISSION_DENIED', [
       "The browser permission was denied. To try again, open site settings, allow loopback access, then select Retry connection.",
       'رفض المتصفح إذن الاتصال المحلي. إذا أردت المحاولة مجددًا، اسمح بالاتصال بهذا الجهاز من إعدادات الموقع ثم اختر إعادة محاولة الاتصال.'

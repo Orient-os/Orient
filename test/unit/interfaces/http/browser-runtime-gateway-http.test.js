@@ -73,7 +73,7 @@ async function fixture(t, options = {}) {
       }
       return null;
     },
-    browserRuntimeGateway: gateway,
+    browserRuntimeGateway: options.disabled ? null : gateway,
     browserRuntimeVersion: '1.2.3',
     actionAudit: { async record(event) { actionEvents.push(event); } },
     accessAudit: { async record(event) { auditEvents.push(event); } }
@@ -194,7 +194,7 @@ test('gateway answers private-network preflight only for the exact configured we
   assert.notEqual(preflight.headers['access-control-allow-origin'], '*');
 });
 
-test('gateway uses exact-origin CORS and rejects incompatible client versions', async t => {
+test('the gateway handles incompatible versions and exposes only a fixed status when disabled', async t => {
   const context = await fixture(t);
   const version = await request(context.base, '/browser-runtime/version', {
     headers: { Origin: WEBSITE_ORIGIN }
@@ -211,6 +211,34 @@ test('gateway uses exact-origin CORS and rejects incompatible client versions', 
   });
   assert.equal(incompatible.status, 426);
   assert.equal(incompatible.body.code, 'BROWSER_VERSION_INCOMPATIBLE');
+
+  const { base } = await fixture(t, { disabled: true });
+  const disabled = await request(base, '/browser-runtime/version', { headers: { Origin: WEBSITE_ORIGIN } });
+  assert.equal(disabled.status, 503);
+  assert.deepEqual(disabled.body, { ok: false, code: 'BROWSER_GATEWAY_UNAVAILABLE' });
+  assert.equal(disabled.headers['access-control-allow-origin'], WEBSITE_ORIGIN);
+  assert.equal(disabled.headers['access-control-allow-credentials'], undefined);
+
+  const preflight = await request(base, '/browser-runtime/version', {
+    method: 'OPTIONS',
+    headers: {
+      Origin: WEBSITE_ORIGIN,
+      'Access-Control-Request-Method': 'GET',
+      'Access-Control-Request-Private-Network': 'true'
+    }
+  });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers['access-control-allow-private-network'], 'true');
+  for (const [route, options] of [
+    ['/browser-runtime/pair/request', { method: 'POST', headers: { Origin: WEBSITE_ORIGIN } }],
+    ['/browser-runtime/version', { method: 'POST', headers: { Origin: WEBSITE_ORIGIN } }],
+    ['/browser-runtime/version', { headers: { Origin: 'https://orient-os.github.io' } }],
+    ['/browser-runtime/version', { headers: { Origin: WEBSITE_ORIGIN, Host: 'example.test' } }]
+  ]) {
+    const rejected = await request(base, route, options);
+    assert.equal(rejected.status, 403);
+    assert.equal(rejected.headers['access-control-allow-origin'], undefined);
+  }
 });
 
 test('Runtime UI approval is mandatory and the one-time challenge cannot be replayed', async t => {

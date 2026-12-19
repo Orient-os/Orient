@@ -77,7 +77,7 @@ function isLoopbackAddress(address) {
   return family === 6 && candidate === '::1';
 }
 
-function validateBrowserRuntimeRequest(req, { allowedOrigin = null, port } = {}) {
+function validateBrowserRuntimeRequest(req, { allowedOrigin = null, allowDisabledStatus = false, port } = {}) {
   const headers = req?.headers || {};
   if (FORWARDING_HEADERS.some(name => headers[name] !== undefined)) {
     return { ok: false, code: 'BROWSER_FORWARDING_HEADER_REJECTED' };
@@ -92,6 +92,14 @@ function validateBrowserRuntimeRequest(req, { allowedOrigin = null, port } = {})
   }
 
   const origin = headers.origin;
+  if (!allowedOrigin && allowDisabledStatus) {
+    try {
+      // Nothing about the Runtime is exposed beyond a fixed disabled error.
+      if (parseBrowserRuntimeOrigin(origin) === origin && origin) return { ok: true, origin };
+    } catch {
+      return { ok: false, code: 'BROWSER_ORIGIN_REJECTED' };
+    }
+  }
   if (!isExplicitBrowserOrigin(origin) || origin !== allowedOrigin) {
     return { ok: false, code: 'BROWSER_ORIGIN_REJECTED' };
   }

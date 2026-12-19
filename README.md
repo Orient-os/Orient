@@ -19,20 +19,6 @@
 >
 > ORIENT is not a hosted SaaS, a production-ready enterprise service, or a finished cross-device personal assistant. The repository describes the implementation that exists today; passing tests prove only the scenarios they exercise.
 
-## Overview
-
-ORIENT is a local-first personal AI Runtime and Personal OS project, currently in pre-release development.
-
-- **Public landing page:** [orient-os.github.io/Orient](https://orient-os.github.io/Orient) — a static GitHub Pages site.
-- **Runtime:** runs locally on the user's own device; the public landing page does not host or start it.
-- **Website preview:** illustrative/sample interface content only; it does not start a Runtime server or load an AI model.
-- **Local app:** provides owner, chat, workbench, execution dashboard, memory, and account interfaces when the Runtime is started locally.
-- **Governance:** authorization and owner approval remain enforced by the Runtime, not by hiding browser controls.
-- **Models:** deterministic planning is available without a paid model API; local Ollama is optional.
-- **Status:** active engineering, not a hosted SaaS or production-ready enterprise service.
-
-See the [product contract](docs/product/ORIENT-PRODUCT-CONTRACT.md), [architecture documentation](docs/architecture/), and [security threat model](docs/security/THREAT-MODEL.md) for design details and current boundaries.
-
 ## Quick start
 
 ### Requirements
@@ -72,7 +58,7 @@ npm start
 
 Open these addresses in the same browser:
 
-- Landing page: http://127.0.0.1:8080/
+- Local app root (memory interface): http://127.0.0.1:8080/
 - Owner sign-in: http://127.0.0.1:8080/auth?mode=owner
 - Owner console: http://127.0.0.1:8080/owner
 - Dashboard: http://127.0.0.1:8080/dashboard
@@ -105,32 +91,23 @@ Common configuration variables read by the current code include:
 
 Additional runtime limits and persistence tuning options are defined in [src/core/config/index.js](src/core/config/index.js). Never commit secrets or real database credentials.
 
+## Overview
+
+ORIENT is a local-first personal AI Runtime and Personal OS project, currently in pre-release development.
+
+- **Public landing page:** [orient-os.github.io/Orient](https://orient-os.github.io/Orient) — a static GitHub Pages site.
+- **Runtime:** runs locally on the user's own device; the public landing page does not host or start it.
+- **Website preview:** illustrative/sample interface content only; it does not start a Runtime server or load an AI model.
+- **Local app:** provides owner, chat, workbench, execution dashboard, memory, and account interfaces when the Runtime is started locally.
+- **Governance:** authorization and owner approval remain enforced by the Runtime, not by hiding browser controls.
+- **Models:** deterministic planning is available without a paid model API; local Ollama is optional.
+- **Status:** active engineering, not a hosted SaaS or production-ready enterprise service.
+
+See the [product contract](docs/product/ORIENT-PRODUCT-CONTRACT.md), [architecture documentation](docs/architecture/), and [security threat model](docs/security/THREAT-MODEL.md) for design details and current boundaries.
+
 ## Architecture
 
-The main application composition is in **app.js**. The major responsibilities are separated as follows:
-
-1. **Interfaces** accept local HTTP, browser, and CLI requests.
-2. **Application services** coordinate memory, planning, and agent/task use cases.
-3. **Canonical Runtime** coordinates request execution, agent invocation, workflow execution, persistence, shutdown, and recovery.
-4. **Governance services** validate plans, resolve registered tools/capabilities, enforce policy and authorization, and validate owner approvals.
-5. **Infrastructure adapters** provide persistence, model-provider access, local workspace operations, and event storage.
-6. **Clients** display server-owned state; they do not become a second privileged execution engine.
-
-A typical governed task follows this path:
-
-~~~text
-Client → HTTP/CLI adapter → Runtime → plan validation
-       → capability/policy authorization → approval when required
-       → tool execution → persisted state/events → observed result
-~~~
-
-An HTTP success response means the request was accepted or a response was returned; it does not by itself prove that a downstream action completed successfully.
-
-### Project audit and changes
-
-The Project Builder path includes project discovery, audit results, proposal generation/validation, implementation planning, build-policy gates, workspace modification, command execution, verification, and operation receipts. Read-only audit and proposal are distinct from execution. Project-controlled commands are not automatically trusted, and test execution is not silently enabled by a proposed write.
-
-On supported Linux CI hosts, workspace command execution is tested with OS isolation and resource controls (Bubblewrap, AppArmor, and systemd/cgroup controls). These checks do not establish protection against kernel escapes or prove equivalent OS isolation on every developer device.
+Detailed architecture, governance boundaries, and project-change controls are maintained in the [architecture documentation](docs/architecture/), [product contract](docs/product/ORIENT-PRODUCT-CONTRACT.md), and [threat model](docs/security/THREAT-MODEL.md). The README intentionally keeps this overview short; consult those documents and the implementation for exact contracts.
 
 ## Web application
 

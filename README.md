@@ -18,6 +18,8 @@
 > **Project status:** Pre-release · Active engineering · Local-first.
 >
 > ORIENT is not a hosted SaaS, a production-ready enterprise service, or a finished cross-device personal assistant. The repository describes the implementation that exists today; passing tests prove only the scenarios they exercise.
+>
+> **Public landing page:** [ORIENT on GitHub Pages](https://orient-os.github.io/Orient) — static presentation only.
 
 ## Quick start
 
@@ -95,9 +97,8 @@ Additional runtime limits and persistence tuning options are defined in [src/cor
 
 ORIENT is a local-first personal AI Runtime and Personal OS project, currently in pre-release development.
 
-- **Public landing page:** [orient-os.github.io/Orient](https://orient-os.github.io/Orient) — a static GitHub Pages site.
+- **Landing-page preview:** illustrative/sample content only; it does not start a Runtime server or load an AI model.
 - **Runtime:** runs locally on the user's own device; the public landing page does not host or start it.
-- **Website preview:** illustrative/sample interface content only; it does not start a Runtime server or load an AI model.
 - **Local app:** provides owner, chat, workbench, execution dashboard, memory, and account interfaces when the Runtime is started locally.
 - **Governance:** authorization and owner approval remain enforced by the Runtime, not by hiding browser controls.
 - **Models:** deterministic planning is available without a paid model API; local Ollama is optional.

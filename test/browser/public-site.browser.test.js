@@ -9,7 +9,7 @@ const { after, before, test } = require('node:test');
 const { chromium } = require('playwright');
 const { build } = require('../../website-public/build.cjs');
 
-const pages = ['', 'product/', 'approvals/', 'privacy/', 'android/', 'install/', 'about/', 'terms/', 'reports/', 'contact/'];
+const pages = ['', 'product/', 'approvals/', 'privacy/', 'android/', 'install/', 'connect/', 'about/', 'terms/', 'reports/', 'contact/'];
 const routes = [...pages, ...pages.map(route => 'ar/' + route)];
 const canonicalBase = new URL(process.env.ORIENT_SITE_URL || 'https://orient-os.is-a.dev/');
 if (!canonicalBase.pathname.endsWith('/')) canonicalBase.pathname += '/';
@@ -67,7 +67,7 @@ after(async () => {
   if (temp) await fs.rm(temp, { recursive: true, force: true });
 });
 
-test('Pages artifact exposes only the twenty public documents, 404 and public assets', async () => {
+test('Pages artifact exposes only the twenty-two public documents, 404 and public assets', async () => {
   const files = (await fs.readdir(artifact, { recursive: true, withFileTypes: true }))
     .filter(entry => entry.isFile())
     .map(entry => path.relative(artifact, path.join(entry.parentPath, entry.name)).split(path.sep).join('/'));
@@ -96,8 +96,10 @@ test('public documents render without JavaScript and all local links resolve und
       assert.ok(await heading.isVisible(), route);
       assert.ok((await tab.locator('main').innerText()).length > 100, route);
       const homepage = route === '' || route === 'ar/';
-      assert.equal(await tab.locator('script').count(), Number(homepage), route);
-      assert.equal(await tab.locator('form').count(), Number(homepage), route);
+      const pairingPage = route === 'connect/' || route === 'ar/connect/';
+      assert.equal(await tab.locator('script').count(), Number(homepage || pairingPage), route);
+      assert.equal(await tab.locator('form').count(), Number(homepage || pairingPage), route);
+      if (pairingPage) assert.ok(await tab.locator('#runtime-connect-button').isDisabled());
       if (homepage) assert.ok(await tab.locator('#request').isDisabled());
       assert.doesNotMatch(await tab.content(), /ORIENT\s+ONE/iu);
       assert.equal(await tab.locator('.bar nav a').count(), pages.length);
@@ -117,6 +119,11 @@ test('public documents render without JavaScript and all local links resolve und
       for (const element of await tab.locator('a[href], link[rel="stylesheet"], link[rel="icon"], link[rel="preload"], img[src], script[src]').all()) {
         const href = await element.getAttribute('href') ?? await element.getAttribute('src');
         const url = new URL(href, address);
+        if (href === 'http://127.0.0.1:8080/runtime/pairing') {
+          assert.match(route, /^(?:ar\/)?connect\/$/);
+          assert.equal(await element.getAttribute('rel'), 'noopener noreferrer');
+          continue;
+        }
         if (url.origin !== new URL(base).origin) {
           assert.equal(url.protocol, 'https:', href);
           external.add(url.href);
@@ -205,7 +212,7 @@ for (const language of ['en', 'ar']) {
     const context = await browser.newContext({ viewport: { width: 390, height: 900 } });
     try {
       const tab = await context.newPage();
-      await tab.goto(base + (ar ? 'ar/' : ''));
+      await tab.goto(base + (ar ? 'ar/' : ''), { waitUntil: 'networkidle' });
       const requests = [];
       tab.on('request', request => requests.push(request.url()));
       let receipt = tab.locator('#receipt');
@@ -285,4 +292,68 @@ test('a single deployment URL sets all publication metadata and the 404 base', a
   } finally {
     await fs.rm(fixture, { recursive: true, force: true });
   }
+});
+
+test('the public Connect page cannot read a disabled Runtime status and shows the neutral message', async t => {
+  const createRuntimeServer = require('../../src/interfaces/http/server');
+  const runtime = createRuntimeServer({ memoryRoutes: {}, agentRoutes: {} });
+  await new Promise((resolve, reject) => runtime.listen(0, '127.0.0.1', resolve).once('error', reject));
+  t.after(() => {
+    runtime.closeAllConnections();
+    return new Promise(resolve => runtime.close(resolve));
+  });
+
+  const runtimeOrigin = 'http://127.0.0.1:' + runtime.address().port;
+  const publicOrigin = 'https://orient.example';
+  const requests = [];
+  runtime.prependListener('request', req => requests.push({ origin: req.headers.origin, url: req.url }));
+
+  const context = await browser.newContext();
+  t.after(() => context.close());
+  await context.route(publicOrigin + '/**', async route => {
+    const pathname = new URL(route.request().url()).pathname;
+    const response = await route.fetch({ url: new URL(pathname, base).href });
+    // Point the public fixture at the ephemeral Runtime port without altering
+    // the browser's native fetch, CORS handling or the Runtime response.
+    if (pathname.endsWith('/connect/') || pathname.endsWith('/browser-runtime-client.js')) {
+      const body = (await response.text()).replaceAll('http://127.0.0.1:8080', runtimeOrigin);
+      await route.fulfill({ response, body });
+      return;
+    }
+    await route.fulfill({ response });
+  });
+
+  const tab = await context.newPage();
+  // Allow loopback for this test origin so a network-permission denial cannot
+  // satisfy an assertion intended to verify the Runtime's CORS policy.
+  const cdp = await context.newCDPSession(tab);
+  const { targetInfo } = await cdp.send('Target.getTargetInfo');
+  for (const name of ['loopback-network', 'local-network-access']) {
+    await cdp.send('Browser.setPermission', {
+      permission: { name }, setting: 'granted', origin: publicOrigin, browserContextId: targetInfo.browserContextId
+    }).catch(error => {
+      if (!/invalid permissiondescriptor name|unknown permission/i.test(error.message)) throw error;
+    });
+  }
+  const diagnostics = [];
+  tab.on('console', message => diagnostics.push(message.text()));
+  tab.setDefaultTimeout(8_000);
+  tab.setDefaultNavigationTimeout(8_000);
+  await tab.goto(publicOrigin + prefix + 'ar/connect/');
+  await tab.locator('#runtime-pairing-code').fill('123456');
+  const [failure] = await Promise.all([
+    tab.waitForEvent('requestfailed', request => request.url().endsWith('/browser-runtime/version')),
+    tab.locator('#runtime-connect-button').click()
+  ]);
+  assert.ok(failure.failure());
+  assert.ok(diagnostics.some(message => message.includes('Access-Control-Allow-Origin')), diagnostics.join('\n'));
+  await tab.waitForFunction(() => document.querySelector('#runtime-connect-status').textContent ===
+    'تعذّر الاتصال. تأكد إن تطبيق ORIENT المحلي شغّال وراجع إذن الاتصال المحلي في إعدادات الموقع، ثم أعد المحاولة.');
+  assert.ok(requests.length, 'The request must reach the Runtime');
+  assert.ok(requests.every(({ origin, url }) => origin === publicOrigin && url === '/browser-runtime/version'));
+
+  await tab.goto(runtimeOrigin + '/runtime/pairing');
+  await tab.waitForFunction(() => document.querySelector('#status').textContent ===
+    'الاقتران من المتصفح مقفول على النسخة دي');
+  assert.equal(await tab.locator('#create-code').isDisabled(), true);
 });

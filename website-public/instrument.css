@@ -142,3 +142,5 @@ dialog p { font-size:.88rem; margin-block-start:.42rem; }
   .document { padding-block-start:1.55rem; }
   .shell { inline-size:calc(100% - 1.5rem); }
 }
+
+#runtime-pairing-code { inline-size:8ch; max-inline-size:100%; padding:.4rem .55rem; border:1px solid #758075; border-radius:.55rem; }

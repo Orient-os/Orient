@@ -50,7 +50,7 @@ function readBoundedFile(fd, maxBytes) {
  * Bootstrap plaintext is returned only once to the caller and is never persisted.
  */
 class OwnerIdentityService {
-  constructor({ stateFile, bootstrapPassword, ownerEmail = process.env.ORIENT_OWNER_EMAIL?.trim() || undefined, sessionTtlMs = 30 * 60 * 1000, maxLoginFailures = 5, loginLockoutMs = 15 * 60 * 1000, now = Date.now } = {}) {
+  constructor({ stateFile, bootstrapPassword, ownerEmail = process.env.ORIENT_OWNER_EMAIL?.trim() || undefined, sessionTtlMs = 30 * 60 * 1000, maxLoginFailures = 5, loginLockoutMs = 15 * 60 * 1000, now = Date.now, onPasswordChanged = null } = {}) {
     if (typeof stateFile !== 'string' || !stateFile) throw new TypeError('stateFile is required');
     if (!Number.isSafeInteger(sessionTtlMs) || sessionTtlMs < 1000 || sessionTtlMs > 86400000) throw new RangeError('Invalid session TTL');
     this.stateFile = path.resolve(stateFile);
@@ -66,6 +66,10 @@ class OwnerIdentityService {
     this.maxLoginFailures = maxLoginFailures;
     this.loginLockoutMs = loginLockoutMs;
     this.now = now;
+    if (onPasswordChanged !== null && typeof onPasswordChanged !== 'function') {
+      throw new TypeError('onPasswordChanged must be a function');
+    }
+    this.onPasswordChanged = onPasswordChanged;
     this.prepareStateDirectory();
     this.sessions = new Map();
     this.createdBootstrap = false;
@@ -543,7 +547,18 @@ class OwnerIdentityService {
     this.sessions = new Map();
     this.loginFailures = new Map();
     const next = { ...this.state, passwordHash: passwordHash(password), mustChangePassword: false, passwordChangedAt: new Date(this.now()).toISOString() };
-    try { this.save(next); } catch (error) { if (!error.committed) { this.sessions = previous; this.loginFailures = previousFailures; } throw error; }
+    try {
+      this.save(next);
+    } catch (error) {
+      if (error.committed) {
+        await this.onPasswordChanged?.();
+      } else {
+        this.sessions = previous;
+        this.loginFailures = previousFailures;
+      }
+      throw error;
+    }
+    await this.onPasswordChanged?.();
     return { ok: true, ...this.createSession(), passwordChangeRequired: false };
   }
 

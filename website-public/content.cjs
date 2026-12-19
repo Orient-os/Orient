@@ -14,7 +14,7 @@ const installCommands = [
 ].join('\n');
 
 const en = {
-  navigation: { home: 'Home', product: 'Product', approvals: 'Approvals', android: 'Android', about: 'About', install: 'Guide', contact: 'Contact', reports: 'Reports', privacy: 'Privacy', terms: 'Terms' },
+  navigation: { home: 'Home', product: 'Product', approvals: 'Approvals', android: 'Android', about: 'About', install: 'Guide', connect: 'Connect', contact: 'Contact', reports: 'Reports', privacy: 'Privacy', terms: 'Terms' },
   labels: { nav: 'Main navigation', footer: 'Other pages', skip: 'Skip to content', contributors: 'Built by ORIENT contributors' },
   home: {
     title: 'Your AI, on your machine. The call is yours.',
@@ -50,6 +50,17 @@ const en = {
     title: 'About ORIENT',
     description: 'A personal AI runtime built in the open by ORIENT contributors.'
   },
+  connect: {
+    title: 'Connect your device',
+    description: 'Connect the website to the ORIENT Runtime running on this device.',
+    permission: 'Chrome may ask for permission to connect to this device (loopback). This is expected.',
+    install: 'Install and start the local Runtime',
+    localPairing: 'Open the local pairing screen and generate a one-time code',
+    approve: 'Enter the code below, then approve the browser in the local pairing screen.',
+    code: 'Six-digit pairing code',
+    disconnect: 'Disconnect',
+    noScript: 'Enable JavaScript to connect to the Runtime.'
+  },
   install: {
     title: 'Install ORIENT locally',
     description: 'Run the development version on your own machine with Node.js 22 or later and npm.',
@@ -79,7 +90,7 @@ const en = {
 };
 
 const ar = {
-  navigation: { home: 'الرئيسية', product: 'المنتج', approvals: 'الموافقات', android: 'أندرويد', about: 'عن المشروع', install: 'الدليل', contact: 'التواصل', reports: 'البلاغات', privacy: 'الخصوصية', terms: 'شروط الاستخدام' },
+  navigation: { home: 'الرئيسية', product: 'المنتج', approvals: 'الموافقات', android: 'أندرويد', about: 'عن المشروع', install: 'الدليل', connect: 'وصّل جهازك', contact: 'التواصل', reports: 'البلاغات', privacy: 'الخصوصية', terms: 'شروط الاستخدام' },
   labels: { nav: 'التنقل الرئيسي', footer: 'صفحات أخرى', skip: 'انتقل إلى المحتوى', contributors: 'تطوير مساهمي ORIENT' },
   home: {
     title: 'الوكيل على جهازك. والقرار لك.',
@@ -114,6 +125,17 @@ const ar = {
   about: {
     title: 'عن ORIENT',
     description: 'بيئة تشغيل شخصية للذكاء الاصطناعي يطوّرها مساهمو ORIENT بصورة علنية.'
+  },
+  connect: {
+    title: 'وصّل جهازك',
+    description: 'اتصل بنواة تشغيل ORIENT على الجهاز اللي بتستخدمه دلوقتي.',
+    permission: 'ممكن يطلب Chrome إذن الاتصال المحلي بالجهاز. ده طبيعي.',
+    install: 'ثبّت نواة التشغيل وشغّلها',
+    localPairing: 'افتح شاشة الاقتران المحلية واعمل رمز لمرة واحدة',
+    approve: 'اكتب الرمز، وبعدها وافق على المتصفح من شاشة الاقتران المحلية.',
+    code: 'رمز الاقتران من ستة أرقام',
+    disconnect: 'افصل الجهاز',
+    noScript: 'فعّل JavaScript للاتصال بنواة التشغيل.'
   },
   install: {
     title: 'ثبّت ORIENT على جهازك',

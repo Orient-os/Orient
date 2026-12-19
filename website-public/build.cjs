@@ -6,7 +6,7 @@ const { content, repository, installCommands } = require('./content.cjs');
 const { renderHome } = require('./home.cjs');
 
 const defaultSiteUrl = 'https://orient-os.is-a.dev/';
-const pages = ['home', 'product', 'approvals', 'privacy', 'android', 'install', 'about', 'terms', 'reports', 'contact'];
+const pages = ['home', 'product', 'approvals', 'privacy', 'android', 'install', 'connect', 'about', 'terms', 'reports', 'contact'];
 const assets = [
   'orient-logo.svg', 'social.png', 'workbench-audit.webp', 'workbench-recording.mp4',
   'instrument-sans.woff2', 'instrument-sans-OFL.txt',
@@ -46,6 +46,25 @@ function render(language, page, siteUrl) {
 
   if (page === 'home') {
     main = renderHome(language, info, relative, prefix, escape);
+  } else if (page === 'connect') {
+    main = `<article class="document">
+  <header><h1>${escape(info.title)}</h1><p class="lead">${escape(info.description)}</p></header>
+  <section>
+    <p>${escape(info.permission)}</p>
+    <ol><li><a href="${relative('install')}">${escape(info.install)}</a></li>
+      <li><a href="http://127.0.0.1:8080/runtime/pairing" target="_blank" rel="noopener noreferrer">${escape(info.localPairing)}</a></li>
+      <li>${escape(info.approve)}</li></ol>
+    <form id="runtime-connect-form" class="actions">
+      <label for="runtime-pairing-code">${escape(info.code)}</label>
+      <input id="runtime-pairing-code" type="text" inputmode="numeric" dir="ltr"
+        pattern="[0-9]{6}" maxlength="6" autocomplete="off" required>
+      <button class="primary" id="runtime-connect-button" type="submit" disabled>${escape(info.title)}</button>
+      <button id="runtime-disconnect-button" type="button" hidden>${escape(info.disconnect)}</button>
+    </form>
+    <p id="runtime-connect-status" role="status" aria-live="polite"></p>
+    <noscript><p>${escape(info.noScript)}</p></noscript>
+  </section>
+</article>`;
   } else {
     const sections = page === 'install'
       ? `<section><h2>${info.setup}</h2><p>${info.instructions}</p>
@@ -73,6 +92,8 @@ function render(language, page, siteUrl) {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#ffffff">
+  ${page === 'connect' ? `<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src http://127.0.0.1:8080; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">` : ''}
   <meta name="description" content="${escape(info.description)}">
   <title>${escape(title)}</title>
   <link rel="canonical" href="${canonical(language, page)}">
@@ -92,6 +113,7 @@ function render(language, page, siteUrl) {
   ${preload}
   <link rel="stylesheet" href="${prefix}assets/instrument.css">
   ${page === 'home' ? `<script defer src="${prefix}assets/demo.js"></script>` : ''}
+  ${page === 'connect' ? `<script defer src="${prefix}assets/browser-runtime-client.js"></script>` : ''}
 </head>
 <body>
   <a class="skip" href="#content">${labels.skip}</a>
@@ -170,7 +192,7 @@ function build(output, deploymentUrl = process.env.ORIENT_SITE_URL || defaultSit
   for (const file of assets) {
     fs.copyFileSync(path.join(__dirname, 'assets', file), path.join(assetOutput, file));
   }
-  for (const name of ['instrument.css', 'demo.js']) {
+  for (const name of ['instrument.css', 'demo.js', 'browser-runtime-client.js']) {
     fs.copyFileSync(path.join(__dirname, name), path.join(assetOutput, name));
   }
   fs.writeFileSync(path.join(output, '404.html'), renderNotFound(siteUrl));

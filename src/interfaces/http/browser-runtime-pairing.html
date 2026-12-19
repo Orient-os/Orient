@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>ORIENT · اقتران المتصفح</title>
+<style>
+:root{color-scheme:dark;--bg:#080c13;--panel:#121a27;--line:#2a394e;--text:#edf4ff;--muted:#a0afc4;--blue:#8ab4ff;--red:#ff9292;--amber:#ffd27a}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.7 system-ui,sans-serif}.wrap{max-width:850px;margin:auto;padding:28px 18px}.card{border:1px solid var(--line);border-radius:14px;background:var(--panel);padding:18px;margin:14px 0}.muted{color:var(--muted)}.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.btn{border:1px solid #3d5f91;background:#203b60;color:white;border-radius:9px;padding:9px 14px;font:inherit;cursor:pointer}.btn.danger{background:#55272d;border-color:#8a414b}.code{font-size:32px;letter-spacing:.2em;direction:ltr;display:inline-block;padding:8px 14px;background:#080e18;border:1px dashed var(--blue);border-radius:10px}.status{color:var(--amber);min-height:1.5em}.item{border-top:1px solid var(--line);padding:12px 0}.item:first-child{border-top:0}.error{color:var(--red)}
+</style>
+</head>
+<body>
+<main class="wrap">
+  <h1>إدارة اقتران المتصفح</h1>
+  <p class="muted">سجّل الدخول محليًا <a href="/auth">بحساب مستخدم</a> أو <a href="/auth?mode=owner">بحساب المالك</a>، وبعدها ارجع للصفحة دي. كل حساب يوافق على اقترانه بنفسه.</p>
+  <p class="muted">تتم الموافقة من هذا الجهاز فقط. لا توافق على طلب لا تعرفه. الأكواد أحادية الاستخدام وتنتهي تلقائيًا.</p>
+  <section class="card">
+    <h2>إنشاء كود اقتران</h2>
+    <p class="muted">اعرض الكود ثم أدخله في موقع ORIENT. لا تشاركه مع أي شخص.</p>
+    <div class="row"><button id="create-code" class="btn" type="button" disabled>إنشاء كود جديد</button><strong id="pairing-code" class="code" aria-live="polite">— — — — — —</strong></div>
+    <p id="code-expiry" class="muted"></p>
+    <p id="status" class="status" role="status" aria-live="polite"></p>
+  </section>
+  <section class="card">
+    <h2>طلبات تنتظر موافقتك</h2>
+    <div id="pending" class="muted">لا توجد طلبات معلقة.</div>
+  </section>
+  <section class="card">
+    <h2>المتصفحات المقترنة</h2>
+    <div id="sessions" class="muted">لا توجد جلسات نشطة.</div>
+  </section>
+</main>
+<script src="/runtime-pairing.js" defer></script>
+</body>
+</html>

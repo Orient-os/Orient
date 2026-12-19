@@ -14,6 +14,10 @@
     ' أنشئ كودًا جديدًا وأعد المحاولة.'
   ];
   const pairingErrors = new Map([
+    ['BROWSER_GATEWAY_UNAVAILABLE', [
+      'Browser pairing is disabled on this Runtime.',
+      'الاقتران من المتصفح مقفول على النسخة دي'
+    ]],
     ['LOCAL_RUNTIME_HTTPS_REQUIRED', [
       'Open the ORIENT website over HTTPS to connect.',
       'افتح موقع ORIENT عبر HTTPS عشان تتصل.'
@@ -57,8 +61,8 @@
 
   function showPairingFailure(error) {
     const [english, arabic] = error instanceof NetworkFailure
-      ? ['Could not connect. Open the local ORIENT app for details, then try again.',
-        'تعذّر الاتصال. افتح تطبيق ORIENT المحلي للتفاصيل، ثم أعد المحاولة.']
+      ? ['Could not connect. Check that the local ORIENT app is running and review local network access in site settings, then try again.',
+        'تعذّر الاتصال. تأكد إن تطبيق ORIENT المحلي شغّال وراجع إذن الاتصال المحلي في إعدادات الموقع، ثم أعد المحاولة.']
       : pairingErrors.get(error.message) || ['Could not complete the request. Try again.',
         'تعذّر إكمال الطلب. أعد المحاولة.'];
     show(english, true, arabic);
@@ -159,8 +163,9 @@
     try {
       if (token) await call('/browser-runtime/session', { method: 'DELETE', token });
       show('Disconnected. The browser session has been revoked.', false, 'تم قطع الاتصال وإلغاء جلسة المتصفح.');
-    } catch (error) {
-      showPairingFailure(error);
+    } catch {
+      show('Disconnected in this tab. Close the session from the local Runtime.',
+        true, 'تم قطع الاتصال في الصفحة. أغلق الجلسة من نواة التشغيل المحلية.');
     }
   });
 

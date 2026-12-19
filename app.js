@@ -149,6 +149,14 @@ const createServer =
 const BrowserRuntimeGateway = require('./src/interfaces/http/browser-runtime-gateway');
 const { parseBrowserRuntimeOrigin } = require('./src/interfaces/http/browser-runtime-origin-policy');
 
+const browserRuntimeOrigin = parseBrowserRuntimeOrigin(process.env.ORIENT_BROWSER_RUNTIME_ORIGIN);
+if (browserRuntimeOrigin && ((process.env.HOST ?? '127.0.0.1') !== '127.0.0.1' || config.port !== 8080)) {
+  throw new Error('Browser Runtime pairing requires HOST=127.0.0.1 and PORT=8080');
+}
+const browserRuntimeGateway = browserRuntimeOrigin
+  ? new BrowserRuntimeGateway({ allowedOrigin: browserRuntimeOrigin })
+  : null;
+
 // Resolve owner storage and acquire the shared process barrier before any
 // persistence adapter, journal recovery, repository migration, or owner store.
 const { resolveOwnerDataRoot } = require('./src/core/config/owner-data-root');
@@ -234,19 +242,12 @@ const ownerIdentityService = new OwnerIdentityService({
   // public accounts are migrated in place rather than silently abandoned.
   stateFile: require('path').join(websiteDataDir, 'owner.json'),
   bootstrapPassword: ownerBootstrapPassword,
-  ownerEmail
+  ownerEmail,
+  onPasswordChanged: () => revokePairedAccount('owner', 'owner')
 });
 const ownerAuthService = new OwnerIdentityRuntimeAdapter({ identity: ownerIdentityService });
-const browserRuntimeOrigin = parseBrowserRuntimeOrigin(process.env.ORIENT_BROWSER_RUNTIME_ORIGIN);
-if (browserRuntimeOrigin && (config.host !== '127.0.0.1' || config.port !== 8080)) {
-  throw new Error('Browser Runtime pairing requires HOST=127.0.0.1 and PORT=8080');
-}
-const browserRuntimeGateway = browserRuntimeOrigin
-  ? new BrowserRuntimeGateway({ allowedOrigin: browserRuntimeOrigin })
-  : null;
-
 const website = createOwnerServer({
-  onUserPairingRevoked: userId => browserRuntimeGateway?.revokeUser(config.defaultTenantId, userId),
+  onUserPairingRevoked: userId => revokePairedAccount('user', userId),
   dataDir: websiteDataDir,
   identity: ownerAuthService,
   activityAudit: ownerActivityRepository,
@@ -274,6 +275,15 @@ const actionAudit = new ActionAuditLedger(ActionAuditLedger.runtimeFile({
   projectRoot: __dirname,
   ownerDataRoot: websiteDataDir
 }));
+async function revokePairedAccount(role, userId) {
+  if (!browserRuntimeGateway?.revokeAccount(config.defaultTenantId, role, userId)) return;
+  try {
+    await actionAudit.record({ type: 'action.succeeded', tool: 'browser-runtime.session-revoked' });
+  } catch {
+    logger.error('Browser Runtime revocation audit failed', { code: 'ACTION_AUDIT_UNAVAILABLE' });
+  }
+}
+
 const toolRegistry =
   new ToolRegistry({ actionAudit });
 

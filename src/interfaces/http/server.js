@@ -233,9 +233,11 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
           sendJson(res, 405, { ok: false, code: 'BROWSER_LOCAL_METHOD_REJECTED' });
           return;
         }
+        // Read the bounded request before authenticating so password rotation
+        // can invalidate a cookie while its request body is still arriving.
+        const rawBody = isContext ? null : await readBody(req, 4096);
         const localOwner = ownerAuth?.enabled ? ownerAuth.authenticate(ownerCookie) : null;
-        const localUser = localOwner ? null : userSession ||
-          (typeof userSessionResolver === 'function' ? userSessionResolver(req) : null);
+        const localUser = !localOwner && typeof userSessionResolver === 'function' ? userSessionResolver(req) : null;
         const localSession = localOwner || localUser;
         if (!localSession) {
           authenticationOutcome = 'unauthenticated';
@@ -266,7 +268,6 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
           role: localOwner ? 'owner' : 'user',
           sessionId: localSession.sessionId
         });
-        const rawBody = await readBody(req, 4096);
         let payload;
         try { payload = JSON.parse(rawBody || '{}'); }
         catch { sendJson(res, 400, { ok: false, code: 'INVALID_JSON' }); return; }
@@ -297,7 +298,9 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
           return;
         }
         if (requestUrl.pathname === '/browser-runtime/local/revoke') {
-          sendJson(res, 200, { ok: true, revoked: browserRuntimeGateway.revokeSession(payload?.sessionId, principal) });
+          const revoked = browserRuntimeGateway.revokeSession(payload?.sessionId, principal);
+          if (revoked) await recordBrowserAction('action.succeeded', 'browser-runtime.session-revoked');
+          sendJson(res, 200, { ok: true, revoked });
           return;
         }
         sendJson(res, 404, { ok: false, code: 'BROWSER_LOCAL_ROUTE_NOT_FOUND' });
@@ -397,7 +400,9 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
             return;
           }
           if (req.method === 'DELETE') {
-            sendJson(res, 200, { ok: true, revoked: browserRuntimeGateway.revokeSession(session.sessionId, session.principal) }, corsHeaders);
+            const revoked = browserRuntimeGateway.revokeSession(session.sessionId, session.principal);
+            if (revoked) await recordBrowserAction('action.succeeded', 'browser-runtime.session-revoked');
+            sendJson(res, 200, { ok: true, revoked }, corsHeaders);
             return;
           }
           sendJson(res, 200, {

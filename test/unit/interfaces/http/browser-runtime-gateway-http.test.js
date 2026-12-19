@@ -3,6 +3,17 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const OwnerIdentityService = require('../../../../src/core/security/owner-identity-service');
+const OwnerIdentityRuntimeAdapter = require('../../../../src/core/security/owner-identity-runtime-adapter');
+const { createOwnerServer } = require('../../../../server');
+
+// This HTTP fixture owns its temporary directory and exercises the identity
+// lifecycle independently of host UID mapping. Storage safety has its own tests.
+class FixtureOwnerIdentity extends OwnerIdentityService {
+  prepareStateDirectory() {}
+}
 const createServer = require('../../../../src/interfaces/http/server');
 const BrowserRuntimeGateway = require('../../../../src/interfaces/http/browser-runtime-gateway');
 const OwnerAuthService = require('../../../../src/core/security/owner-auth-service');
@@ -28,10 +39,31 @@ async function fixture(t, options = {}) {
     sessionTtlMs: options.sessionTtlMs || 60_000,
     now: () => now
   });
+  let ownerAuth = new OwnerAuthService({ password: OWNER_PASSWORD });
+  let websiteHandler;
+  let ownerPassword = OWNER_PASSWORD;
+  if (options.persistedOwner) {
+    const dataDir = fs.mkdtempSync(path.join(__dirname, '.orient-pairing-owner-'));
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const identity = new FixtureOwnerIdentity({
+      stateFile: path.join(dataDir, 'owner.json'),
+      bootstrapPassword: OWNER_PASSWORD,
+      onPasswordChanged: () => gateway.revokeAccount('local', 'owner', 'owner')
+    });
+    ownerAuth = new OwnerIdentityRuntimeAdapter({ identity });
+    websiteHandler = createOwnerServer({ identity: ownerAuth, dataDir, log() {} }).handler;
+    const bootstrap = await ownerAuth.login({ password: OWNER_PASSWORD });
+    ownerPassword = 'phase-a-permanent-owner-fixture';
+    const changed = await ownerAuth.changePassword({
+      token: bootstrap.token, password: ownerPassword, confirmPassword: ownerPassword
+    });
+    assert.equal(changed.ok, true);
+  }
   const server = createServer({
     memoryRoutes: {},
     agentRoutes: {},
-    ownerAuth: new OwnerAuthService({ password: OWNER_PASSWORD }),
+    ownerAuth,
+    websiteHandler,
     userSessionResolver(req) {
       if (req.headers.cookie === 'orient_user_session=user-a') {
         return { userId: 'user-a', sessionId: 'user-a-session', csrfToken: USER_A_CSRF };
@@ -53,7 +85,7 @@ async function fixture(t, options = {}) {
   const base = 'http://127.0.0.1:' + server.address().port;
   t.after(() => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
   const login = await request(base, '/owner/login', {
-    method: 'POST', headers: localHeaders(base), body: json({ password: OWNER_PASSWORD })
+    method: 'POST', headers: localHeaders(base), body: json({ password: ownerPassword })
   });
   assert.equal(login.status, 200);
   const ownerHeaders = {
@@ -534,10 +566,62 @@ test('account revocation invalidates user codes, pending pairings and active ses
   const { token } = gateway.pollPairing({ requestId, origin: WEBSITE_ORIGIN, apiVersion: 1 });
   const pending = pairingRequest();
   const { code } = gateway.createChallenge(user);
-  gateway.revokeUser('local', user.userId);
+  gateway.revokeAccount('local', 'user', user.userId);
   assert.equal(gateway.authenticate(token), null);
   assert.throws(() => gateway.approvePairing(pending.requestId, user), { code: 'BROWSER_PAIRING_EXPIRED' });
   assert.throws(() => gateway.requestPairing({ code, origin: WEBSITE_ORIGIN, apiVersion: 1 }), {
     code: 'BROWSER_PAIRING_CODE_INVALID'
   });
+});
+
+for (const route of ['/owner/password', '/api/owner/password']) {
+  test(`successful password change through ${route} revokes paired owner sessions only`, async t => {
+    const context = await fixture(t, { persistedOwner: true });
+    const { base, gateway, ownerHeaders } = context;
+    const token = await pairedSession(context);
+    const user = createPersistencePrincipal({ tenantId: 'local', userId: 'other-user', role: 'user', sessionId: 'user-login' });
+    const { code } = gateway.createChallenge(user);
+    const { requestId } = gateway.requestPairing({ code, origin: WEBSITE_ORIGIN, apiVersion: 1 });
+    gateway.approvePairing(requestId, user);
+    const userSession = gateway.pollPairing({ requestId, origin: WEBSITE_ORIGIN, apiVersion: 1 });
+    const status = token => request(base, '/browser-runtime/session', {
+      headers: { Origin: WEBSITE_ORIGIN, Authorization: 'Bearer ' + token, 'X-ORIENT-API-Version': '1' }
+    });
+    assert.equal((await status(token)).status, 200);
+    const newPassword = 'phase-a-rotated-owner-fixture';
+    const invalid = await request(base, route, {
+      method: 'POST', headers: ownerHeaders, body: json({ password: newPassword, confirmPassword: 'different' })
+    });
+    assert.equal(invalid.status, 400);
+    assert.equal((await status(token)).status, 200);
+    const changed = await request(base, route, {
+      method: 'POST', headers: ownerHeaders, body: json({ password: newPassword, confirmPassword: newPassword })
+    });
+    assert.equal(changed.status, 200);
+    assert.equal((await status(token)).status, 401);
+    assert.equal((await status(userSession.token)).body.session.role, 'user');
+  });
+}
+
+test('successful browser and local revocations enter the action ledger without session credentials', async t => {
+  const context = await fixture(t);
+  const { base, gateway, ownerHeaders, actionEvents } = context;
+  const localToken = await pairedSession(context);
+  const { sessionId } = gateway.authenticate(localToken);
+  const local = await request(base, '/browser-runtime/local/revoke', {
+    method: 'POST', headers: ownerHeaders, body: json({ sessionId })
+  });
+  assert.equal(local.body.revoked, true);
+  const browserToken = await pairedSession(context);
+  const browser = await request(base, '/browser-runtime/session', {
+    method: 'DELETE',
+    headers: { Origin: WEBSITE_ORIGIN, Authorization: 'Bearer ' + browserToken, 'X-ORIENT-API-Version': '1' }
+  });
+  assert.equal(browser.body.revoked, true);
+  const revocations = actionEvents.filter(event => event.tool === 'browser-runtime.session-revoked');
+  assert.equal(revocations.length, 2);
+  assert.ok(revocations.every(event => event.type === 'action.succeeded'));
+  for (const secret of [localToken, browserToken, sessionId]) {
+    assert.equal(JSON.stringify(revocations).includes(secret), false);
+  }
 });

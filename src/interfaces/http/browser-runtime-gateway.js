@@ -236,20 +236,25 @@ class BrowserRuntimeGateway {
     return true;
   }
 
-  revokeUser(tenantId, userId) {
-    const belongsToUser = ({ principal }) => principal.role === 'user' &&
+  revokeAccount(tenantId, role, userId) {
+    const belongsToAccount = ({ principal }) => principal.role === role &&
       principal.tenantId === tenantId && principal.userId === userId;
+    let revoked = 0;
     for (const [key, challenge] of this.challenges) {
-      if (belongsToUser(challenge)) this.challenges.delete(key);
+      if (belongsToAccount(challenge)) this.challenges.delete(key);
     }
     for (const [id, pairing] of this.pairings) {
-      if (belongsToUser(pairing)) this.#discardPairing(id, pairing);
+      if (!belongsToAccount(pairing)) continue;
+      if (this.sessions.has(pairing.sessionId)) revoked++;
+      this.#discardPairing(id, pairing);
     }
     for (const [id, session] of this.sessions) {
-      if (belongsToUser(session)) this.#removeSession(id);
+      if (!belongsToAccount(session)) continue;
+      this.#removeSession(id);
+      revoked++;
     }
+    return revoked;
   }
-
 }
 
 module.exports = BrowserRuntimeGateway;

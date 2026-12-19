@@ -342,7 +342,7 @@ function createOwnerServer(options = {}) {
         try { persistUsers(nextUsers); }
         catch { return sendJson(res, 500, { error: 'تعذر حفظ كلمة المرور بأمان.' }); }
         attempts.delete(ip);
-        options.onUserPairingRevoked?.(currentUser.id);
+        await options.onUserPairingRevoked?.(currentUser.id);
         for (const [token, activeSession] of userSessions) {
           if (activeSession.userId === currentUser.id) userSessions.delete(token);
         }
@@ -378,7 +378,7 @@ function createOwnerServer(options = {}) {
       try { persistUsers(nextUsers); }
       catch { return sendJson(res, 500, { error: 'Could not safely save the account status.' }); }
       if (body.disabled) {
-        options.onUserPairingRevoked?.(userId);
+        await options.onUserPairingRevoked?.(userId);
         for (const [token, userSession] of userSessions) {
           if (userSession.userId === userId) userSessions.delete(token);
         }
@@ -435,7 +435,7 @@ function createOwnerServer(options = {}) {
         try { persistUsers(nextUsers); }
         catch { return sendJson(res, 500, { error: 'Could not safely update the account.' }); }
         if (body.disabled) {
-          options.onUserPairingRevoked?.(userId);
+          await options.onUserPairingRevoked?.(userId);
           for (const [token, session] of userSessions) {
             if (session.userId === userId) userSessions.delete(token);
           }

@@ -27,12 +27,14 @@ function isExplicitBrowserOrigin(origin) {
 function parseBrowserRuntimeOrigin(value) {
   if (value === undefined || value === '') return null;
   const origin = typeof value === 'string' ? value.trim() : value;
+  if (typeof origin === 'string' && /github\.io|is-a\.dev/i.test(origin)) {
+    throw new TypeError('ORIENT_BROWSER_RUNTIME_ORIGIN: github.io and is-a.dev are shared domains. Set the project’s own registered HTTPS domain.');
+  }
   if (!isExplicitBrowserOrigin(origin)) {
     throw new TypeError('ORIENT_BROWSER_RUNTIME_ORIGIN must be one explicit HTTPS origin');
   }
   const hostname = new URL(origin).hostname;
-  if (hostname === 'github.io' || hostname.endsWith('.github.io') ||
-      hostname === 'localhost' || hostname.endsWith('.localhost') ||
+  if (hostname === 'localhost' || hostname.endsWith('.localhost') ||
       net.isIP(hostname.replace(/^\[|\]$/g, '')) || !hostname.includes('.')) {
     throw new TypeError('Browser Runtime pairing requires a dedicated HTTPS domain');
   }

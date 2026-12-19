@@ -98,3 +98,28 @@ test('browser and approval routes require a canonical loopback Host authority', 
     assert.equal(validateLocalRuntimeRequest(request).code, 'BROWSER_HOST_REJECTED');
   }
 });
+
+function startRuntime(origin, host = '127.0.0.1', port = '8080') {
+  const { spawnSync } = require('node:child_process');
+  return spawnSync(process.execPath, [require.resolve('../../../../app.js')], {
+    env: { ...process.env, ORIENT_BROWSER_RUNTIME_ORIGIN: origin, HOST: host, PORT: port },
+    encoding: 'utf8',
+    timeout: 5_000
+  });
+}
+
+test('Runtime startup rejects shared github.io and is-a.dev origins before storage setup', () => {
+  for (const origin of ['https://orient-os.github.io/Orient/', 'https://orient-os.is-a.dev', 'https://is-a.dev']) {
+    const result = startRuntime(origin);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /github\.io and is-a\.dev are shared domains.*registered HTTPS domain/i);
+  }
+});
+
+test('Runtime pairing startup requires literal 127.0.0.1 and fixed port 8080', () => {
+  for (const [host, port] of [['localhost', '8080'], ['127.0.0.1', '8081']]) {
+    const result = startRuntime('https://orient.example', host, port);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /requires HOST=127\.0\.0\.1 and PORT=8080/);
+  }
+});

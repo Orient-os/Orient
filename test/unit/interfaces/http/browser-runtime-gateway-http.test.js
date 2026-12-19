@@ -39,6 +39,7 @@ async function fixture(t, options = {}) {
     sessionTtlMs: options.sessionTtlMs || 60_000,
     now: () => now
   });
+  if (options.missingApiVersion) gateway.apiVersion = null;
   let ownerAuth = new OwnerAuthService({ password: OWNER_PASSWORD });
   let websiteHandler;
   let ownerPassword = OWNER_PASSWORD;
@@ -688,4 +689,18 @@ test('successful browser and local revocations enter the action ledger without s
   for (const secret of [localToken, browserToken, sessionId]) {
     assert.equal(JSON.stringify(revocations).includes(secret), false);
   }
+});
+
+
+test('a missing gateway API version returns 503 only to the configured origin', async t => {
+  const { base } = await fixture(t, { missingApiVersion: true });
+  const url = '/browser-runtime/version';
+  const allowed = await request(base, url, { headers: { Origin: WEBSITE_ORIGIN } });
+  assert.equal(allowed.status, 503);
+  assert.deepEqual(allowed.body, { ok: false, code: 'BROWSER_GATEWAY_UNAVAILABLE' });
+  assert.equal(allowed.headers['access-control-allow-origin'], WEBSITE_ORIGIN);
+
+  const foreign = await request(base, url, { headers: { Origin: 'https://other.example' } });
+  assert.equal(foreign.status, 403);
+  assert.equal(foreign.headers['access-control-allow-origin'], undefined);
 });

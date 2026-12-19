@@ -313,6 +313,10 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
           return;
         }
         const corsHeaders = { 'Access-Control-Allow-Origin': browserPolicy.origin, Vary: 'Origin' };
+        if (browserRuntimeGateway?.apiVersion == null) {
+          sendJson(res, 503, { ok: false, code: 'BROWSER_GATEWAY_UNAVAILABLE' }, corsHeaders);
+          return;
+        }
         if (req.method === 'OPTIONS') {
           const preflight = browserRuntimePreflight(req, requestUrl.pathname);
           if (!preflight) {

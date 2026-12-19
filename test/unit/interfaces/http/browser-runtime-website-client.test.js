@@ -39,14 +39,14 @@ test('Runtime pairing UI requires local approval and supports session revocation
 });
 
 
-function websiteFixture({ permissions, fetch, protocol = 'https:', lang = 'en' }) {
+function websiteFixture({ permissions, fetch, protocol = 'https:', lang = 'en', code = '123456' }) {
   let submit;
   const connectButton = { disabled: false, hidden: false, dataset: {} };
   const disconnectButton = { hidden: true, addEventListener() {} };
   const status = { textContent: '', dataset: {}, classList: { toggle() {} } };
   const elements = {
     'runtime-connect-form': { addEventListener(type, handler) { if (type === 'submit') submit = handler; } },
-    'runtime-pairing-code': { value: '123456' },
+    'runtime-pairing-code': { value: code },
     'runtime-connect-button': connectButton,
     'runtime-disconnect-button': disconnectButton,
     'runtime-connect-status': status
@@ -84,7 +84,7 @@ test('denied loopback permission shows a manual retry and stops requests until t
 
   await fixture.submit();
   assert.deepEqual(requests, []);
-  assert.match(fixture.status.textContent, /Open the local ORIENT app for details/i);
+  assert.match(fixture.status.textContent, /browser blocked local access/i);
   assert.match(fixture.connectButton.textContent, /retry connection/i);
   assert.equal(fixture.connectButton.disabled, false);
   assert.equal(fixture.disconnectButton.hidden, true);
@@ -95,54 +95,84 @@ test('denied loopback permission shows a manual retry and stops requests until t
   assert.deepEqual(requests, ['http://127.0.0.1:8080/browser-runtime/version']);
 });
 
-test('the Connect page uses one neutral message for unreachable and unsuccessful responses', async () => {
-  let requests = 0;
-  const fixture = websiteFixture({ async fetch() { requests++; throw new TypeError('Failed to fetch'); } });
-  await fixture.submit();
-  assert.equal(requests, 1);
-  assert.match(fixture.status.textContent, /Open the local ORIENT app for details/i);
-  assert.match(fixture.connectButton.textContent, /retry connection/i);
-  assert.equal(fixture.connectButton.disabled, false);
+const neutralArabic = 'تعذّر الاتصال. افتح تطبيق ORIENT المحلي للتفاصيل، ثم أعد المحاولة.';
 
-  const disabled = websiteFixture({
+test('a network or CORS failure uses the neutral connection message', async () => {
+  const fixture = websiteFixture({
     lang: 'ar',
-    async fetch(url) {
-      assert.equal(new URL(url).pathname, '/browser-runtime/version');
-      return jsonResponse(503, { code: 'BROWSER_GATEWAY_UNAVAILABLE' });
-    }
+    async fetch() { throw new TypeError('Failed to fetch'); }
   });
-  await disabled.submit();
-  assert.equal(disabled.status.textContent, 'تعذّر الاتصال. افتح تطبيق ORIENT المحلي للتفاصيل، ثم أعد المحاولة.');
+  await fixture.submit();
+  assert.equal(fixture.status.textContent, neutralArabic);
+  assert.equal(fixture.connectButton.disabled, false);
 });
 
-test('public browser pairing requires an HTTPS page', async () => {
+test('a missing or malformed code uses validation guidance without making a request', async () => {
+  const requests = [];
+  for (const code of ['', '12345', 'xxxxxx']) {
+    const fixture = websiteFixture({ lang: 'ar', code, async fetch(url) { requests.push(url); } });
+    await fixture.submit();
+    assert.equal(fixture.status.textContent, 'أدخل رمز الاقتران المكوّن من ستة أرقام.');
+  }
+  assert.deepEqual(requests, []);
+});
+
+test('an HTTP page tells the visitor to open HTTPS without making a request', async () => {
   const requests = [];
   const fixture = websiteFixture({
     protocol: 'http:',
-    async fetch(url) { requests.push(url); return jsonResponse(200, { apiVersion: 999 }); }
+    async fetch(url) { requests.push(url); }
   });
   await fixture.submit();
   assert.deepEqual(requests, []);
-  assert.match(fixture.status.textContent, /Open the local ORIENT app for details/i);
+  assert.match(fixture.status.textContent, /open.*HTTPS/i);
 });
 
-test('a declined pairing uses the neutral public message and offers a retry', async () => {
-  const paths = [];
-  const fixture = websiteFixture({
-    async fetch(url) {
-      const path = new URL(url).pathname;
-      paths.push(path);
-      if (path === '/browser-runtime/version') return jsonResponse(200, { apiVersion: 1 });
-      if (path === '/browser-runtime/pair/request') return jsonResponse(202, { requestId: 'request-fixture' });
-      return jsonResponse(403, { code: 'BROWSER_PAIRING_DECLINED' });
-    }
+for (const { label, endpoint, status, code, message } of [
+  { label: 'wrong code', endpoint: 'request', status: 401, code: 'BROWSER_PAIRING_CODE_INVALID', message: 'رمز الاقتران غير صحيح.' },
+  { label: 'declined pairing', endpoint: 'status', status: 403, code: 'BROWSER_PAIRING_DECLINED', message: 'تم رفض الاقتران من التطبيق المحلي.' },
+  { label: 'expired pairing', endpoint: 'status', status: 410, code: 'BROWSER_PAIRING_EXPIRED', message: 'انتهت صلاحية طلب الاقتران.' }
+]) {
+  test(`a readable ${label} response explains the error and asks for a new code`, async () => {
+    const paths = [];
+    const fixture = websiteFixture({
+      lang: 'ar',
+      async fetch(url) {
+        const pathname = new URL(url).pathname;
+        paths.push(pathname);
+        if (pathname.endsWith('/' + endpoint)) return jsonResponse(status, { code });
+        if (pathname.endsWith('/version')) return jsonResponse(200, { apiVersion: 1 });
+        return jsonResponse(202, { requestId: 'request-fixture' });
+      }
+    });
+    await fixture.submit();
+    assert.equal(paths.at(-1), '/browser-runtime/pair/' + endpoint);
+    assert.notEqual(fixture.status.textContent, neutralArabic);
+    assert.equal(fixture.status.textContent, message + ' أنشئ كودًا جديدًا وأعد المحاولة.');
+    assert.equal(fixture.connectButton.textContent, 'إعادة محاولة الاتصال');
+    assert.equal(fixture.disconnectButton.hidden, true);
   });
+}
 
+test('an incompatible version tells the visitor to update the Runtime', async () => {
+  for (const versionResponse of [
+    jsonResponse(200, { apiVersion: 999 }),
+    jsonResponse(426, { code: 'BROWSER_VERSION_INCOMPATIBLE' })
+  ]) {
+    const paths = [];
+    const fixture = websiteFixture({
+      async fetch(url) { paths.push(new URL(url).pathname); return versionResponse; }
+    });
+    await fixture.submit();
+    assert.deepEqual(paths, ['/browser-runtime/version']);
+    assert.match(fixture.status.textContent, /incompatible.*update.*Runtime/i);
+  }
+});
+
+test('an unrecognized readable Runtime error does not use the network message', async () => {
+  const fixture = websiteFixture({ lang: 'ar', async fetch() { return jsonResponse(429, { code: 'BROWSER_PAIRING_RATE_LIMITED' }); } });
   await fixture.submit();
-  assert.deepEqual(paths, ['/browser-runtime/version', '/browser-runtime/pair/request', '/browser-runtime/pair/status']);
-  assert.match(fixture.status.textContent, /Open the local ORIENT app for details/i);
-  assert.match(fixture.connectButton.textContent, /retry connection/i);
-  assert.equal(fixture.disconnectButton.hidden, true);
+  assert.equal(fixture.status.textContent, 'تعذّر إكمال الطلب. أعد المحاولة.');
 });
 
 test('the local Runtime pairing screen gives the user a decline action', () => {

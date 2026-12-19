@@ -9,6 +9,38 @@
   if (!form || !codeInput || !connectButton || !disconnectButton || !status) return;
 
   const API_VERSION = 1;
+  const newCode = [
+    ' Generate a new code and try again.',
+    ' أنشئ كودًا جديدًا وأعد المحاولة.'
+  ];
+  const pairingErrors = new Map([
+    ['LOCAL_RUNTIME_HTTPS_REQUIRED', [
+      'Open the ORIENT website over HTTPS to connect.',
+      'افتح موقع ORIENT عبر HTTPS عشان تتصل.'
+    ]],
+    ['LOCAL_NETWORK_PERMISSION_DENIED', [
+      'The browser blocked local access. Allow loopback access in site settings and try again.',
+      'المتصفح منع الاتصال المحلي. اسمح بالوصول للجهاز من إعدادات الموقع وأعد المحاولة.'
+    ]],
+    ['BROWSER_PAIRING_CODE_INVALID', [
+      'The pairing code is incorrect.' + newCode[0],
+      'رمز الاقتران غير صحيح.' + newCode[1]
+    ]],
+    ['BROWSER_PAIRING_DECLINED', [
+      'Pairing was declined in the local app.' + newCode[0],
+      'تم رفض الاقتران من التطبيق المحلي.' + newCode[1]
+    ]],
+    ['BROWSER_PAIRING_EXPIRED', [
+      'The pairing request has expired.' + newCode[0],
+      'انتهت صلاحية طلب الاقتران.' + newCode[1]
+    ]],
+    ['BROWSER_VERSION_INCOMPATIBLE', [
+      'Incompatible version. Update the local ORIENT Runtime and try again.',
+      'الإصدار غير متوافق. حدّث تطبيق ORIENT المحلي وأعد المحاولة.'
+    ]]
+  ]);
+  class NetworkFailure extends Error {}
+
   let sessionToken = null;
   const runtimeBase = 'http://127.0.0.1:8080';
 
@@ -23,9 +55,13 @@
     status.classList.toggle('error', error);
   }
 
-  function showConnectionFailure() {
-    show('Could not connect. Open the local ORIENT app for details, then try again.',
-      true, 'تعذّر الاتصال. افتح تطبيق ORIENT المحلي للتفاصيل، ثم أعد المحاولة.');
+  function showPairingFailure(error) {
+    const [english, arabic] = error instanceof NetworkFailure
+      ? ['Could not connect. Open the local ORIENT app for details, then try again.',
+        'تعذّر الاتصال. افتح تطبيق ORIENT المحلي للتفاصيل، ثم أعد المحاولة.']
+      : pairingErrors.get(error.message) || ['Could not complete the request. Try again.',
+        'تعذّر إكمال الطلب. أعد المحاولة.'];
+    show(english, true, arabic);
   }
 
   async function loopbackPermissionDenied() {
@@ -48,12 +84,17 @@
       headers.Authorization = 'Bearer ' + token;
       headers['X-ORIENT-API-Version'] = String(API_VERSION);
     }
-    const response = await fetch(runtimeBase + path, {
-      method, mode: 'cors', credentials: 'omit', cache: 'no-store', redirect: 'error',
-      headers, body: body === undefined ? undefined : JSON.stringify(body)
-    });
+    let response;
+    try {
+      response = await fetch(runtimeBase + path, {
+        method, mode: 'cors', credentials: 'omit', cache: 'no-store', redirect: 'error',
+        headers, body: body === undefined ? undefined : JSON.stringify(body)
+      });
+    } catch (error) {
+      throw new NetworkFailure('The Runtime response was unavailable', { cause: error });
+    }
     const result = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(result.code || 'LOCAL_RUNTIME_REQUEST_FAILED');
+    if (!response.ok) throw new Error(result?.code || 'LOCAL_RUNTIME_REQUEST_FAILED');
     return result;
   }
 
@@ -62,15 +103,18 @@
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (sessionToken || connectButton.disabled) return;
+    if (window.location.protocol !== 'https:') {
+      showPairingFailure(new Error('LOCAL_RUNTIME_HTTPS_REQUIRED'));
+      return;
+    }
     const code = codeInput.value.trim();
     if (!/^\d{6}$/.test(code)) {
-      showConnectionFailure();
+      show('Enter the six-digit pairing code.', true, 'أدخل رمز الاقتران المكوّن من ستة أرقام.');
       return;
     }
     connectButton.disabled = true;
     show('Checking local Runtime compatibility…', false, 'جارٍ التحقق من توافق نواة التشغيل المحلية…');
     try {
-      if (window.location.protocol !== 'https:') throw new Error('LOCAL_RUNTIME_HTTPS_REQUIRED');
       if (await loopbackPermissionDenied()) throw new Error('LOCAL_NETWORK_PERMISSION_DENIED');
       const version = await call('/browser-runtime/version');
       if (version.apiVersion !== API_VERSION) throw new Error('BROWSER_VERSION_INCOMPATIBLE');
@@ -98,10 +142,10 @@
         await wait(1000);
       }
       throw new Error('BROWSER_PAIRING_EXPIRED');
-    } catch {
+    } catch (error) {
       sessionToken = null;
       setText(connectButton, 'Retry connection', 'إعادة محاولة الاتصال');
-      showConnectionFailure();
+      showPairingFailure(error);
     } finally {
       connectButton.disabled = false;
     }
@@ -115,8 +159,8 @@
     try {
       if (token) await call('/browser-runtime/session', { method: 'DELETE', token });
       show('Disconnected. The browser session has been revoked.', false, 'تم قطع الاتصال وإلغاء جلسة المتصفح.');
-    } catch {
-      showConnectionFailure();
+    } catch (error) {
+      showPairingFailure(error);
     }
   });
 

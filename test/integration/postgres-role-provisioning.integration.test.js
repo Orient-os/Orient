@@ -2,12 +2,15 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
 const { Pool } = require('pg');
+const { MIGRATIONS } = require('../../src/infrastructure/persistence/postgres/postgres-database');
+const { migratePostgres } = require('../../scripts/migrate-postgres');
 const { provisionPostgresRoles } = require('../../scripts/provision-postgres-roles');
 
 const enabled = process.env.ORIENT_RUN_ROLE_PROVISIONING_INTEGRATION === '1';
 
-test('PostgreSQL 17 provisions isolated ORIENT roles and transfers owned objects', { skip: !enabled }, async () => {
+test('PostgreSQL 17 provisions isolated ORIENT roles and transfers owned objects', { skip: !enabled }, async t => {
   const pool = new Pool({ connectionString: process.env.DATABASE_URL, application_name: 'orient-role-provisioning-integration-test' });
   try {
     await pool.query('CREATE TABLE IF NOT EXISTS public.executions (execution_id TEXT PRIMARY KEY)');
@@ -76,6 +79,35 @@ test('PostgreSQL 17 provisions isolated ORIENT roles and transfers owned objects
     `);
     assert.equal(runtimePrivileges.rows[0].can_read, false);
     assert.equal(runtimePrivileges.rows[0].can_insert, false);
+
+    await t.test('the restricted migration login initializes an empty database and re-runs without changes', async () => {
+      const databaseName = 'orient_migrate_' + randomUUID().replaceAll('-', '');
+      const migratorPassword = 'migrator-secret-' + randomUUID();
+      const target = new URL(process.env.DATABASE_URL);
+      target.pathname = '/' + databaseName;
+      await pool.query('CREATE DATABASE ' + databaseName);
+      const targetAdmin = new Pool({ connectionString: target.toString() });
+      try {
+        await provisionPostgresRoles({ pool: targetAdmin, migratorPassword, runtimePassword: 'runtime-secret-' + randomUUID() });
+        const migratorUrl = new URL(target);
+        migratorUrl.username = 'orient_migrator';
+        migratorUrl.password = migratorPassword;
+        const env = { ORIENT_MIGRATION_DATABASE_URL: migratorUrl.toString() };
+        await migratePostgres({ env });
+        const before = await targetAdmin.query('SELECT version, applied_at FROM schema_migrations ORDER BY version');
+        assert.deepEqual(before.rows.map(row => row.version), MIGRATIONS.map(migration => migration.version));
+        const ownership = await targetAdmin.query(
+          "SELECT tableowner FROM pg_tables WHERE schemaname = 'public' AND tablename = 'schema_migrations'"
+        );
+        assert.equal(ownership.rows[0].tableowner, 'orient_owner');
+        await migratePostgres({ env });
+        const after = await targetAdmin.query('SELECT version, applied_at FROM schema_migrations ORDER BY version');
+        assert.deepEqual(after.rows, before.rows);
+      } finally {
+        await targetAdmin.end();
+        await pool.query('DROP DATABASE ' + databaseName);
+      }
+    });
   } finally {
     const owned = await pool.query(`
       SELECT c.relname, c.relkind

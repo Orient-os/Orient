@@ -8,9 +8,7 @@ const { PostgresPersistence } = require('../../src/infrastructure/persistence/po
 const { deleteUserData } = require('../../src/infrastructure/data-maintenance/user-data-deletion');
 const { fixture, password } = require('../helpers/user-data-deletion-fixture');
 
-test('PostgreSQL tenant deletion verifies its isolated scope and installation deletion clears the remainder', {
-  skip: !process.env.DATABASE_URL
-}, async t => {
+async function postgresFixture(t) {
   const name = 'orient_deletion_' + randomUUID().replaceAll('-', '');
   const admin = new Pool({ connectionString: process.env.DATABASE_URL });
   let created = false;
@@ -24,6 +22,13 @@ test('PostgreSQL tenant deletion verifies its isolated scope and installation de
   target.pathname = '/' + name;
   const site = fixture(t, 'postgres');
   site.config.databaseUrl = target.toString();
+  return { site, target };
+}
+
+test('PostgreSQL tenant deletion verifies its isolated scope and installation deletion clears the remainder', {
+  skip: !process.env.DATABASE_URL
+}, async t => {
+  const { site, target } = await postgresFixture(t);
   const pool = new Pool({ connectionString: target.toString() });
   try {
     await new PostgresPersistence({ pool }).initialize();
@@ -69,6 +74,7 @@ test('PostgreSQL tenant deletion verifies its isolated scope and installation de
     }
     return query.call(this, statement, ...options);
   });
+  const stderr = t.mock.method(process.stderr, 'write', () => true);
   const remaining = await deleteUserData({
     ...site, scope: { kind: 'all' }, confirmation: 'DELETE:ALL', password
   });
@@ -77,8 +83,38 @@ test('PostgreSQL tenant deletion verifies its isolated scope and installation de
     operation: 'VACUUM ANALYZE', tables: ['idempotency'],
     skipped: [{ table: 'executions', reason: 'vacuum failed' }]
   });
-  assert.doesNotMatch(JSON.stringify(remaining), /private vacuum error fixture/);
+  assert.doesNotMatch(JSON.stringify(remaining), /XX000|private vacuum error fixture/);
+  assert.match(stderr.mock.calls.map(call => call.arguments[0]).join(''), /XX000.*private vacuum error fixture/);
   const final = new Pool({ connectionString: target.toString() });
   try { assert.equal((await final.query('SELECT 1 FROM executions')).rowCount, 0); }
   finally { await final.end(); }
+});
+
+
+test('PostgreSQL maintenance setup errors go to stderr after commit without leaking into the report', {
+  skip: !process.env.DATABASE_URL
+}, async t => {
+  const { site, target } = await postgresFixture(t);
+  const pool = new Pool({ connectionString: target.toString() });
+  try {
+    await new PostgresPersistence({ pool }).initialize();
+    await pool.query('INSERT INTO executions(execution_id,tenant_id,payload,updated_at) VALUES ($1,$2,$3,now())',
+      ['a', 'tenant-a', { executionId: 'a', metadata: { tenantId: 'tenant-a' } }]);
+  } finally { await pool.end(); }
+
+  const query = Client.prototype.query;
+  t.mock.method(Client.prototype, 'query', function (statement, ...options) {
+    if (typeof statement === 'string' && statement.includes("current_setting('server_version_num')")) {
+      return Promise.reject(Object.assign(new Error('private maintenance setup fixture'), { code: 'XX001' }));
+    }
+    return query.call(this, statement, ...options);
+  });
+  const stderr = t.mock.method(process.stderr, 'write', () => true);
+  const result = await deleteUserData({ ...site, scope: { kind: 'all' }, confirmation: 'DELETE:ALL', password });
+  assert.equal(result.verified, true);
+  assert.deepEqual(result.maintenance, {
+    operation: 'VACUUM ANALYZE', tables: [], skipped: [{ table: 'executions', reason: 'maintenance setup failed' }]
+  });
+  assert.doesNotMatch(JSON.stringify(result), /XX001|private maintenance setup fixture/);
+  assert.match(stderr.mock.calls.map(call => call.arguments[0]).join(''), /XX001.*private maintenance setup fixture/);
 });

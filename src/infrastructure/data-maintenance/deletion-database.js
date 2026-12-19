@@ -15,6 +15,21 @@ function skippedMaintenance(operation, tables, reason) {
   return { operation, tables: [], skipped: tables.map(table => ({ table, reason })) };
 }
 
+function reportMaintenanceError(stage, error) {
+  const code = typeof error?.code === 'string' && /^[A-Z0-9_]{1,64}$/.test(error.code)
+    ? error.code : 'UNKNOWN';
+  const message = typeof error?.message === 'string' ? error.message : 'No driver message available';
+  const diagnostic = message
+    .replace(/\bpostgres(?:ql)?:\/\/[^\s'"<>]+/gi, '[redacted database URL]')
+    .replace(/\b(password|passfile|sslkey)\s*=\s*(?:'[^']*'|"[^"]*"|[^\s;,]+)/gi, '$1=[redacted]')
+    .slice(0, 1024);
+  try {
+    process.stderr.write('orient-data: ' + stage + ' [' + code + '] ' + JSON.stringify(diagnostic) + '\n');
+  } catch {
+    // A diagnostic write must not interrupt cleanup after the database commit.
+  }
+}
+
 function parse(value) {
   return readJson(Buffer.from(value ?? '{}'));
 }
@@ -108,7 +123,8 @@ function openSqlite(config, scope) {
           try {
             db.exec('VACUUM');
             result = { operation: 'VACUUM', tables, skipped: [] };
-          } catch {
+          } catch (error) {
+            reportMaintenanceError('SQLite VACUUM', error);
             result = skippedMaintenance('VACUUM', tables, 'vacuum failed');
           }
         }
@@ -183,7 +199,8 @@ async function openPostgres(config, scope) {
           );
           await client.query("SET lock_timeout='2s'");
           permitted = new Set(rows.map(row => row.name));
-        } catch {
+        } catch (error) {
+          reportMaintenanceError('PostgreSQL maintenance setup', error);
           return skippedMaintenance('VACUUM ANALYZE', tables, 'maintenance setup failed');
         }
         const completed = [];
@@ -198,6 +215,7 @@ async function openPostgres(config, scope) {
             await client.query('VACUUM ANALYZE public.' + table);
             completed.push(table);
           } catch (error) {
+            reportMaintenanceError('PostgreSQL VACUUM ANALYZE public.' + table, error);
             const reason = error.code === '42501' ? 'insufficient maintenance privileges' :
               (error.code === '55P03' ? 'table busy' : 'vacuum failed');
             skipped.push({ table, reason });

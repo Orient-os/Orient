@@ -94,7 +94,7 @@ test('installation deletion clears accounts and their activity, preserving the o
   const history = await site.actionAudit.export();
   assert.match(history, /data\.deletion\.started/);
   assert.match(history, /data\.deletion\.completed/);
-  assert.doesNotMatch(history, /old-user|private|example\.test/);
+  assert.doesNotMatch(history, /maintenanceSkipped|old-user|private|example\.test/);
 });
 
 test('an unavailable deletion start audit blocks user-data changes', async t => {
@@ -255,7 +255,7 @@ test('abort can abandon a plan without deleting data even when the audit ledger 
   assert.deepEqual(site.read(site.agentDataDirectory, 'executions.json'), [row]);
 });
 
-test('SQLite deletion completes and reports a failed VACUUM after commitment', async t => {
+function sqliteWithFailedVacuum(t) {
   const { DatabaseSync } = require('node:sqlite');
   const SqlitePersistence = require('../../../src/infrastructure/persistence/sqlite/sqlite-persistence');
   const site = fixture(t, 'sqlite');
@@ -267,21 +267,43 @@ test('SQLite deletion completes and reports a failed VACUUM after commitment', a
   } finally { initial.close(); }
   const exec = DatabaseSync.prototype.exec;
   t.mock.method(DatabaseSync.prototype, 'exec', function (statement) {
-    if (statement === 'VACUUM') throw new Error('private vacuum error fixture');
+    if (statement === 'VACUUM') {
+      throw Object.assign(new Error('private vacuum error fixture'), { code: 'ERR_SQLITE_ERROR' });
+    }
     return exec.call(this, statement);
   });
 
+  return { site, file, DatabaseSync };
+}
+
+test('SQLite deletion writes the VACUUM error code and message to stderr only', async t => {
+  const { site, file, DatabaseSync } = sqliteWithFailedVacuum(t);
+  const stderr = t.mock.method(process.stderr, 'write', () => true);
   const result = await run({ ...site, ...authorize });
   assert.equal(result.verified, true);
   assert.deepEqual(result.maintenance, {
     operation: 'VACUUM', tables: [], skipped: [{ table: 'executions', reason: 'vacuum failed' }]
   });
   assert.equal(fs.existsSync(path.join(site.agentDataDirectory, 'deletion-journal.json')), false);
-  assert.doesNotMatch(JSON.stringify(result), /private vacuum error fixture/);
+  assert.doesNotMatch(JSON.stringify(result), /ERR_SQLITE_ERROR|private vacuum error fixture/);
+  assert.match(stderr.mock.calls.map(call => call.arguments[0]).join(''), /ERR_SQLITE_ERROR.*private vacuum error fixture/);
   assert.match(await site.actionAudit.export(), /data\.deletion\.completed/);
   const verified = new DatabaseSync(file, { readOnly: true });
   try { assert.equal(verified.prepare('SELECT COUNT(*) AS count FROM executions').get().count, 0); }
   finally { verified.close(); }
+});
+
+test('deletion completion persists a maintenance-skipped flag without error details', async t => {
+  const { site } = sqliteWithFailedVacuum(t);
+  const result = await run({ ...site, ...authorize });
+  const ActionAuditLedger = require('../../../src/infrastructure/security/action-audit-ledger');
+  const reopened = new ActionAuditLedger(site.actionAudit.file);
+  const history = await reopened.export();
+  const completion = history.trim().split('\n').map(line => JSON.parse(line))
+    .find(event => event.type === 'data.deletion.completed');
+  assert.equal(completion.actionId, result.operationId);
+  assert.equal(completion.maintenanceSkipped, true);
+  assert.doesNotMatch(history, /ERR_SQLITE_ERROR|private vacuum error fixture/);
 });
 
 test('owner-authenticated abort abandons malformed and oversized journals without touching user data', async t => {
@@ -308,4 +330,49 @@ test('owner-authenticated abort abandons malformed and oversized journals withou
     assert.match(await site.actionAudit.export(), /data\.deletion\.aborted/);
     assert.doesNotThrow(() => runStartupRecoveryGate(site));
   }
+});
+
+async function preparedJournal(site) {
+  const actionAudit = { async record() { throw Object.assign(new Error('fixture interruption'), { code: 'TEST_PAUSED' }); } };
+  await assert.rejects(run({ ...site, ...authorize, actionAudit }), { code: 'TEST_PAUSED' });
+  return path.join(site.agentDataDirectory, 'deletion-journal.json');
+}
+
+test('abort under a different owner data root rejects a valid journal without changing any files', async t => {
+  const site = fixture(t);
+  const other = fixture(t);
+  const { abortUserDataDeletion } = require('../../../src/infrastructure/data-maintenance/user-data-deletion');
+  site.write(site.agentDataDirectory, 'executions.json', [{ executionId: 'a', metadata: { tenantId: 'tenant-a' } }]);
+  other.write(other.ownerDataRoot, 'users.json', [{ id: 'other-account' }]);
+  const journal = await preparedJournal(site);
+  const files = [
+    journal, path.join(site.agentDataDirectory, 'executions.json'), path.join(site.ownerDataRoot, 'owner.json'),
+    path.join(other.ownerDataRoot, 'owner.json'), path.join(other.ownerDataRoot, 'users.json')
+  ];
+  const before = files.map(file => fs.readFileSync(file));
+  await assert.rejects(abortUserDataDeletion({
+    ...site, ownerDataRoot: other.ownerDataRoot, confirmation: 'ABORT:DELETE', password
+  }), { code: 'DATA_DELETE_PLAN_MISMATCH' });
+  assert.deepEqual(files.map(file => fs.readFileSync(file)), before);
+});
+
+test('the runbook covers authenticated abort of a future-version journal with data retained', async t => {
+  const site = fixture(t);
+  const { abortUserDataDeletion } = require('../../../src/infrastructure/data-maintenance/user-data-deletion');
+  const executions = [{ executionId: 'a', metadata: { tenantId: 'tenant-a' } }];
+  site.write(site.agentDataDirectory, 'executions.json', executions);
+  const journal = await preparedJournal(site);
+  site.write(site.agentDataDirectory, path.basename(journal), {
+    ...site.read(site.agentDataDirectory, path.basename(journal)), version: 2
+  });
+  const options = { ...site, confirmation: 'ABORT:DELETE', password };
+  await assert.rejects(abortUserDataDeletion({ ...options, password: 'wrong' }), { code: 'BACKUP_OWNER_PASSWORD_REJECTED' });
+  assert.ok(fs.existsSync(journal));
+  const outcome = await abortUserDataDeletion(options);
+  assert.equal(outcome.journalCorrupt, true);
+  assert.equal(outcome.operationId, null);
+  assert.equal(fs.existsSync(journal), false);
+  assert.deepEqual(site.read(site.agentDataDirectory, 'executions.json'), executions);
+  assert.match(fs.readFileSync(path.join(__dirname, '../../../docs/security/USER-DATA-DELETION.md'), 'utf8'),
+    /future journal version is treated as corrupt.*authenticated .*owner.*abort/i);
 });

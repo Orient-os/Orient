@@ -221,7 +221,11 @@ async function deleteUserData({
       }
       maintenance = await database.commit(journal.tables.filter(table => table.count > 0).map(table => table.name));
     }
-    await ledger.record({ type: 'data.deletion.completed', actionId: journal.id });
+    await ledger.record({
+      type: 'data.deletion.completed',
+      actionId: journal.id,
+      ...(maintenance?.skipped.length ? { maintenanceSkipped: true } : {})
+    });
     writeDurably(journalFile, null);
     return {
       ok: true, operationId: journal.id, scope, verified: true,

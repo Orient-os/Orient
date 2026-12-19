@@ -11,7 +11,7 @@
 </head>
 <body class="o-page o-auth-page">
 <main class="o-auth-stage">
-  <div class="o-otp-frame" id="ownerFrame" hidden>OWNER VERIFICATION<small>ORIENT · تحقق المالك</small></div>
+  <div class="o-otp-frame" id="ownerFrame" hidden>SECURE VERIFICATION<small>ORIENT · تحقق الهوية</small></div>
   <div class="o-ring-wrap">
     <section class="o-ring-card" aria-live="polite">
       <div class="o-auth-inner">
@@ -69,14 +69,14 @@
       </div>
     </section>
   </div>
-  <p class="o-auth-hint" id="hint">تظهر صلاحيات المالك تلقائيًا بعد التحقق من حسابه. الحسابات العادية لا تحصل على صلاحيات إدارية.</p>
+  <p class="o-auth-hint" id="hint">تظهر صلاحيات الإدارة تلقائيًا بعد التحقق من الحساب. الحسابات العادية لا تحصل على صلاحيات إدارية.</p>
   <a class="o-back" href="/">العودة إلى الموقع ←</a>
 </main>
 <script>
 (()=>{const $=id=>document.getElementById(id);let mode='login';
 const ownerMode=new URLSearchParams(location.search).get('mode')==='owner'||location.pathname.startsWith('/owner');
-if(ownerMode){document.body.classList.add('o-otp-page','o-otp-owner');document.body.classList.remove('o-auth-page');$('ownerFrame').hidden=false;$('ownerTiles').hidden=false;document.title='ORIENT — تحقق المالك';}
-function render(){const register=mode==='register';const ownerLogin=ownerMode&&!register;$('identifierLabel').textContent=register?'اسم المستخدم':'البريد الإلكتروني أو اسم المستخدم';$('username').placeholder=register?'اسم المستخدم':'البريد الإلكتروني أو اسم المستخدم';$('switchPrompt').textContent=register?'لديك حساب بالفعل؟':'ليس لديك حساب؟';$('loginTab').hidden=!register;$('registerTab').hidden=register;$('heading').textContent=register?'إنشاء حساب جديد':ownerLogin?'تحقق المالك':'مرحبًا بعودتك';$('intro').textContent=register?'أنشئ حسابًا شخصيًا للبدء في ORIENT':ownerLogin?'أكّد هويتك للوصول إلى أدوات إدارة نسخة ORIENT المحلية.':'سجّل الدخول للمتابعة إلى ORIENT';$('confirmWrap').hidden=!register;$('loginRow').hidden=register;$('confirmPassword').required=register;$('submit').textContent=register?'إنشاء الحساب':'تسجيل الدخول';$('hint').textContent='تظهر صلاحيات المالك تلقائيًا بعد التحقق من حسابه. الحسابات العادية لا تحصل على صلاحيات إدارية.';$('message').className='o-message';$('message').textContent=''}
+if(ownerMode){document.body.classList.add('o-otp-page','o-otp-owner');document.body.classList.remove('o-auth-page');$('ownerFrame').hidden=false;$('ownerTiles').hidden=false;document.title='ORIENT — تحقق الهوية';}
+function render(){const register=mode==='register';const ownerLogin=ownerMode&&!register;$('identifierLabel').textContent=register?'اسم المستخدم':'البريد الإلكتروني أو اسم المستخدم';$('username').placeholder=register?'اسم المستخدم':'البريد الإلكتروني أو اسم المستخدم';$('switchPrompt').textContent=register?'لديك حساب بالفعل؟':'ليس لديك حساب؟';$('loginTab').hidden=!register;$('registerTab').hidden=register;$('heading').textContent=register?'إنشاء حساب جديد':ownerLogin?'تحقق الهوية':'مرحبًا بعودتك';$('intro').textContent=register?'أنشئ حسابًا شخصيًا للبدء في ORIENT':ownerLogin?'أكّد هويتك للوصول إلى أدوات إدارة نسخة ORIENT المحلية.':'سجّل الدخول للمتابعة إلى ORIENT';$('confirmWrap').hidden=!register;$('loginRow').hidden=register;$('confirmPassword').required=register;$('submit').textContent=register?'إنشاء الحساب':'تسجيل الدخول';$('hint').textContent='تظهر صلاحيات المالك تلقائيًا بعد التحقق من حسابه. الحسابات العادية لا تحصل على صلاحيات إدارية.';$('message').className='o-message';$('message').textContent=''}
 function fail(text){$('message').textContent=text;$('message').className='o-message show'}
 $('loginTab').onclick=()=>{mode='login';render()};$('registerTab').onclick=()=>{mode='register';render()};
 $('forgotBtn').onclick=()=>{$('message').textContent='إعادة تعيين كلمة المرور تتم عبر مالك نسخة ORIENT المحلية.';$('message').className='o-message ok show'};

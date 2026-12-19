@@ -20,6 +20,10 @@
 > ORIENT is not a hosted SaaS, a production-ready enterprise service, or a finished cross-device personal assistant. The repository describes the implementation that exists today; passing tests prove only the scenarios they exercise.
 >
 > **Public landing page:** [ORIENT on GitHub Pages](https://orient-os.github.io/Orient) — static presentation only.
+>
+> **Workbench preview:** [15-second recording](website-public/assets/workbench-recording.mp4) · [Workbench audit screenshot](website-public/assets/workbench-audit.webp)
+>
+> ![ORIENT Workbench audit preview](website-public/assets/workbench-audit.webp)
 
 ## Quick start
 

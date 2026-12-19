@@ -293,3 +293,67 @@ test('a single deployment URL sets all publication metadata and the 404 base', a
     await fs.rm(fixture, { recursive: true, force: true });
   }
 });
+
+test('the public Connect page cannot read a disabled Runtime status and shows the neutral message', async t => {
+  const createRuntimeServer = require('../../src/interfaces/http/server');
+  const runtime = createRuntimeServer({ memoryRoutes: {}, agentRoutes: {} });
+  await new Promise((resolve, reject) => runtime.listen(0, '127.0.0.1', resolve).once('error', reject));
+  t.after(() => {
+    runtime.closeAllConnections();
+    return new Promise(resolve => runtime.close(resolve));
+  });
+
+  const runtimeOrigin = 'http://127.0.0.1:' + runtime.address().port;
+  const publicOrigin = 'https://orient.example';
+  const requests = [];
+  runtime.prependListener('request', req => requests.push({ origin: req.headers.origin, url: req.url }));
+
+  const context = await browser.newContext();
+  t.after(() => context.close());
+  await context.route(publicOrigin + '/**', async route => {
+    const pathname = new URL(route.request().url()).pathname;
+    const response = await route.fetch({ url: new URL(pathname, base).href });
+    // Point the public fixture at the ephemeral Runtime port without altering
+    // the browser's native fetch, CORS handling or the Runtime response.
+    if (pathname.endsWith('/connect/') || pathname.endsWith('/browser-runtime-client.js')) {
+      const body = (await response.text()).replaceAll('http://127.0.0.1:8080', runtimeOrigin);
+      await route.fulfill({ response, body });
+      return;
+    }
+    await route.fulfill({ response });
+  });
+
+  const tab = await context.newPage();
+  // Allow loopback for this test origin so a network-permission denial cannot
+  // satisfy an assertion intended to verify the Runtime's CORS policy.
+  const cdp = await context.newCDPSession(tab);
+  const { targetInfo } = await cdp.send('Target.getTargetInfo');
+  for (const name of ['loopback-network', 'local-network-access']) {
+    await cdp.send('Browser.setPermission', {
+      permission: { name }, setting: 'granted', origin: publicOrigin, browserContextId: targetInfo.browserContextId
+    }).catch(error => {
+      if (!/invalid permissiondescriptor name|unknown permission/i.test(error.message)) throw error;
+    });
+  }
+  const diagnostics = [];
+  tab.on('console', message => diagnostics.push(message.text()));
+  tab.setDefaultTimeout(8_000);
+  tab.setDefaultNavigationTimeout(8_000);
+  await tab.goto(publicOrigin + prefix + 'ar/connect/');
+  await tab.locator('#runtime-pairing-code').fill('123456');
+  const [failure] = await Promise.all([
+    tab.waitForEvent('requestfailed', request => request.url().endsWith('/browser-runtime/version')),
+    tab.locator('#runtime-connect-button').click()
+  ]);
+  assert.ok(failure.failure());
+  assert.ok(diagnostics.some(message => message.includes('Access-Control-Allow-Origin')), diagnostics.join('\n'));
+  await tab.waitForFunction(() => document.querySelector('#runtime-connect-status').textContent ===
+    'تعذّر الاتصال. افتح تطبيق ORIENT المحلي للتفاصيل، ثم أعد المحاولة.');
+  assert.ok(requests.length, 'The request must reach the Runtime');
+  assert.ok(requests.every(({ origin, url }) => origin === publicOrigin && url === '/browser-runtime/version'));
+
+  await tab.goto(runtimeOrigin + '/runtime/pairing');
+  await tab.waitForFunction(() => document.querySelector('#status').textContent ===
+    'الاقتران من المتصفح مقفول على النسخة دي');
+  assert.equal(await tab.locator('#create-code').isDisabled(), true);
+});

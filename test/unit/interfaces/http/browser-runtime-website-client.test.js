@@ -84,8 +84,7 @@ test('denied loopback permission shows a manual retry and stops requests until t
 
   await fixture.submit();
   assert.deepEqual(requests, []);
-  assert.match(fixture.status.textContent, /permission was denied/i);
-  assert.match(fixture.status.textContent, /site settings/i);
+  assert.match(fixture.status.textContent, /Open the local ORIENT app for details/i);
   assert.match(fixture.connectButton.textContent, /retry connection/i);
   assert.equal(fixture.connectButton.disabled, false);
   assert.equal(fixture.disconnectButton.hidden, true);
@@ -96,13 +95,12 @@ test('denied loopback permission shows a manual retry and stops requests until t
   assert.deepEqual(requests, ['http://127.0.0.1:8080/browser-runtime/version']);
 });
 
-test('the Connect page distinguishes a disabled gateway from an unreachable Runtime', async () => {
+test('the Connect page uses one neutral message for unreachable and unsuccessful responses', async () => {
   let requests = 0;
   const fixture = websiteFixture({ async fetch() { requests++; throw new TypeError('Failed to fetch'); } });
   await fixture.submit();
   assert.equal(requests, 1);
-  assert.match(fixture.status.textContent, /local runtime/i);
-  assert.match(fixture.status.textContent, /permission/i);
+  assert.match(fixture.status.textContent, /Open the local ORIENT app for details/i);
   assert.match(fixture.connectButton.textContent, /retry connection/i);
   assert.equal(fixture.connectButton.disabled, false);
 
@@ -114,7 +112,7 @@ test('the Connect page distinguishes a disabled gateway from an unreachable Runt
     }
   });
   await disabled.submit();
-  assert.equal(disabled.status.textContent, 'الاقتران من المتصفح مقفول على النسخة دي');
+  assert.equal(disabled.status.textContent, 'تعذّر الاتصال. افتح تطبيق ORIENT المحلي للتفاصيل، ثم أعد المحاولة.');
 });
 
 test('public browser pairing requires an HTTPS page', async () => {
@@ -125,10 +123,10 @@ test('public browser pairing requires an HTTPS page', async () => {
   });
   await fixture.submit();
   assert.deepEqual(requests, []);
-  assert.match(fixture.status.textContent, /HTTPS/i);
+  assert.match(fixture.status.textContent, /Open the local ORIENT app for details/i);
 });
 
-test('the website explains when the Runtime declines pairing and asks for a new code', async () => {
+test('a declined pairing uses the neutral public message and offers a retry', async () => {
   const paths = [];
   const fixture = websiteFixture({
     async fetch(url) {
@@ -142,8 +140,7 @@ test('the website explains when the Runtime declines pairing and asks for a new 
 
   await fixture.submit();
   assert.deepEqual(paths, ['/browser-runtime/version', '/browser-runtime/pair/request', '/browser-runtime/pair/status']);
-  assert.match(fixture.status.textContent, /pairing was declined.*runtime/i);
-  assert.match(fixture.status.textContent, /new one-time code/i);
+  assert.match(fixture.status.textContent, /Open the local ORIENT app for details/i);
   assert.match(fixture.connectButton.textContent, /retry connection/i);
   assert.equal(fixture.disconnectButton.hidden, true);
 });

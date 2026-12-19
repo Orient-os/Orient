@@ -192,10 +192,6 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
           sendJson(res, 405, { ok: false, code: 'BROWSER_LOCAL_METHOD_REJECTED' });
           return;
         }
-        if (!browserRuntimeGateway) {
-          sendJson(res, 503, { ok: false, code: 'BROWSER_GATEWAY_UNAVAILABLE' });
-          return;
-        }
         if (requestUrl.pathname === '/runtime/pairing') {
           res.writeHead(200, {
             'Content-Type': 'text/html; charset=utf-8',
@@ -310,8 +306,6 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
       if (browserRuntimeApiPath) {
         const browserPolicy = validateBrowserRuntimeRequest(req, {
           allowedOrigin: browserRuntimeGateway?.allowedOrigin,
-          allowDisabledStatus: !browserRuntimeGateway && requestUrl.pathname === '/browser-runtime/version' &&
-            ['GET', 'OPTIONS'].includes(req.method),
           port: req.socket?.localPort
         });
         if (!browserPolicy.ok) {
@@ -327,10 +321,6 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
           }
           res.writeHead(204, { ...corsHeaders, ...preflight });
           res.end();
-          return;
-        }
-        if (!browserRuntimeGateway) {
-          sendJson(res, 503, { ok: false, code: 'BROWSER_GATEWAY_UNAVAILABLE' }, corsHeaders);
           return;
         }
         if (req.method === 'GET' && requestUrl.pathname === '/browser-runtime/version') {

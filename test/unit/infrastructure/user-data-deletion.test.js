@@ -255,7 +255,7 @@ test('abort can abandon a plan without deleting data even when the audit ledger 
   assert.deepEqual(site.read(site.agentDataDirectory, 'executions.json'), [row]);
 });
 
-function sqliteWithFailedVacuum(t) {
+function sqliteWithFailedVacuum(t, message = 'private vacuum error fixture') {
   const { DatabaseSync } = require('node:sqlite');
   const SqlitePersistence = require('../../../src/infrastructure/persistence/sqlite/sqlite-persistence');
   const site = fixture(t, 'sqlite');
@@ -268,7 +268,7 @@ function sqliteWithFailedVacuum(t) {
   const exec = DatabaseSync.prototype.exec;
   t.mock.method(DatabaseSync.prototype, 'exec', function (statement) {
     if (statement === 'VACUUM') {
-      throw Object.assign(new Error('private vacuum error fixture'), { code: 'ERR_SQLITE_ERROR' });
+      throw Object.assign(new Error(message), { code: 'ERR_SQLITE_ERROR' });
     }
     return exec.call(this, statement);
   });
@@ -291,6 +291,38 @@ test('SQLite deletion writes the VACUUM error code and message to stderr only', 
   const verified = new DatabaseSync(file, { readOnly: true });
   try { assert.equal(verified.prepare('SELECT COUNT(*) AS count FROM executions').get().count, 0); }
   finally { verified.close(); }
+});
+
+test('VACUUM diagnostics redact driver secrets before truncation and never include them in the JSON result', async t => {
+  const shortUrl = new URL('postgresql://host/db');
+  shortUrl.username = 'user';
+  shortUrl.password = 'pass';
+  const longUrl = new URL(shortUrl);
+  const longPassword = 'private-fixture-credential-'.repeat(64);
+  longUrl.password = longPassword;
+  const password = 'hunter2';
+  const keyPath = '/path/key.pem';
+  const afterSecrets = 'diagnostic text after credentials';
+  const limit = 1024;
+  const message = [shortUrl.href, `password=${password}`, `sslkey=${keyPath}`,
+    longUrl.href, afterSecrets, '.'.repeat(limit), 'beyond diagnostic limit'].join(' ');
+  assert.ok(message.indexOf(afterSecrets) > limit);
+
+  const { site } = sqliteWithFailedVacuum(t, message);
+  const stderr = t.mock.method(process.stderr, 'write', () => true);
+  const result = await run({ ...site, ...authorize });
+  const output = stderr.mock.calls.map(call => call.arguments[0]).join('');
+  const line = /^orient-data: SQLite VACUUM \[ERR_SQLITE_ERROR\] (.*)\n$/.exec(output);
+  assert.ok(line, 'expected one SQLite diagnostic on stderr');
+  const diagnostic = JSON.parse(line[1]);
+  assert.equal(diagnostic.length, limit);
+  assert.ok(diagnostic.includes(afterSecrets));
+  assert.ok(!diagnostic.includes('beyond diagnostic limit'));
+  assert.equal(result.verified, true);
+  for (const secret of [shortUrl.href, 'user:pass', 'host/db', password, keyPath, 'private-fixture-credential-']) {
+    assert.equal(output.includes(secret), false, 'stderr must not contain the fixture secret');
+    assert.equal(JSON.stringify(result).includes(secret), false, 'the JSON result must not contain the fixture secret');
+  }
 });
 
 test('deletion completion persists a maintenance-skipped flag without error details', async t => {

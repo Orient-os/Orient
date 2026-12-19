@@ -1,27 +1,96 @@
 <!doctype html>
 <html lang="ar" dir="rtl">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#080b12"><title>ORIENT — الحساب</title>
-<style>
-:root{color-scheme:dark;--bg:#080b12;--panel:#101722;--ink:#f3f6fb;--muted:#9caabd;--line:#253344;--mint:#83f2d0;--danger:#ff9b9b}
-*{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 80% 0%,#183d4930,transparent 40%),linear-gradient(180deg,#080b12,#0a1019);color:var(--ink);font:16px/1.7 system-ui,-apple-system,"Segoe UI",sans-serif;display:grid;place-items:center;padding:20px}.shell{width:min(100%,480px)}.brand{display:flex;align-items:center;justify-content:center;gap:12px;font-weight:850;letter-spacing:.18em;margin-bottom:22px}.brand-logo{width:34px;height:34px;display:block;flex:none;border-radius:10px}.panel{border:1px solid #ffffff1a;background:#101722df;border-radius:18px;padding:clamp(22px,6vw,36px)}.eyebrow{font-size:11px;letter-spacing:.12em;color:var(--mint);font-weight:750}.panel h1{font-size:28px;line-height:1.3;margin:8px 0}.muted{color:var(--muted);font-size:14px;margin:0 0 20px}.tabs{display:flex;gap:8px;margin:18px 0}.tab,.button{border:1px solid var(--line);border-radius:9px;padding:11px 14px;cursor:pointer;font:inherit}.tab{flex:1;background:#080d15;color:var(--ink)}.tab.active{border-color:var(--mint);color:var(--mint)}label{display:block;font-size:13px;margin:14px 0 6px}input{width:100%;background:#080d15;border:1px solid var(--line);border-radius:9px;padding:13px;color:var(--ink);font:inherit}input:focus{outline:2px solid #83f2d044;border-color:var(--mint)}.button{width:100%;margin-top:20px;background:var(--mint);color:#07120f;border-color:var(--mint);font-weight:800}.button:disabled{opacity:.6}.message{display:none;margin-top:14px;padding:10px;border:1px solid #ff9b9b55;border-radius:8px;color:var(--danger);font-size:13px}.message.show{display:block}.back{display:block;text-align:center;margin-top:18px;color:#b8c6d8;text-decoration:none;font-size:13px}.hint{font-size:12px;color:#8190a4;margin-top:16px}
-</style></head>
-<body><main class="shell"><div class="brand"><img class="brand-logo" src="/assets/orient-logo.svg" alt="" aria-hidden="true"><span>ORIENT</span></div><section class="panel" aria-live="polite">
-<div class="eyebrow" id="eyebrow">YOUR ORIENT ACCOUNT · حسابك</div><h1 id="heading">مرحبًا بك في ORIENT</h1><p class="muted" id="intro">أنشئ حسابك أو سجّل الدخول لمتابعة تجربتك.</p>
-<div class="tabs" id="tabs"><button class="tab active" id="loginTab" type="button">تسجيل الدخول</button><button class="tab" id="registerTab" type="button">إنشاء حساب</button></div>
-<form id="authForm"><label for="username" id="identifierLabel">البريد الإلكتروني أو اسم المستخدم</label><input id="username" name="username" autocomplete="username" minlength="3" maxlength="254" required>
-<label for="password">كلمة المرور</label><input id="password" name="password" type="password" autocomplete="current-password" required>
-<div id="confirmWrap" hidden><label for="confirmPassword">تأكيد كلمة المرور</label><input id="confirmPassword" type="password" autocomplete="new-password"></div>
-<button class="button" id="submit" type="submit">تسجيل الدخول</button></form><div id="message" class="message" role="status"></div>
-<p class="hint" id="hint">الحساب العادي لا يملك صلاحيات إدارة الموقع.</p></section><a class="back" href="/">العودة إلى الموقع ←</a></main>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#080b12">
+<meta name="description" content="ORIENT — سجّل الدخول إلى حسابك أو أنشئ حسابًا جديدًا.">
+<title>ORIENT — الحساب</title>
+<link rel="icon" type="image/svg+xml" href="/assets/orient-logo.svg">
+<link rel="stylesheet" href="/assets/orient-ui.css?v=2">
+</head>
+<body class="o-page o-auth-page">
+<main class="o-auth-shell">
+  <aside class="o-showcase">
+    <div class="o-showcase-copy">
+      <span class="o-kicker"><i class="o-pulse"></i>ORIENT · INTELLIGENCE IN MOTION</span>
+      <h1>ذكاء يتحرك،<br><em>وإنجاز يتحقق.</em></h1>
+      <p>منصة ORIENT تجمع هدفك وأدواتك وعملك في تجربة واحدة منضبطة، محكومة بالصلاحيات، وقابلة للتحقق عبر أجهزتك.</p>
+    </div>
+    <div class="o-visual" aria-hidden="true">
+      <div class="o-ring-glow"></div>
+      <div class="o-ring"></div>
+      <div class="o-ring o-ring-2"></div>
+      <div class="o-ring o-ring-3"></div>
+      <div class="o-core"><span class="o-core-mark"><img src="/assets/orient-logo.svg" alt=""></span></div>
+      <span class="o-node o-node-1"></span>
+      <span class="o-node o-node-2"></span>
+      <span class="o-node o-node-3"></span>
+    </div>
+    <ul class="o-points">
+      <li>هوية واحدة عبر جميع صفحات ORIENT</li>
+      <li>تنفيذ محكوم بصلاحيات واضحة</li>
+      <li>نتائج قابلة للتحقق بالدليل</li>
+    </ul>
+    <p class="o-showcase-foot">ORIENT · GOVERNED PERSONAL AI</p>
+  </aside>
+
+  <section class="o-form-side">
+    <div class="o-card o-auth-card o-glass" aria-live="polite">
+      <div class="o-card-head">
+        <a class="o-brand" href="/" aria-label="ORIENT"><img class="brand-logo" src="/assets/orient-logo.svg" alt="" aria-hidden="true"><span>ORIENT</span></a>
+        <span class="o-badge">ACCOUNT</span>
+      </div>
+      <div class="o-eyebrow" id="eyebrow">YOUR ORIENT ACCOUNT · حسابك</div>
+      <h1 id="heading">مرحبًا بك في ORIENT</h1>
+      <p class="o-muted" id="intro">أنشئ حسابك أو سجّل الدخول لمتابعة تجربتك.</p>
+
+      <div class="o-tabs" id="tabs">
+        <button class="o-tab active" id="loginTab" type="button">تسجيل الدخول</button>
+        <button class="o-tab" id="registerTab" type="button">إنشاء حساب</button>
+      </div>
+
+      <form id="authForm">
+        <div class="o-field">
+          <label for="username" id="identifierLabel">البريد الإلكتروني أو اسم المستخدم</label>
+          <input class="o-input" id="username" name="username" autocomplete="username" minlength="3" maxlength="254" required>
+        </div>
+        <div class="o-field">
+          <label for="password">كلمة المرور</label>
+          <div class="o-input-wrap">
+            <input class="o-input has-toggle" id="password" name="password" type="password" autocomplete="current-password" required>
+            <button class="o-toggle" type="button" data-password-toggle="password" aria-label="إظهار كلمة المرور" title="إظهار كلمة المرور">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="o-field" id="confirmWrap" hidden>
+          <label for="confirmPassword">تأكيد كلمة المرور</label>
+          <div class="o-input-wrap">
+            <input class="o-input has-toggle" id="confirmPassword" type="password" autocomplete="new-password" minlength="12">
+            <button class="o-toggle" type="button" data-password-toggle="confirmPassword" aria-label="إظهار كلمة المرور" title="إظهار كلمة المرور">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
+            </button>
+          </div>
+        </div>
+        <button class="o-btn o-btn-primary o-btn-block" id="submit" type="submit">تسجيل الدخول</button>
+      </form>
+      <div id="message" class="o-message" role="status"></div>
+      <p class="o-hint" id="hint">الحساب العادي لا يملك صلاحيات إدارة الموقع.</p>
+    </div>
+    <a class="o-back" href="/">العودة إلى الموقع ←</a>
+  </section>
+</main>
 <script>
 (()=>{const $=id=>document.getElementById(id);const params=new URLSearchParams(location.search);let mode='login';
-function render(){const register=mode==='register';$('tabs').hidden=false;$('identifierLabel').textContent=register?'اسم المستخدم':'البريد الإلكتروني أو اسم المستخدم';$('loginTab').classList.toggle('active',mode==='login');$('registerTab').classList.toggle('active',register);$('eyebrow').textContent='YOUR ORIENT ACCOUNT · حسابك';$('heading').textContent=register?'إنشاء حساب جديد':'مرحبًا بك في ORIENT';$('intro').textContent=register?'أنشئ حسابًا شخصيًا للبدء.':'سجّل الدخول بالبريد الإلكتروني أو اسم المستخدم لمتابعة تجربتك.';$('confirmWrap').hidden=!register;$('confirmPassword').required=register;$('submit').textContent=register?'إنشاء الحساب':'تسجيل الدخول';$('hint').textContent='تظهر صلاحيات المالك تلقائيًا بعد التحقق من حسابه. الحسابات العادية لا تحصل على صلاحيات إدارية.';$('message').className='message';$('message').textContent=''}
-function fail(text){$('message').textContent=text;$('message').className='message show'}
+function render(){const register=mode==='register';$('tabs').hidden=false;$('identifierLabel').textContent=register?'اسم المستخدم':'البريد الإلكتروني أو اسم المستخدم';$('loginTab').classList.toggle('active',mode==='login');$('registerTab').classList.toggle('active',register);$('eyebrow').textContent='YOUR ORIENT ACCOUNT · حسابك';$('heading').textContent=register?'إنشاء حساب جديد':'مرحبًا بك في ORIENT';$('intro').textContent=register?'أنشئ حسابًا شخصيًا للبدء.':'سجّل الدخول بالبريد الإلكتروني أو اسم المستخدم لمتابعة تجربتك.';$('confirmWrap').hidden=!register;$('confirmPassword').required=register;$('submit').textContent=register?'إنشاء الحساب':'تسجيل الدخول';$('hint').textContent='تظهر صلاحيات المالك تلقائيًا بعد التحقق من حسابه. الحسابات العادية لا تحصل على صلاحيات إدارية.';$('message').className='o-message';$('message').textContent=''}
+function fail(text){$('message').textContent=text;$('message').className='o-message show'}
 $('loginTab').onclick=()=>{mode='login';render()};$('registerTab').onclick=()=>{mode='register';render()};
-$('authForm').addEventListener('submit',async e=>{e.preventDefault();const btn=$('submit');btn.disabled=true;try{const username=$('username').value.trim(),password=$('password').value;let endpoint,body;if(mode==='register'){if(password!==$('confirmPassword').value)throw Error('كلمتا المرور غير متطابقتين.');endpoint='/api/auth/register';body={username,password}}else{endpoint='/api/auth/login';body={identifier:username,password}}
+$('authForm').addEventListener('submit',async e=>{e.preventDefault();const btn=$('submit');btn.disabled=true;try{const username=$('username').value.trim(),password=$('password').value;let endpoint,body;if(mode==='register'){if(password.length<12)throw Error('استخدم كلمة مرور لا تقل عن 12 حرفًا.');if(password!==$('confirmPassword').value)throw Error('كلمتا المرور غير متطابقتين.');endpoint='/api/auth/register';body={username,password}}else{endpoint='/api/auth/login';body={identifier:username,password}}
 const r=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify(body)});const data=await r.json().catch(()=>({}));if(!r.ok)throw Error(data.error||'تعذر إكمال الطلب.');location.href='/account';}catch(err){fail(err.message||'تعذر الاتصال بالخادم.')}finally{btn.disabled=false}});
+document.querySelectorAll('[data-password-toggle]').forEach(btn=>{btn.addEventListener('click',()=>{const input=$(btn.dataset.passwordToggle);if(!input)return;const show=input.type==='password';input.type=show?'text':'password';btn.classList.toggle('is-visible',show);btn.setAttribute('aria-label',show?'إخفاء كلمة المرور':'إظهار كلمة المرور');btn.setAttribute('title',show?'إخفاء كلمة المرور':'إظهار كلمة المرور')})});
 render();
 })();
-</script></body></html>
+</script>
+</body>
+</html>

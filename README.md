@@ -31,7 +31,7 @@
 
 - Node.js **>=22**
 - npm
-- PostgreSQL only if you choose PostgreSQL persistence
+- PostgreSQL for the full test suite or when using PostgreSQL persistence
 - Ollama only if you choose the optional local model provider
 
 ### Install and test
@@ -40,9 +40,10 @@
 git clone https://github.com/Orient-os/Orient.git
 cd Orient
 npm ci
-npm test
 npm run check:syntax
 ~~~
+
+To run `npm test`, first start PostgreSQL and set `DATABASE_URL` to a dedicated test database. See [Tests and CI](#tests-and-ci) for the suite requirements.
 
 ### First local run
 
@@ -64,7 +65,7 @@ npm start
 
 Open these addresses in the same browser:
 
-- Local app root (memory interface): http://127.0.0.1:8080/
+- Local app landing page: http://127.0.0.1:8080/
 - Owner sign-in: http://127.0.0.1:8080/auth?mode=owner
 - Owner console: http://127.0.0.1:8080/owner
 - Dashboard: http://127.0.0.1:8080/dashboard
@@ -122,7 +123,7 @@ The Runtime-backed web application is a separate local service. Start it on the 
 
 | Path | Purpose | Access boundary |
 |---|---|---|
-| / | Local app's memory interface | Local application |
+| / | Local app landing page served from `website/index.html` | Public entry point on the local service |
 | /auth | Sign-in and account registration | Public entry point on the local service |
 | /account | Account and required first-run password-change flow | Authenticated account flow |
 | /owner | Owner console, owner metrics, action audit, provider settings and approvals | Owner session required |
@@ -131,7 +132,7 @@ The Runtime-backed web application is a separate local service. Start it on the 
 | /dashboard | Execution dashboard: execution history, events, approvals, cancellation and resume | Separate from owner metrics; Runtime policy still governs consequential actions |
 | /memory | Local memory interface | Served by the local application |
 
-The source for the published landing page is [website/index.html](website/index.html); GitHub Pages deployment is defined in [public-pages.yml](.github/workflows/public-pages.yml).
+The published landing page is built from [website-public/](website-public/) by [website-public/build.cjs](website-public/build.cjs). The [Public Pages workflow](.github/workflows/public-pages.yml) builds, verifies, and deploys the static artifact.
 
 ### Owner metrics are not the execution dashboard
 
@@ -267,18 +268,17 @@ The current implementation and test evidence should be evaluated capability by c
 
 ## Tests and CI
 
-Run the local Node checks:
+The full `npm test` suite requires a running PostgreSQL server and `DATABASE_URL` pointing to an isolated test database, even if the local Runtime uses JSON or SQLite. The integration tests write to the database, so use a disposable database. See [Strict CI](.github/workflows/strict-ci.yml) for the PostgreSQL 17 and browser setup used in CI. The dedicated PostgreSQL role-provisioning checks also require `ORIENT_RUN_ROLE_PROVISIONING_INTEGRATION=1`.
 
 ~~~bash
-npm ci
 npm test
-npm run check:syntax
 ~~~
 
 The repository's GitHub workflows currently include:
 
 - **Strict CI:** Node 22/24 unit and architecture tests, static safety checks, PostgreSQL integration, full repository suite, and Android unit tests/debug APK.
 - **Website Browser Acceptance:** Playwright/Chromium checks for owner first-run/authentication flows and English/Arabic mobile website branding. This browser suite currently runs in GitHub Actions CI only; the workflow installs Playwright and Chromium temporarily, and no supported local Playwright run command is documented.
+- **Public Pages:** builds the public site from `website-public/`, checks links, localization, and public-only output, and publishes the verified artifact from `main`.
 - **CodeQL:** static code analysis.
 - **Secret Scanning:** Gitleaks-based secret detection.
 - **SonarCloud PR diagnostics:** pull-request diagnostic reporting.
@@ -298,9 +298,10 @@ CI results are tied to the exact commit SHA. A green run on an earlier commit do
 | src/domain/ | Domain model and business rules |
 | src/infrastructure/persistence/ | JSON, SQLite, PostgreSQL adapters and contracts |
 | src/infrastructure/model/ | Model-provider implementations |
-| src/interfaces/http/ | Runtime HTTP server, routes, dashboard, chat and workbench interfaces |
+| src/interfaces/http/ | Runtime HTTP server, routes, dashboard, chat, workbench, and memory interface at `/memory` |
 | bin/orient.js | Runtime CLI |
-| website/ | Public landing page, account pages, assets and shared brand mark |
+| website/ | Local web app pages and assets, including `website/index.html` served at `/` |
+| website-public/ | GitHub Pages source, build script, and public assets |
 | android/ | Kotlin/Compose Android companion |
 | test/unit/ | Unit and architecture tests |
 | test/integration/ | Runtime, persistence, HTTP, authorization, recovery and Project Builder proofs |

@@ -68,9 +68,15 @@ after(async () => {
 });
 
 test('Pages artifact exposes only the twenty-two public documents, 404 and public assets', async () => {
-  const files = (await fs.readdir(artifact, { recursive: true, withFileTypes: true }))
-    .filter(entry => entry.isFile())
-    .map(entry => path.relative(artifact, path.join(entry.parentPath, entry.name)).split(path.sep).join('/'));
+  const entries = await fs.readdir(artifact, { recursive: true, withFileTypes: true });
+  const files = [];
+  for (const entry of entries) {
+    const relative = path.relative(artifact, path.join(entry.parentPath, entry.name)).split(path.sep).join('/');
+    assert.ok(entry.isFile() || entry.isDirectory(), `Unsupported artifact entry: ${relative}`);
+    assert.ok(relative === '.nojekyll' || relative.split('/').every(part => !part.startsWith('.')),
+      `Unexpected hidden artifact entry: ${relative}`);
+    if (entry.isFile()) files.push(relative);
+  }
   assert.deepEqual(files.filter(file => file.endsWith('.html')).sort(), ['404.html', ...routes.map(route => route + 'index.html')].sort());
   assert.ok(files.includes('.nojekyll'));
   assert.ok(files.every(file => file === '.nojekyll' || file.endsWith('/index.html') ||

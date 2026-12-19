@@ -11,7 +11,7 @@
 </head>
 <body class="o-page o-auth-page">
 <main class="o-auth-stage">
-  <div class="o-otp-frame" id="ownerFrame" hidden>OWNER VERIFICATION<small>ORIENT · تحقق المالك</small></div>
+  <div class="o-otp-frame" id="ownerFrame" hidden>IDENTITY VERIFICATION<small>ORIENT · تحقق الهوية</small></div>
   <div class="o-ring-wrap">
     <section class="o-ring-card" aria-live="polite">
       <div class="o-auth-inner">
@@ -69,20 +69,20 @@
       </div>
     </section>
   </div>
-  <p class="o-auth-hint" id="hint">تظهر صلاحيات المالك تلقائيًا بعد التحقق من حسابه. الحسابات العادية لا تحصل على صلاحيات إدارية.</p>
+  <p class="o-auth-hint" id="hint">تظهر صلاحيات الإدارة تلقائيًا بعد التحقق من الحساب. الحسابات العادية لا تحصل على صلاحيات إدارية.</p>
   <a class="o-back" href="/">العودة إلى الموقع ←</a>
 </main>
 <script>
 (()=>{const $=id=>document.getElementById(id);let mode='login';
 const reduceMotion=typeof window.matchMedia==='function'&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const ownerMode=new URLSearchParams(location.search).get('mode')==='owner'||location.pathname.startsWith('/owner');
-if(ownerMode){document.body.classList.add('o-otp-page','o-otp-owner');document.body.classList.remove('o-auth-page');$('ownerFrame').hidden=false;$('ownerTiles').hidden=false;document.title='ORIENT — تحقق المالك';}
+if(ownerMode){document.body.classList.add('o-otp-page','o-otp-owner');document.body.classList.remove('o-auth-page');$('ownerFrame').hidden=false;$('ownerTiles').hidden=false;document.title='ORIENT — تحقق الهوية';}
 let turnTimer=0;
 function turnOrb(){const wrap=document.querySelector('.o-ring-wrap');if(!wrap||reduceMotion||ownerMode)return;wrap.classList.remove('is-turning');void wrap.offsetWidth;wrap.classList.add('is-turning');clearTimeout(turnTimer);turnTimer=setTimeout(()=>wrap.classList.remove('is-turning'),1000)}
-function render(){const register=mode==='register';const ownerLogin=ownerMode&&!register;$('identifierLabel').textContent=register?'اسم المستخدم':'البريد الإلكتروني أو اسم المستخدم';$('username').placeholder=register?'اسم المستخدم':'البريد الإلكتروني أو اسم المستخدم';$('switchPrompt').textContent=register?'لديك حساب بالفعل؟':'ليس لديك حساب؟';$('loginTab').hidden=!register;$('registerTab').hidden=register;$('heading').textContent=register?'إنشاء حساب جديد':ownerLogin?'تحقق المالك':'مرحبًا بعودتك';$('intro').textContent=register?'أنشئ حسابًا شخصيًا للبدء في ORIENT':ownerLogin?'أكّد هويتك للوصول إلى أدوات إدارة نسخة ORIENT المحلية.':'سجّل الدخول للمتابعة إلى ORIENT';$('confirmWrap').hidden=!register;$('loginRow').hidden=register;$('confirmPassword').required=register;$('submit').textContent=register?'إنشاء الحساب':'تسجيل الدخول';$('loginTab').classList.toggle('active',!register);$('registerTab').classList.toggle('active',register);$('hint').textContent='تظهر صلاحيات المالك تلقائيًا بعد التحقق من حسابه. الحسابات العادية لا تحصل على صلاحيات إدارية.';$('message').className='o-message';$('message').textContent=''}
+function render(){const register=mode==='register';const ownerLogin=ownerMode&&!register;$('identifierLabel').textContent=register?'اسم المستخدم':'البريد الإلكتروني أو اسم المستخدم';$('username').placeholder=register?'اسم المستخدم':'البريد الإلكتروني أو اسم المستخدم';$('switchPrompt').textContent=register?'لديك حساب بالفعل؟':'ليس لديك حساب؟';$('loginTab').hidden=!register;$('registerTab').hidden=register;$('heading').textContent=register?'إنشاء حساب جديد':ownerLogin?'تحقق الهوية':'مرحبًا بعودتك';$('intro').textContent=register?'أنشئ حسابًا شخصيًا للبدء في ORIENT':ownerLogin?'أكّد هويتك للوصول إلى أدوات إدارة نسخة ORIENT المحلية.':'سجّل الدخول للمتابعة إلى ORIENT';$('confirmWrap').hidden=!register;$('loginRow').hidden=register;$('confirmPassword').required=register;$('submit').textContent=register?'إنشاء الحساب':'تسجيل الدخول';$('loginTab').classList.toggle('active',!register);$('registerTab').classList.toggle('active',register);$('hint').textContent='تظهر صلاحيات الإدارة تلقائيًا بعد التحقق من الحساب. الحسابات العادية لا تحصل على صلاحيات إدارية.';$('message').className='o-message';$('message').textContent=''}
 function fail(text){$('message').textContent=text;$('message').className='o-message show'}
 $('loginTab').onclick=()=>{if(mode==='login')return;mode='login';render();turnOrb()};$('registerTab').onclick=()=>{if(mode==='register')return;mode='register';render();turnOrb()};
-$('forgotBtn').onclick=()=>{$('message').textContent='إعادة تعيين كلمة المرور تتم عبر مالك نسخة ORIENT المحلية.';$('message').className='o-message ok show'};
+$('forgotBtn').onclick=()=>{$('message').textContent='إعادة تعيين كلمة المرور تتم عبر إدارة نسخة ORIENT المحلية.';$('message').className='o-message ok show'};
 $('authForm').addEventListener('submit',async e=>{e.preventDefault();const btn=$('submit');btn.disabled=true;try{const username=$('username').value.trim(),password=$('password').value;let endpoint,body;if(mode==='register'){if(password.length<12)throw Error('استخدم كلمة مرور لا تقل عن 12 حرفًا.');if(password!==$('confirmPassword').value)throw Error('كلمتا المرور غير متطابقتين.');endpoint='/api/auth/register';body={username,password}}else{endpoint='/api/auth/login';body={identifier:username,password}}
 const r=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify(body)});const data=await r.json().catch(()=>({}));if(!r.ok)throw Error(data.error||'تعذر إكمال الطلب.');location.href='/account';}catch(err){fail(err.message||'تعذر الاتصال بالخادم.')}finally{btn.disabled=false}});
 document.querySelectorAll('[data-password-toggle]').forEach(btn=>{btn.addEventListener('click',()=>{const input=$(btn.dataset.passwordToggle);if(!input)return;const show=input.type==='password';input.type=show?'text':'password';btn.classList.toggle('is-visible',show);btn.setAttribute('aria-label',show?'إخفاء كلمة المرور':'إظهار كلمة المرور');btn.setAttribute('title',show?'إخفاء كلمة المرور':'إظهار كلمة المرور')})});

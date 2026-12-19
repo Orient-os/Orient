@@ -21,7 +21,7 @@
       <div class="o-account-card-head">
         <div class="o-eyebrow">YOUR ORIENT WORKSPACE · مساحة ORIENT</div>
         <h1>أهلًا بك في ORIENT</h1>
-        <p>مساحة عملك الشخصية، وتظهر قدرات الإدارة الإضافية تلقائيًا لحساب المالك.</p>
+        <p>مساحة عملك الشخصية، وتظهر قدرات الإدارة الإضافية تلقائيًا للحساب المخوّل.</p>
       </div>
       <div class="o-profile"><div class="o-avatar">◈</div><div><div class="o-name" id="username">جارٍ تحميل الحساب…</div><div class="o-role" id="roleLabel">مساحة المستخدم</div></div></div>
 
@@ -64,18 +64,18 @@
     </section>
 
     <section class="o-ring-panel" id="ownerPanel" hidden>
-      <div class="o-otp-frame" id="ownerVerifyFrame" hidden>OWNER VERIFICATION<small>ORIENT · تحقق المالك</small></div>
+      <div class="o-otp-frame" id="ownerVerifyFrame" hidden>SECURE VERIFICATION<small>ORIENT · تحقق الهوية</small></div>
       <div class="o-otp-tiles" id="ownerVerifyTiles" hidden aria-hidden="true"><span class="o-otp-tile">2</span><span class="o-otp-tile">3</span><span class="o-otp-tile">5</span><span class="o-otp-tile">4</span></div>
       <div class="o-account-card-head">
-        <div class="o-eyebrow">OWNER CAPABILITIES · قدرات المالك</div>
-        <h2 style="margin:6px 0 8px">مركز تحكم المالك</h2>
+        <div class="o-eyebrow">ADMIN CAPABILITIES · قدرات الإدارة</div>
+        <h2 style="margin:6px 0 8px">مركز التحكم</h2>
       </div>
       <p><a class="o-btn o-btn-primary" id="advancedDashboard" href="/dashboard.html" hidden>فتح أدوات الإدارة المتقدمة</a></p>
       <p class="o-muted">هذه إضافة إدارية داخل مساحة ORIENT نفسها، وتُحمّل بياناتها من واجهات محمية على الخادم.</p>
       <div class="o-grid"><div class="o-tile">الحسابات المسجلة<strong id="ownerUserCount">—</strong></div><div class="o-tile">حالة الهوية<strong style="font-size:18px">موثقة</strong></div></div>
       <div id="ownerUsers" aria-live="polite"><p class="o-muted">جارٍ تحميل الحسابات…</p></div>
       <form id="ownerPasswordForm" hidden>
-        <h3>إعداد كلمة مرور المالك</h3>
+        <h3>إعداد كلمة المرور</h3>
         <p class="o-muted" id="ownerPasswordIntro">يجب تغيير كلمة المرور المؤقتة قبل استخدام صلاحيات الإدارة.</p>
         <div class="o-field">
           <label for="ownerNewPassword">كلمة المرور الجديدة</label>
@@ -106,8 +106,8 @@
 function say(id,message){$(id).textContent=message}
 function addUserRow(user){const row=document.createElement('div');row.className='o-user-row';const info=document.createElement('div');const name=document.createElement('strong');name.textContent=user.username;const meta=document.createElement('div');meta.className='o-note';meta.textContent=(user.disabled?'موقوف':'نشط')+' · '+new Date(user.createdAt).toLocaleDateString('ar-EG');info.append(name,meta);const button=document.createElement('button');button.className='o-btn';button.type='button';button.textContent=user.disabled?'إعادة التفعيل':'إيقاف الحساب';button.addEventListener('click',async()=>{button.disabled=true;try{const response=await fetch('/api/owner/users/'+encodeURIComponent(user.id)+'/status',{method:'POST',headers:{'Content-Type':'application/json','x-orient-csrf':csrfToken},credentials:'same-origin',cache:'no-store',body:JSON.stringify({disabled:!user.disabled})});const data=await response.json().catch(()=>({}));if(!response.ok)throw Error(data.error||'تعذر تحديث الحساب');await loadOwnerUsers()}catch(error){say('status',error.message)}finally{button.disabled=false}});row.append(info,button);return row}
 async function loadOwnerUsers(){const response=await fetch('/api/owner/users',{credentials:'same-origin',cache:'no-store'});const data=await response.json().catch(()=>({}));if(!response.ok)throw Error(data.error||'تعذر تحميل الحسابات');$('ownerUserCount').textContent=String(data.count);$('ownerUsers').replaceChildren();if(!data.users.length){const empty=document.createElement('p');empty.className='o-muted';empty.textContent='لا توجد حسابات مستخدمين بعد.';$('ownerUsers').append(empty);return}for(const user of data.users)$('ownerUsers').append(addUserRow(user))}
-const response=await fetch('/api/auth/me',{credentials:'same-origin',cache:'no-store'});if(!response.ok){location.replace('/auth');return}const data=await response.json();role=data.role;$('username').textContent=data.email||data.username;$('roleLabel').textContent=role==='owner'?'المالك · مساحة المستخدم + قدرات الإدارة':'مستخدم ORIENT · صلاحيات عادية';
-if(role==='owner'){$('ownerPanel').hidden=false;$('userPasswordForm').hidden=true;const meResponse=await fetch('/api/owner/me',{credentials:'same-origin',cache:'no-store'});if(!meResponse.ok)throw Error('تعذر التحقق من جلسة المالك');const me=await meResponse.json();csrfToken=me.csrfToken||'';if(me.passwordChangeRequired){document.body.classList.add('o-otp-page');$('ownerVerifyFrame').hidden=false;$('ownerVerifyTiles').hidden=false;$('ownerPasswordForm').hidden=false;$('ownerUsers').hidden=true;$('ownerPasswordIntro').textContent='هذه أول مرة تدخل فيها. أنشئ كلمة مرور قوية جديدة قبل فتح قدرات المالك.'}else{$('advancedDashboard').hidden=false;await loadOwnerUsers()}}
+const response=await fetch('/api/auth/me',{credentials:'same-origin',cache:'no-store'});if(!response.ok){location.replace('/auth');return}const data=await response.json();role=data.role;$('username').textContent=data.email||data.username;$('roleLabel').textContent=role==='owner'?'الإدارة · مساحة المستخدم + قدرات الإدارة':'مستخدم ORIENT · صلاحيات عادية';
+if(role==='owner'){$('ownerPanel').hidden=false;$('userPasswordForm').hidden=true;const meResponse=await fetch('/api/owner/me',{credentials:'same-origin',cache:'no-store'});if(!meResponse.ok)throw Error('تعذر التحقق من جلسة الإدارة');const me=await meResponse.json();csrfToken=me.csrfToken||'';if(me.passwordChangeRequired){document.body.classList.add('o-otp-page');$('ownerVerifyFrame').hidden=false;$('ownerVerifyTiles').hidden=false;$('ownerPasswordForm').hidden=false;$('ownerUsers').hidden=true;$('ownerPasswordIntro').textContent='هذه أول مرة تدخل فيها. أنشئ كلمة مرور قوية جديدة قبل فتح قدرات الإدارة.'}else{$('advancedDashboard').hidden=false;await loadOwnerUsers()}}
 $('userPasswordForm').addEventListener('submit',async e=>{e.preventDefault();const button=e.submitter;button.disabled=true;try{const password=$('newPassword').value,confirmPassword=$('confirmPassword').value;if(password!==confirmPassword)throw Error('كلمتا المرور غير متطابقتين.');const r=await fetch('/api/auth/password',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify({currentPassword:$('currentPassword').value,password,confirmPassword})});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||'تعذر تحديث كلمة المرور.');$('userPasswordForm').reset();say('userPasswordStatus','تم تحديث كلمة المرور وتجديد الجلسة.')}catch(error){say('userPasswordStatus',error.message)}finally{button.disabled=false}});
 $('ownerPasswordForm').addEventListener('submit',async e=>{e.preventDefault();const button=e.submitter;button.disabled=true;try{const password=$('ownerNewPassword').value,confirmPassword=$('ownerConfirmPassword').value;if(password.length<14)throw Error('كلمة المرور الجديدة يجب ألا تقل عن 14 حرفًا.');if(password!==confirmPassword)throw Error('كلمتا المرور غير متطابقتين.');const r=await fetch('/api/owner/password',{method:'POST',headers:{'Content-Type':'application/json','x-orient-csrf':csrfToken},credentials:'same-origin',body:JSON.stringify({password,confirmPassword})});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||'تعذر تغيير كلمة المرور.');csrfToken=d.csrfToken||'';$('ownerPasswordForm').hidden=true;$('ownerUsers').hidden=false;$('advancedDashboard').hidden=false;say('ownerPasswordStatus','تم تحديث كلمة المرور.');await loadOwnerUsers()}catch(error){say('ownerPasswordStatus',error.message)}finally{button.disabled=false}});
 $('logout').addEventListener('click',async()=>{const endpoint=role==='owner'?'/api/owner/logout':'/api/auth/logout';const headers={'Content-Type':'application/json'};if(role==='owner')headers['x-orient-csrf']=csrfToken;try{await fetch(endpoint,{method:'POST',headers,credentials:'same-origin',body:'{}'})}finally{location.replace('/')}});

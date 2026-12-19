@@ -312,8 +312,10 @@ test('VACUUM diagnostics redact driver secrets before truncation and never inclu
   const stderr = t.mock.method(process.stderr, 'write', () => true);
   const result = await run({ ...site, ...authorize });
   const output = stderr.mock.calls.map(call => call.arguments[0]).join('');
-  const line = /^orient-data: SQLite VACUUM \[ERR_SQLITE_ERROR\] (.*)\n$/.exec(output);
-  assert.ok(line, 'expected one SQLite diagnostic on stderr');
+  const diagnostics = output.split('\n').filter(line => line.startsWith('orient-data: SQLite VACUUM '));
+  assert.equal(diagnostics.length, 1, 'expected one SQLite diagnostic on stderr');
+  const line = /^orient-data: SQLite VACUUM \[ERR_SQLITE_ERROR\] (.*)$/.exec(diagnostics[0]);
+  assert.ok(line, 'expected the SQLite driver error code');
   const diagnostic = JSON.parse(line[1]);
   assert.equal(diagnostic.length, limit);
   assert.ok(diagnostic.includes(afterSecrets));

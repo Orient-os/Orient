@@ -313,10 +313,6 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
           return;
         }
         const corsHeaders = { 'Access-Control-Allow-Origin': browserPolicy.origin, Vary: 'Origin' };
-        if (browserRuntimeGateway?.apiVersion == null) {
-          sendJson(res, 503, { ok: false, code: 'BROWSER_GATEWAY_UNAVAILABLE' }, corsHeaders);
-          return;
-        }
         if (req.method === 'OPTIONS') {
           const preflight = browserRuntimePreflight(req, requestUrl.pathname);
           if (!preflight) {
@@ -325,6 +321,10 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
           }
           res.writeHead(204, { ...corsHeaders, ...preflight });
           res.end();
+          return;
+        }
+        if (browserRuntimeGateway?.apiVersion == null) {
+          sendJson(res, 503, { ok: false, code: 'BROWSER_GATEWAY_UNAVAILABLE' }, corsHeaders);
           return;
         }
         if (req.method === 'GET' && requestUrl.pathname === '/browser-runtime/version') {

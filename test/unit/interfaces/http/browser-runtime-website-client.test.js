@@ -41,8 +41,12 @@ test('Runtime pairing UI requires local approval and supports session revocation
 
 function websiteFixture({ permissions, fetch, protocol = 'https:', lang = 'en', code = '123456' }) {
   let submit;
+  let disconnect;
   const connectButton = { disabled: false, hidden: false, dataset: {} };
-  const disconnectButton = { hidden: true, addEventListener() {} };
+  const disconnectButton = {
+    hidden: true,
+    addEventListener(type, handler) { if (type === 'click') disconnect = handler; }
+  };
   const status = { textContent: '', dataset: {}, classList: { toggle() {} } };
   const elements = {
     'runtime-connect-form': { addEventListener(type, handler) { if (type === 'submit') submit = handler; } },
@@ -59,7 +63,7 @@ function websiteFixture({ permissions, fetch, protocol = 'https:', lang = 'en', 
     location,
     fetch
   });
-  return { submit: () => submit({ preventDefault() {} }), status, connectButton, disconnectButton };
+  return { submit: () => submit({ preventDefault() {} }), disconnect: () => disconnect(), status, connectButton, disconnectButton };
 }
 
 function jsonResponse(status, body) {
@@ -95,7 +99,7 @@ test('denied loopback permission shows a manual retry and stops requests until t
   assert.deepEqual(requests, ['http://127.0.0.1:8080/browser-runtime/version']);
 });
 
-const neutralArabic = 'تعذّر الاتصال. افتح تطبيق ORIENT المحلي للتفاصيل، ثم أعد المحاولة.';
+const neutralArabic = 'تعذّر الاتصال. تأكد إن تطبيق ORIENT المحلي شغّال وراجع إذن الاتصال المحلي في إعدادات الموقع، ثم أعد المحاولة.';
 
 test('a network or CORS failure uses the neutral connection message', async () => {
   const fixture = websiteFixture({
@@ -199,4 +203,52 @@ test('connection is shown only after session verification and every request goes
   assert.equal(requests[3].options.headers.Authorization, 'Bearer token-fixture');
   assert.match(fixture.status.textContent, /^Connected\./);
   assert.equal(fixture.disconnectButton.hidden, false);
+});
+
+
+test('opaque connection failures offer site permission settings when permission queries are unsupported', async () => {
+  const queried = [];
+  const fixture = websiteFixture({
+    lang: 'ar',
+    permissions: { async query({ name }) { queried.push(name); throw new TypeError('Unsupported permission name'); } },
+    async fetch() { throw new TypeError('Failed to fetch'); }
+  });
+  await fixture.submit();
+  assert.equal(queried.length, 2);
+  assert.match(fixture.status.textContent, /إذن الاتصال المحلي في إعدادات الموقع/);
+  assert.doesNotMatch(fixture.status.textContent, /المتصفح منع/);
+});
+
+test('failed disconnect tells the user to close the session in the local Runtime', async () => {
+  for (const revoked of [false, true]) {
+    const fixture = websiteFixture({
+      lang: 'ar',
+      async fetch(url, options) {
+        if (options.method === 'DELETE') {
+          return revoked ? jsonResponse(200, { revoked: true }) : jsonResponse(500, {});
+        }
+        if (url.endsWith('/version')) return jsonResponse(200, { apiVersion: 1 });
+        if (url.endsWith('/request')) return jsonResponse(202, { requestId: 'request-fixture' });
+        if (url.endsWith('/status')) return jsonResponse(200, { status: 'paired', token: 'token-fixture' });
+        return jsonResponse(200, { session: { expiresAt: '2026-12-19T12:00:00Z' } });
+      }
+    });
+    await fixture.submit();
+    assert.equal(fixture.disconnectButton.hidden, false);
+    await fixture.disconnect();
+    assert.equal(fixture.disconnectButton.hidden, true);
+    assert.equal(fixture.connectButton.hidden, false);
+    assert.equal(fixture.status.textContent, revoked
+      ? 'تم قطع الاتصال وإلغاء جلسة المتصفح.'
+      : 'تم قطع الاتصال في الصفحة. أغلق الجلسة من نواة التشغيل المحلية.');
+  }
+});
+
+test('a readable gateway-unavailable response displays the disabled pairing message', async () => {
+  const fixture = websiteFixture({
+    lang: 'ar',
+    async fetch() { return jsonResponse(503, { code: 'BROWSER_GATEWAY_UNAVAILABLE' }); }
+  });
+  await fixture.submit();
+  assert.equal(fixture.status.textContent, 'الاقتران من المتصفح مقفول على النسخة دي');
 });

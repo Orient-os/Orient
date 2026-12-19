@@ -348,7 +348,7 @@ test('the public Connect page cannot read a disabled Runtime status and shows th
   assert.ok(failure.failure());
   assert.ok(diagnostics.some(message => message.includes('Access-Control-Allow-Origin')), diagnostics.join('\n'));
   await tab.waitForFunction(() => document.querySelector('#runtime-connect-status').textContent ===
-    'تعذّر الاتصال. افتح تطبيق ORIENT المحلي للتفاصيل، ثم أعد المحاولة.');
+    'تعذّر الاتصال. تأكد إن تطبيق ORIENT المحلي شغّال وراجع إذن الاتصال المحلي في إعدادات الموقع، ثم أعد المحاولة.');
   assert.ok(requests.length, 'The request must reach the Runtime');
   assert.ok(requests.every(({ origin, url }) => origin === publicOrigin && url === '/browser-runtime/version'));
 

@@ -704,3 +704,26 @@ test('a missing gateway API version returns 503 only to the configured origin', 
   assert.equal(foreign.status, 403);
   assert.equal(foreign.headers['access-control-allow-origin'], undefined);
 });
+
+
+test('a missing API version preserves valid preflight without permitting foreign or invalid preflight', async t => {
+  const { base } = await fixture(t, { missingApiVersion: true });
+  const headers = {
+    Origin: WEBSITE_ORIGIN,
+    'Access-Control-Request-Method': 'GET',
+    'Access-Control-Request-Private-Network': 'true'
+  };
+  const options = extra => request(base, '/browser-runtime/version', {
+    method: 'OPTIONS', headers: { ...headers, ...extra }
+  });
+  const allowed = await options();
+  assert.equal(allowed.status, 204);
+  assert.equal(allowed.headers['access-control-allow-origin'], WEBSITE_ORIGIN);
+  assert.equal(allowed.headers['access-control-allow-private-network'], 'true');
+  for (const invalid of [{ Origin: 'https://other.example' }, { 'Access-Control-Request-Method': 'POST' }]) {
+    const response = await options(invalid);
+    assert.equal(response.status, 403);
+    assert.equal(response.headers['access-control-allow-origin'], undefined);
+    assert.equal(response.headers['access-control-allow-private-network'], undefined);
+  }
+});

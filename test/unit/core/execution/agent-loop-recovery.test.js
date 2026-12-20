@@ -183,7 +183,13 @@ test('reconciliation completes a persisted operation without replaying the exter
         capability: 'external.side_effect',
         risk: 'high',
         requiresApproval: true,
-        approval: { approvalId: 'approval-1' }
+        approval: { approvalId: 'approval-1' },
+        onCheckpoint: async ({ reason, approvalConsumption }) => {
+          if (reason !== 'step_started') return;
+          assert.equal(approvalConsumption.approvalId, 'approval-1');
+          assert.equal(authorization.approvalService.consume(), true);
+          return { approvalConsumed: true };
+        }
       };
     }
   };

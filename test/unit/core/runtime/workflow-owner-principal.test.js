@@ -3,10 +3,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const WorkflowExecutionCoordinator = require('../../../../src/core/runtime/workflow-execution-coordinator');
+const { createPersistencePrincipal } = require('../../../../src/core/security/persistence-principal');
 const { WorkflowDefinition, WorkflowInstance } = require('../../../../src/core/workflow');
 
 function fixture() {
-  const principal = { tenantId: 'tenant-a', ownerId: 'owner-a', sessionId: 'session-a' };
+  const principal = createPersistencePrincipal({ tenantId: 'tenant-a', ownerId: 'owner-a', sessionId: 'session-a' });
   const calls = [];
   const definition = new WorkflowDefinition({
     id: 'owner-approval-test', version: 1, name: 'Owner approval test',

@@ -102,17 +102,18 @@ class SqliteWorkflowRepository {
     const tenantClause = effectiveTenant ? ' AND tenant_id=?' : '';
     const values = [String(executionId)];
     if (effectiveTenant) values.push(effectiveTenant);
+    const userClause = principal
+      ? " AND COALESCE(NULLIF(json_extract(payload, '$.userId'), ''), NULLIF(json_extract(payload, '$.metadata.userId'), '')) = ?"
+      : '';
+    if (principal) values.push(principal.userId);
     const rows = this.db.query(
       "SELECT payload FROM workflows WHERE json_extract(payload, '$.metadata.approvalBlocked')=1" +
       " AND json_extract(payload, '$.metadata.approvalExecutionId')=?" +
-      tenantClause + ' ORDER BY updated_at DESC' + (principal ? '' : ' LIMIT 1'),
+      tenantClause + userClause + ' ORDER BY updated_at DESC LIMIT 1',
       values
     );
-    for (const row of rows) {
-      const item = JSON.parse(row.payload);
-      if (!principal || assertRecordBelongsToPrincipal(item, principal)) return item;
-    }
-    return null;
+    const item = rows.length ? JSON.parse(rows[0].payload) : null;
+    return item && (!principal || assertRecordBelongsToPrincipal(item, principal)) ? item : null;
   }
 
   requestCancellation(workflowId, tenantId = null) {

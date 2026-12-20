@@ -333,7 +333,9 @@ class WorkflowExecutionCoordinator {
         return null;
       },
       persistAfterTick: !(this.missionEventSink && this.workflowRepository?.save),
-      executor: async () => this.executeRequest(text, { approval, approvals, persistencePrincipal })
+      executor: async () => this.executeRequest(text, {
+        approval, approvals, ...(persistencePrincipal ? { persistencePrincipal } : {})
+      })
     });
 
     const completed = await worker.tick();

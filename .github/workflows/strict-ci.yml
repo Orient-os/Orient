@@ -117,7 +117,13 @@ jobs:
           set -euo pipefail
           mapfile -t tests < <(find test/unit -type f -name '*.test.js' -print | sort)
           test "${#tests[@]}" -gt 0
-          node --test --test-timeout=120000 --test-reporter=spec "${tests[@]}"
+          report="$RUNNER_TEMP/orient-unit-spec.log"
+          if ! node --test --test-timeout=120000 --test-reporter=spec "${tests[@]}" 2>&1 | tee "$report"; then
+            while IFS= read -r result; do
+              printf '::error::%s\n' "$result"
+            done < <(awk '/^✖ failing tests:/{failed=1; next} failed && /^(test at |✖ |  .*Error:|    code:)/ && count++ < 30 {print}' "$report")
+            exit 1
+          fi
 
       - name: Run high-risk runtime integration proofs
         shell: bash

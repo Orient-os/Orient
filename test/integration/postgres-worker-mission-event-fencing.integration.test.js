@@ -1,16 +1,19 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { Pool } = require('pg');
 const { randomUUID } = require('node:crypto');
-const {
-  PostgresPersistence
-} = require('../../src/infrastructure/persistence/postgres/postgres-persistence');
 const {
   createWorkerPersistencePrincipal
 } = require('../../src/core/security/worker-persistence-principal');
+const { createPostgresTestContext } = require('../helpers/postgres-test-context');
 
-const pool = new Pool({ connectionString: process.env.DATABASE_URL });
-const persistence = new PostgresPersistence({ pool });
+let context;
+let pool;
+let persistence;
+
+test.before(async () => {
+  context = await createPostgresTestContext({ prefix: 'orient_mission_fencing' });
+  ({ pool, persistence } = context);
+});
 
 function workerPrincipal(tenantId, workerId) {
   return createWorkerPersistencePrincipal({
@@ -145,5 +148,5 @@ test('PostgreSQL rejects a stale mission-event append racing with expired lease 
 });
 
 test.after(async () => {
-  await pool.end();
+  await context?.close();
 });

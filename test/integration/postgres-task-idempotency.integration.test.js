@@ -1,11 +1,16 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
-const { Pool } = require('pg');
-const { PostgresPersistence } = require('../../src/infrastructure/persistence/postgres/postgres-persistence');
+const { createPostgresTestContext } = require('../helpers/postgres-test-context');
 
-const pool = new Pool({ connectionString: process.env.DATABASE_URL });
-const persistence = new PostgresPersistence({ pool });
+let context;
+let pool;
+let persistence;
+
+test.before(async () => {
+  context = await createPostgresTestContext({ prefix: 'orient_task_idempotency' });
+  ({ pool, persistence } = context);
+});
 
 test('PostgreSQL task idempotency is durable, tenant-scoped, and terminal-state safe', async () => {
   await persistence.initialize();
@@ -114,5 +119,5 @@ test('PostgreSQL concurrent terminal writes permit only one idempotency outcome'
 });
 
 test.after(async () => {
-  await pool.end();
+  await context?.close();
 });

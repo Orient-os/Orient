@@ -1,14 +1,16 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { Pool } = require('pg');
-const { PostgresPersistence, PostgresOwnerChatConversationRepository, PostgresOwnerWorkProfileRepository } = require('../../src/infrastructure/persistence/postgres/postgres-persistence');
 const { randomUUID } = require('node:crypto');
+const {
+  PostgresPersistence, PostgresOwnerChatConversationRepository, PostgresOwnerWorkProfileRepository
+} = require('../../src/infrastructure/persistence/postgres/postgres-persistence');
 const { createPersistencePrincipal } = require('../../src/infrastructure/persistence/postgres/persistence-principal');
 const { createWorkerPersistencePrincipal } = require('../../src/core/security/worker-persistence-principal');
 const DurableMissionEventSink = require('../../src/core/workflow/durable-mission-event-sink');
 const MissionEventRecovery = require('../../src/core/workflow/mission-event-recovery');
 const WorkflowDefinition = require('../../src/core/workflow/workflow-definition');
 const WorkflowInstance = require('../../src/core/workflow/workflow-instance');
+const { createPostgresTestContext } = require('../helpers/postgres-test-context');
 
 function makeOwnerPrincipal(tenantId, ownerId) {
   return createPersistencePrincipal({ tenantId, ownerId, sessionId: 'session-' + randomUUID() });
@@ -24,8 +26,14 @@ const AuthorizationService = require('../../src/core/agent/authorization/authori
 const CapabilityMapper = require('../../src/core/agent/capability/capability-mapper');
 const PolicyEngine = require('../../src/core/agent/policy/policy-engine');
 
-const pool = new Pool({ connectionString: process.env.DATABASE_URL });
-const persistence = new PostgresPersistence({ pool });
+let context;
+let pool;
+let persistence;
+
+test.before(async () => {
+  context = await createPostgresTestContext({ prefix: 'orient_persistence' });
+  ({ pool, persistence } = context);
+});
 
 test('PostgreSQL initializes versioned schema idempotently on a real server', async () => {
   await persistence.initialize();
@@ -911,7 +919,7 @@ test('PostgreSQL rolls back approval consumption with a failed step-start checkp
   assert.equal((await persistence.checkpoints.findLatest(execution.executionId, options)).snapshot.steps[0].operationId, step.operationId);
 });
 
-test.after(async () => { await pool.end(); });
+test.after(async () => { await context?.close(); });
 
 test('PostgreSQL worker lease cannot resurrect a durably cancelled workflow', async () => {
   const workflowId = 'cancel-lease-' + Date.now();

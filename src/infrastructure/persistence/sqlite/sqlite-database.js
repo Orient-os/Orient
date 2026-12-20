@@ -6,12 +6,41 @@ const { DatabaseSync } = require('node:sqlite');
 const ensurePrivateStorageDirectory = require('../../filesystem/private-storage-directory');
 
 const SCHEMA_VERSION = 2;
+const BUSY_TIMEOUT_MS = 5000;
+const SQLITE_BUSY = 5;
+const walRetryWait = new Int32Array(new SharedArrayBuffer(4));
 const SIDECAR_SUFFIXES = ['-wal', '-shm', '-journal'];
 
 function storageError(message, code, cause) {
   const error = new Error(message, cause ? { cause } : undefined);
   error.code = code;
   return error;
+}
+
+function enableWal(connection) {
+  const deadline = performance.now() + BUSY_TIMEOUT_MS;
+  let delay = 10;
+  let adjustedTimeout = false;
+  try {
+    for (;;) {
+      try {
+        return connection.prepare('PRAGMA journal_mode=WAL').get();
+      } catch (error) {
+        // SQLite may return BUSY without invoking its busy handler when
+        // simultaneous journal-mode changes contend for an exclusive lock.
+        const remaining = deadline - performance.now();
+        if (error.code !== 'ERR_SQLITE_ERROR' || error.errcode !== SQLITE_BUSY || remaining <= 0) throw error;
+        Atomics.wait(walRetryWait, 0, 0, Math.min(delay, remaining));
+        const nextTimeout = Math.floor(deadline - performance.now());
+        if (nextTimeout <= 0) throw error;
+        connection.exec('PRAGMA busy_timeout=' + nextTimeout);
+        adjustedTimeout = true;
+        delay = Math.min(delay * 2, 80);
+      }
+    }
+  } finally {
+    if (adjustedTimeout) connection.exec('PRAGMA busy_timeout=' + BUSY_TIMEOUT_MS);
+  }
 }
 
 function secureExistingFile(filePath, { required = false } = {}) {
@@ -113,9 +142,9 @@ class SqliteDatabase {
         this.assertSidecarsSecure();
       }
 
-      this.connection.exec('PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;');
+      this.connection.exec('PRAGMA busy_timeout=' + BUSY_TIMEOUT_MS + '; PRAGMA foreign_keys=ON;');
       this.assertSupportedSchemaVersion();
-      const journal = this.connection.prepare('PRAGMA journal_mode=WAL').get();
+      const journal = enableWal(this.connection);
       if (this.filePath !== ':memory:' &&
           String(journal?.journal_mode || '').toLowerCase() !== 'wal') {
         throw storageError('SQLite could not enable WAL journal mode', 'SQLITE_WAL_MODE_UNAVAILABLE');

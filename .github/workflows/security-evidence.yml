@@ -1,0 +1,166 @@
+name: ORIENT — Security Evidence (Mutation + Fuzzing)
+
+on:
+  pull_request:
+  push:
+    branches: ["main"]
+    paths:
+      - ".github/workflows/security-evidence.yml"
+      - "ci/security-evidence/**"
+      - "stryker.config.json"
+      - "package.json"
+      - "package-lock.json"
+      - "fuzz/**"
+      - "corpus/**"
+      - "src/core/security/**"
+      - "src/core/runtime/**"
+      - "src/core/execution/**"
+      - "src/infrastructure/persistence/json/**"
+      - "test/unit/core/security/**"
+      - "test/unit/owner-identity-service.test.js"
+      - "test/unit/core/runtime/**"
+      - "test/unit/infrastructure/**"
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: orient-security-evidence-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  mutation:
+    name: Mutation — ${{ matrix.target }} (Node 22)
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 60 || 15 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["owner-identity","execution-coordinator","event-repository"]' || '["password-policy"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22
+
+      - name: Install locked application and evidence dependencies
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          install -d "$RUNNER_TEMP/security-evidence"
+          cp ci/security-evidence/package*.json "$RUNNER_TEMP/security-evidence/"
+          npm ci --prefix "$RUNNER_TEMP/security-evidence" --ignore-scripts --no-audit --no-fund
+
+      - name: Run Stryker mutation analysis
+        env:
+          MUTATION_TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts reports
+          node <<'NODE'
+          const fs = require('node:fs');
+          const targets = {
+            'password-policy': {
+              source: 'src/core/security/password-policy.js',
+              tests: ['test/unit/core/security/password-policy.test.js']
+            },
+            'owner-identity': {
+              source: 'src/core/security/owner-identity-service.js',
+              tests: ['test/unit/owner-identity-service.test.js']
+            },
+            'execution-coordinator': {
+              source: 'src/core/runtime/request-execution-coordinator.js',
+              tests: ['test/unit/core/runtime/request-execution-coordinator.test.js']
+            },
+            'event-repository': {
+              source: 'src/infrastructure/persistence/json/event.repository.js',
+              tests: [
+                'test/unit/infrastructure/event-repository.test.js',
+                'test/unit/infrastructure/event-repository-hardening.test.js',
+                'test/unit/infrastructure/event-repository-concurrency.test.js',
+                'test/unit/infrastructure/persistence/json/event-repository.security.test.js',
+                'test/unit/infrastructure/persistence/json/event-repository-tenant-boundaries.test.js'
+              ]
+            }
+          };
+          const { source, tests } = targets[process.env.MUTATION_TARGET];
+          const config = JSON.parse(fs.readFileSync('stryker.config.json', 'utf8'));
+          config.mutate = [source];
+          config.commandRunner.command = ['node', '--test', '--test-timeout=120000', ...tests].join(' ');
+          fs.writeFileSync('stryker.matrix.config.json', JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
+          NODE
+          "$RUNNER_TEMP/security-evidence/node_modules/.bin/stryker" run stryker.matrix.config.json 2>&1 | tee "artifacts/stryker-$MUTATION_TARGET.log"
+          node <<'NODE'
+          const report = require('./reports/mutation/mutation.json');
+          const counts = { Killed: 0, Timeout: 0, Survived: 0, NoCoverage: 0 };
+          for (const file of Object.values(report.files)) {
+            for (const mutant of file.mutants) {
+              if (Object.hasOwn(counts, mutant.status)) counts[mutant.status]++;
+            }
+          }
+          const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
+          if (total === 0) throw new Error('No scored mutants were reported');
+          const score = 100 * (counts.Killed + counts.Timeout) / total;
+          console.log(`::notice::Mutation score ${score.toFixed(2)}% (${counts.Killed} killed, ${counts.Timeout} timeout, ${counts.Survived} survived, ${counts.NoCoverage} without coverage)`);
+          NODE
+
+      - name: Upload mutation evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: orient-stryker-${{ matrix.target }}-evidence
+          path: |
+            artifacts/stryker-${{ matrix.target }}.log
+            reports/**
+          if-no-files-found: warn
+          retention-days: 30
+
+  fuzz:
+    name: Jazzer corpus regression and scheduled fuzzing (Node 22)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22
+
+      - name: Install locked evidence dependencies
+        run: |
+          install -d "$RUNNER_TEMP/security-evidence"
+          cp ci/security-evidence/package*.json "$RUNNER_TEMP/security-evidence/"
+          npm ci --prefix "$RUNNER_TEMP/security-evidence" --ignore-scripts --no-audit --no-fund
+
+      - name: Replay the owner session and event corpora
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/jazzer
+          for target in owner-auth event-normalize; do
+            "$RUNNER_TEMP/security-evidence/node_modules/.bin/jazzer" "fuzz/$target.fuzz.js" --sync --mode=regression "corpus/$target" 2>&1 | tee "artifacts/jazzer/$target-regression.log"
+          done
+
+      - name: Run bounded fuzz campaigns
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          for target in owner-auth event-normalize; do
+            "$RUNNER_TEMP/security-evidence/node_modules/.bin/jazzer" "fuzz/$target.fuzz.js" --sync "corpus/$target" -- -max_total_time=45 -print_final_stats=1 2>&1 | tee "artifacts/jazzer/$target-fuzz.log"
+          done
+
+      - name: Upload fuzzing evidence and corpus
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: orient-jazzer-fuzz-evidence
+          path: |
+            artifacts/jazzer/**
+            corpus/**
+            crash-*
+            leak-*
+            timeout-*
+          if-no-files-found: warn
+          retention-days: 30

@@ -36,6 +36,7 @@ jobs:
         with:
           path: ${{ env.PAGES_ARTIFACT }}
           retention-days: 7
+          include-hidden-files: true
 
   deploy:
     name: Deploy to GitHub Pages

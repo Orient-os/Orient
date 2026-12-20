@@ -572,23 +572,23 @@ function createOwnerServer(options = {}) {
     try { filePath = path.resolve(WEB_ROOT, '.' + decodeURIComponent(pathname)); }
     catch { return sendJson(res, 400, { error: 'Invalid path' }); }
     if (!filePath.startsWith(WEB_ROOT + path.sep)) return sendJson(res, 403, { error: 'Forbidden' });
+    if (filePath === path.join(WEB_ROOT, 'auth.html') || filePath === path.join(WEB_ROOT, 'account.html')) {
+      let html;
+      try {
+        html = await fs.promises.readFile(filePath, 'utf8');
+        if (req.method !== 'HEAD') html = renderPasswordPolicy(html);
+      } catch (error) {
+        return error.code === 'ENOENT' || error.code === 'EISDIR'
+          ? sendJson(res, 404, { error: 'Not found' })
+          : sendJson(res, 500, { error: 'Could not read page' });
+      }
+      res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-store' });
+      return res.end(req.method === 'HEAD' ? undefined : html);
+    }
     let stat;
     try { stat = fs.statSync(filePath); }
     catch { return sendJson(res, 404, { error: 'Not found' }); }
     if (!stat.isFile()) return sendJson(res, 404, { error: 'Not found' });
-    if (filePath === path.join(WEB_ROOT, 'auth.html') || filePath === path.join(WEB_ROOT, 'account.html')) {
-      let html;
-      if (req.method !== 'HEAD') {
-        try { html = renderPasswordPolicy(await fs.promises.readFile(filePath, 'utf8')); }
-        catch (error) {
-          return error.code === 'ENOENT'
-            ? sendJson(res, 404, { error: 'Not found' })
-            : sendJson(res, 500, { error: 'Could not read page' });
-        }
-      }
-      res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-store' });
-      return res.end(html);
-    }
     res.writeHead(200, { 'Content-Type': MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream', 'Cache-Control': path.extname(filePath) === '.html' ? 'no-store' : 'public, max-age=300' });
     if (req.method === 'HEAD') return res.end();
     fs.createReadStream(filePath).pipe(res);

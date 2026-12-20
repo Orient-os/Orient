@@ -120,7 +120,7 @@ test('owner alone can open the dashboard after mandatory password replacement', 
 
   const html = await fetch(base + '/dashboard.html', { headers: { cookie }, redirect: 'manual' });
   assert.equal(html.status, 200);
-  assert.match(await html.text(), /لوحة تحكم المالك/);
+  assert.match(await html.text(), /لوحة تحكم الإدارة/);
 
   const users = await fetch(base + '/api/owner/users', { headers: { cookie } });
   assert.equal(users.status, 200);

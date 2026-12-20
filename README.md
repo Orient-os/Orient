@@ -47,7 +47,7 @@ Before running the full `npm test` suite, follow [Tests and CI](#tests-and-ci) t
 
 ### First local run
 
-The first owner setup requires a unique bootstrap password of at least 15 characters. Keep it private and do not commit it. First startup rejects the old 10-digit bootstrap password. Update deployment scripts to generate a non-common secret of at least 15 characters. New owner and user passwords must be at least 15 characters and must pass the bundled common-password list. Spaces and pasted input are accepted, and the policy is applied on creation and change. Existing passwords remain valid for sign-in.
+The first owner setup requires a unique bootstrap password of at least 16 characters. Keep it private and do not commit it. First startup rejects the old 10-digit bootstrap password. Update deployment scripts to generate a non-common secret of at least 16 characters. New owner passwords must be at least 16 characters. New user passwords must be at least 15 characters. Both must pass the bundled common-password list. Spaces and pasted input are accepted, and the policy is applied on creation and change. Existing passwords remain valid for sign-in.
 
 Linux, macOS, or Termux:
 
@@ -94,7 +94,7 @@ Common configuration variables read by the current code include:
 | ORIENT_OLLAMA_BASE_URL | Local Ollama endpoint | http://127.0.0.1:11434 |
 | ORIENT_OLLAMA_MODEL | Ollama model name | llama3.2:3b |
 | ORIENT_OLLAMA_TIMEOUT_MS | Ollama request timeout | 60000 |
-| ORIENT_OWNER_BOOTSTRAP_PASSWORD | First-run owner bootstrap secret | Required only when initializing a new owner identity; minimum 15 characters |
+| ORIENT_OWNER_BOOTSTRAP_PASSWORD | First-run owner bootstrap secret | Required only when initializing a new owner identity; minimum 16 characters |
 
 Additional runtime limits and persistence tuning options are defined in [src/core/config/index.js](src/core/config/index.js). Never commit secrets or real database credentials.
 

@@ -3,55 +3,86 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#080b12">
-<title>ORIENT — دخول المالك</title>
-<style>
-:root{color-scheme:dark;--bg:#080b12;--panel:#101722;--ink:#f3f6fb;--muted:#9caabd;--line:#253344;--mint:#83f2d0;--blue:#80aaff;--danger:#ff9b9b}
-*{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 80% 0%,#183d4930,transparent 40%),linear-gradient(180deg,#080b12,#0a1019);color:var(--ink);font:16px/1.7 system-ui,-apple-system,"Segoe UI",sans-serif;display:grid;place-items:center;padding:22px}.shell{width:min(100%,460px)}.brand{display:flex;align-items:center;justify-content:center;gap:12px;margin-bottom:26px;font-weight:800;letter-spacing:.2em;font-size:19px}.brand-logo{width:34px;height:34px;display:block;flex:none;border-radius:10px}.panel{border:1px solid #ffffff1a;background:#101722df;border-radius:18px;padding:clamp(22px,6vw,36px);box-shadow:0 28px 90px #0005}.eyebrow{font-size:11px;letter-spacing:.18em;color:var(--mint);font-weight:750}.panel h1{font-size:29px;line-height:1.25;margin:8px 0}.muted{color:var(--muted);font-size:14px;margin:0 0 24px}label{display:block;font-size:13px;margin:16px 0 7px;color:#dbe5f2}input{width:100%;background:#080d15;border:1px solid var(--line);border-radius:9px;padding:13px 14px;color:var(--ink);font:inherit;outline:none}input:focus{border-color:var(--mint);box-shadow:0 0 0 3px #83f2d018}.button{width:100%;border:1px solid var(--mint);border-radius:9px;background:var(--mint);color:#07120f;font-weight:800;padding:13px;margin-top:20px;cursor:pointer;font:inherit}.button:disabled{opacity:.55;cursor:wait}.message{display:none;border:1px solid #ffffff20;background:#ffffff08;border-radius:9px;padding:11px 13px;font-size:13px;margin-top:15px}.message.error{display:block;color:var(--danger);border-color:#ff9b9b55}.message.ok{display:block;color:var(--mint);border-color:#83f2d055}.security{font-size:12px;color:#8190a4;margin-top:20px}.back{display:block;text-align:center;margin-top:18px;color:#b8c6d8;text-decoration:none;font-size:13px}.hidden{display:none!important}.badge{display:inline-block;border:1px solid #83f2d055;border-radius:999px;padding:4px 10px;color:var(--mint);font-size:12px;margin-bottom:8px}
-</style>
+<meta name="theme-color" content="#050508">
+<meta name="description" content="ORIENT — بوابة وصول الإدارة.">
+<title>ORIENT — دخول الإدارة</title>
+<link rel="icon" type="image/svg+xml" href="/assets/orient-logo.svg">
+<link rel="stylesheet" href="/assets/orient-ui.css?v=4">
 </head>
-<body>
-<main class="shell">
-  <div class="brand"><img class="brand-logo" src="/assets/orient-logo.svg" alt="" aria-hidden="true"><span>ORIENT</span></div>
-  <section class="panel" aria-live="polite">
-    <div class="eyebrow">OWNER ACCESS · وصول المالك</div>
-    <section id="loginView">
-      <h1>تسجيل دخول المالك</h1>
-      <p class="muted">استخدم حساب المالك. في أول دخول ستُطلب منك إعادة تعيين كلمة المرور.</p>
-      <form id="loginForm">
-        <label for="username">اسم المستخدم</label><input id="username" name="username" autocomplete="username" value="Admin" required>
-        <label for="loginPassword">كلمة المرور</label><input id="loginPassword" name="password" type="password" autocomplete="current-password" required>
-        <button class="button" type="submit">تسجيل الدخول</button>
-      </form>
+<body class="o-page o-otp-page">
+<main class="o-otp-stage">
+  <div class="o-otp-shell">
+    <div class="o-otp-frame">ADMIN VERIFICATION<small>ORIENT · تحقق الإدارة</small></div>
+    <section class="o-otp-card" aria-live="polite">
+      <section id="loginView">
+        <h1>تحقق الإدارة</h1>
+        <p class="o-otp-sub">أكّد هويتك للوصول إلى أدوات إدارة نسخة ORIENT المحلية.</p>
+        <form id="loginForm">
+          <div class="o-field">
+            <label for="username">اسم المستخدم</label>
+            <input class="o-input" id="username" name="username" autocomplete="username" value="Admin" required>
+          </div>
+          <div class="o-field">
+            <label for="loginPassword">كلمة المرور</label>
+            <div class="o-input-wrap">
+              <input class="o-input has-toggle" id="loginPassword" name="password" type="password" autocomplete="current-password" required>
+              <button class="o-toggle" type="button" data-password-toggle="loginPassword" aria-label="إظهار كلمة المرور" title="إظهار كلمة المرور">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
+              </button>
+            </div>
+          </div>
+          <button class="o-btn o-btn-primary o-btn-block" type="submit" style="margin-top:22px">تسجيل الدخول</button>
+        </form>
+      </section>
+
+      <section id="changeView" hidden>
+        <span class="o-otp-badge"><i class="o-otp-dot"></i>خطوة إلزامية · FIRST SIGN-IN</span>
+        <h1>أنشئ كلمة مرورك الخاصة</h1>
+        <p class="o-otp-sub">لن يُسمح بالمتابعة قبل حفظ كلمة مرور جديدة. استخدم {{MIN_OWNER_PASSWORD_LENGTH}} حرفًا على الأقل، ولا تشاركها مع أحد.</p>
+        <form id="changeForm">
+          <div class="o-field">
+            <label for="newPassword">كلمة المرور الجديدة</label>
+            <div class="o-input-wrap">
+              <input class="o-input has-toggle" id="newPassword" type="password" autocomplete="new-password" minlength="{{MIN_OWNER_PASSWORD_LENGTH}}" required>
+              <button class="o-toggle" type="button" data-password-toggle="newPassword" aria-label="إظهار كلمة المرور" title="إظهار كلمة المرور">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
+              </button>
+            </div>
+          </div>
+          <div class="o-field">
+            <label for="confirmPassword">تأكيد كلمة المرور</label>
+            <div class="o-input-wrap">
+              <input class="o-input has-toggle" id="confirmPassword" type="password" autocomplete="new-password" minlength="{{MIN_OWNER_PASSWORD_LENGTH}}" required>
+              <button class="o-toggle" type="button" data-password-toggle="confirmPassword" aria-label="إظهار كلمة المرور" title="إظهار كلمة المرور">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
+              </button>
+            </div>
+          </div>
+          <button class="o-btn o-btn-primary o-btn-block" type="submit" style="margin-top:22px">حفظ كلمة المرور والمتابعة</button>
+        </form>
+      </section>
+
+      <section id="homeView" hidden>
+        <span class="o-otp-badge"><i class="o-otp-dot"></i>تم التحقق من الجلسة</span>
+        <h1>مرحبًا بك، Admin</h1>
+        <p class="o-otp-sub">تم تسجيل الدخول إلى بوابة الإدارة. هذه بداية طبقة الهوية؛ أدوات الإدارة الفعلية ستُربط بالخدمات والصلاحيات بعد اجتياز اختبارات الأمان.</p>
+        <button id="logoutButton" class="o-btn o-btn-block" type="button" style="margin-top:18px">تسجيل الخروج</button>
+      </section>
+
+      <div id="message" class="o-message" role="status"></div>
+      <p class="o-otp-meta" style="margin-bottom:0">ORIENT · GOVERNED ADMIN ACCESS</p>
     </section>
-    <section id="changeView" class="hidden">
-      <span class="badge">خطوة إلزامية · FIRST SIGN-IN</span>
-      <h1>أنشئ كلمة مرورك الخاصة</h1>
-      <p class="muted">لن يُسمح بالمتابعة قبل حفظ كلمة مرور جديدة. استخدم 15 حرفًا على الأقل، ولا تشاركها مع أحد.</p>
-      <form id="changeForm">
-        <label for="newPassword">كلمة المرور الجديدة</label><input id="newPassword" type="password" autocomplete="new-password" required>
-        <label for="confirmPassword">تأكيد كلمة المرور</label><input id="confirmPassword" type="password" autocomplete="new-password" required>
-        <button class="button" type="submit">حفظ كلمة المرور والمتابعة</button>
-      </form>
-    </section>
-    <section id="homeView" class="hidden">
-      <span class="badge">تم التحقق من الجلسة</span>
-      <h1>مرحبًا بك، Admin</h1>
-      <p class="muted">تم تسجيل الدخول إلى بوابة المالك. هذه بداية طبقة الهوية؛ أدوات الإدارة الفعلية ستُربط بالخدمات والصلاحيات بعد اجتياز اختبارات الأمان.</p>
-      <button id="logoutButton" class="button" type="button">تسجيل الخروج</button>
-    </section>
-    <div id="message" class="message" role="status"></div>
-    <p class="security">تُحفظ كلمة المرور كتجزئة تشفيرية على الجهاز، ولا تُحفظ كنص مكشوف. لا تشغّل هذه الخدمة على الإنترنت العام قبل إعداد HTTPS وحماية نشر مناسبة.</p>
-  </section>
-  <a class="back" href="/">العودة إلى موقع ORIENT ←</a>
+    <p class="o-otp-foot">تُحفظ كلمة المرور كتجزئة تشفيرية على الجهاز، ولا تُحفظ كنص مكشوف. لا تشغّل هذه الخدمة على الإنترنت العام قبل إعداد HTTPS وحماية نشر مناسبة.</p>
+    <a class="o-back" href="/" style="justify-self:center">العودة إلى موقع ORIENT ←</a>
+  </div>
 </main>
 <script>
 (() => {
  const $ = id => document.getElementById(id);
  let csrfToken = '';
  const views = ['loginView','changeView','homeView'];
- function show(view){ views.forEach(id => $(id).classList.toggle('hidden',id!==view)); $('message').className='message'; $('message').textContent=''; }
- function message(text,kind='error'){ $('message').textContent=text; $('message').className='message '+kind; }
+ function show(view){ views.forEach(id => $(id).hidden = id !== view); $('message').className='o-message'; $('message').textContent=''; }
+ function message(text,kind='error'){ $('message').textContent=text; $('message').className='o-message '+(kind==='ok'?'ok':'show'); }
  async function api(path,body){
    const response=await fetch(path,{method:body===undefined?'GET':'POST',headers:body===undefined?{}:{'Content-Type':'application/json',...(path==='/api/owner/login'?{}:{'x-orient-csrf':csrfToken})},body:body===undefined?undefined:JSON.stringify(body),credentials:'same-origin'});
    let data={};try{data=await response.json()}catch{}
@@ -73,14 +104,15 @@
  });
  $('changeForm').addEventListener('submit',async event=>{
    event.preventDefault();const password=$('newPassword').value;const confirmPassword=$('confirmPassword').value;
-
+   if(Array.from(password).length<$('newPassword').minLength){message('كلمة المرور يجب أن تكون '+$('newPassword').minLength+' حرفًا على الأقل.');return}
    if(password!==confirmPassword){message('كلمتا المرور غير متطابقتين.');return}
-   const button=$('changeForm').querySelector('button');button.disabled=true;
+   const button=$('changeForm').querySelector('button[type="submit"]');button.disabled=true;
    try{const data=await api('/api/owner/password',{password,confirmPassword});csrfToken=data.csrfToken||'';$('newPassword').value='';$('confirmPassword').value='';location.href='/dashboard.html'}
    catch(error){message(error.message)}
    finally{button.disabled=false}
  });
  $('logoutButton').addEventListener('click',async()=>{try{await api('/api/owner/logout',{})}catch{}show('loginView');message('تم تسجيل الخروج.','ok')});
+ document.querySelectorAll('[data-password-toggle]').forEach(btn=>{btn.addEventListener('click',()=>{const input=$(btn.dataset.passwordToggle);if(!input)return;const show=input.type==='password';input.type=show?'text':'password';btn.classList.toggle('is-visible',show);btn.setAttribute('aria-label',show?'إخفاء كلمة المرور':'إظهار كلمة المرور')})});
  refresh();
 })();
 </script>

@@ -28,7 +28,7 @@ This document separates repository/CI evidence from physical-device evidence. A 
 
 1. Install/update Termux from a trusted source and open it.
 2. Obtain the exact repository commit under test in Termux, then run `npm ci`. Use Node.js 22 or 24, consistent with CI.
-3. On a first local bootstrap only, set `ORIENT_OWNER_BOOTSTRAP_PASSWORD` to a unique strong local password (at least 15 characters) and start the server with `npm start`. Keep that value only in the local Termux shell; do not commit it or send it in chat.
+3. On a first local bootstrap only, set `ORIENT_OWNER_BOOTSTRAP_PASSWORD` to a unique strong local password (at least 16 characters) and start the server with `npm start`. Keep that value only in the local Termux shell; do not commit it or send it in chat.
 4. Confirm the server responds locally at `http://127.0.0.1:8080` and complete the owner setup/password-rotation flow in the local browser if required.
 5. Download `orient-one-android-debug-apk` from the Actions run above, extract the APK, and calculate the APK file's own SHA-256 locally (for example, `sha256sum app-debug.apk`). Record that value; do not substitute the ZIP digest above.
 6. Install the APK using Android's package installer. If Android asks permission to install from that source, grant it only for the trusted download flow and revoke it afterward if appropriate.

@@ -24,7 +24,7 @@ test('owner first-run login forces password replacement and persists only a pass
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-owner-auth-'));
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
   const bootstrap = ['temporary', 'owner', 'test', 'password'].join('-');
-  const permanent = '  smooth pebble';
+  const permanent = '  smooth pebbles';
   let instance = createOwnerServer({ dataDir, bootstrapPassword: bootstrap, log: () => {} });
   let base = await listen(instance.server);
   t.after(async () => close(instance.server));

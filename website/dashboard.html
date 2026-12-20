@@ -1,25 +1,62 @@
 <!doctype html>
-<html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#080b12"><title>ORIENT — لوحة المالك</title>
-<style>
-:root{color-scheme:dark;--bg:#080b12;--panel:#101722;--ink:#f3f6fb;--muted:#9caabd;--line:#253344;--mint:#83f2d0;--danger:#ff9b9b}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.7 system-ui,sans-serif}.wrap{width:min(1100px,calc(100% - 32px));margin:auto}.top{border-bottom:1px solid #ffffff18;padding:18px 0}.top .wrap{display:flex;align-items:center;justify-content:space-between;gap:14px}.brand{font-weight:850;letter-spacing:.12em}.btn{border:1px solid var(--line);border-radius:9px;padding:9px 14px;background:#0b111a;color:var(--ink);font:inherit;cursor:pointer}.hero{padding:38px 0 20px}.eyebrow{color:var(--mint);font-size:12px;letter-spacing:.12em;font-weight:800}.hero h1{margin:7px 0;font-size:clamp(26px,5vw,38px)}.muted{color:var(--muted)}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin:24px 0}.card{background:var(--panel);border:1px solid #ffffff18;border-radius:14px;padding:20px}.num{font-size:32px;font-weight:850;color:var(--mint)}.tablebox{overflow:auto;border:1px solid #ffffff18;border-radius:12px;background:var(--panel)}table{width:100%;border-collapse:collapse;min-width:500px}th,td{text-align:right;padding:12px 16px;border-bottom:1px solid #ffffff12}th{color:var(--muted);font-size:12px}td{font-size:14px}.status{color:var(--mint)}.error{color:var(--danger)}.note{font-size:12px;color:var(--muted);margin:18px 0 40px}
-</style></head><body><header class="top"><div class="wrap"><div class="brand"><img src="/assets/orient-logo.svg" alt="" aria-hidden="true" width="30" height="30" style="vertical-align:middle;margin-inline-end:8px"> ORIENT <span class="muted">/ OWNER</span></div><div><a class="btn" href="/">عرض الموقع</a> <button class="btn" id="logout">تسجيل الخروج</button></div></div></header>
-<main class="wrap"><section class="hero"><div class="eyebrow">PRIVATE CONTROL CENTER · مساحة المالك</div><h1>لوحة تحكم المالك</h1><p class="muted">هذه المساحة لا تُفتح إلا بجلسة المالك المعتمدة. الحسابات العامة لا تحصل على هذه الصلاحيات.</p></section>
-<section class="grid"><article class="card"><div class="muted">الحسابات المسجلة</div><div class="num" id="userCount">—</div></article><article class="card"><div class="muted">حالة الجلسة</div><div class="num" style="font-size:22px">موثقة</div><div class="muted">Admin</div></article></section>
-<section class="card" id="runtime-card" aria-live="polite" style="margin:24px 0">
-<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap"><h2 style="margin:0">اتصال محرك ORIENT</h2><span id="runtime-status" class="status">جارٍ التحقق من Runtime…</span><button class="btn" id="refresh-runtime" type="button">فحص الاتصال</button></div>
-<p id="runtime-detail" class="muted">سيتم فحص واجهة المهام المحمية وقراءة العدد الفعلي من الخادم، دون عرض محتوى المهام.</p>
-<a class="btn" href="/workbench">فتح مساحة اختبار المهام</a>
-</section>
-<h2>حسابات الموقع</h2><p id="status" class="muted">جارٍ تحميل البيانات…</p><div class="tablebox"><table><thead><tr><th>اسم المستخدم</th><th>نوع الحساب</th><th>تاريخ الإنشاء</th><th>الحالة</th><th>إجراء</th></tr></thead><tbody id="users"><tr><td colspan="5">جارٍ التحميل…</td></tr></tbody></table></div>
-<p class="note">يمكنك إيقاف الحساب العادي أو إعادة تفعيله؛ إيقاف الحساب ينهي جلساته الحالية. لا تتوفر حاليًا أدوات حذف الحساب أو تغيير دوره. التخزين محلي بصيغة JSON والجلسات داخل الذاكرة، لذلك لا تنشر الخادم على الإنترنت العام قبل الانتقال إلى تخزين وجلسات إنتاجية وإعداد HTTPS ومراجعة أمنية.</p></main>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#080b12">
+<meta name="description" content="ORIENT — لوحة تحكم الإدارة.">
+<title>ORIENT — لوحة الإدارة</title>
+<link rel="icon" type="image/svg+xml" href="/assets/orient-logo.svg">
+<link rel="stylesheet" href="/assets/orient-ui.css?v=2">
+</head>
+<body class="o-page">
+<header class="o-topbar"><div class="o-topbar-inner">
+  <a class="o-brand" href="/" aria-label="ORIENT"><img class="brand-logo" src="/assets/orient-logo.svg" alt="" aria-hidden="true"><span>ORIENT <small>/ ADMIN</small></span></a>
+  <div class="o-topbar-actions"><a class="o-btn o-btn-ghost" href="/">عرض الموقع</a><button class="o-btn" id="logout">تسجيل الخروج</button></div>
+</div></header>
+
+<main class="o-wrap">
+  <section class="o-hero">
+    <div class="o-eyebrow">PRIVATE CONTROL CENTER · مساحة الإدارة</div>
+    <h1>لوحة تحكم الإدارة</h1>
+    <p class="o-muted">هذه المساحة لا تُفتح إلا بجلسة الإدارة المعتمدة. الحسابات العامة لا تحصل على هذه الصلاحيات.</p>
+  </section>
+
+  <section class="o-grid" style="grid-template-columns:repeat(auto-fit,minmax(230px,1fr))">
+    <article class="o-stat"><small>الحسابات المسجلة</small><strong id="userCount">—</strong></article>
+    <article class="o-stat"><small>حالة الجلسة</small><strong style="font-size:22px">موثقة</strong><small>Admin</small></article>
+  </section>
+
+  <section class="o-glass o-card-block" id="runtime-card" aria-live="polite">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+      <h2>اتصال محرك ORIENT</h2>
+      <span id="runtime-status" class="status" style="font-weight:700">جارٍ التحقق من Runtime…</span>
+      <button class="o-btn" id="refresh-runtime" type="button">فحص الاتصال</button>
+    </div>
+    <p id="runtime-detail" class="o-muted">سيتم فحص واجهة المهام المحمية وقراءة العدد الفعلي من الخادم، دون عرض محتوى المهام.</p>
+    <a class="o-btn o-btn-primary" href="/workbench">فتح مساحة اختبار المهام</a>
+  </section>
+
+  <h2 class="o-section-title">حسابات الموقع</h2>
+  <p id="status" class="muted">جارٍ تحميل البيانات…</p>
+  <div class="o-table-wrap">
+    <table class="o-table">
+      <thead><tr><th>اسم المستخدم</th><th>نوع الحساب</th><th>تاريخ الإنشاء</th><th>الحالة</th><th>إجراء</th></tr></thead>
+      <tbody id="users"><tr><td colspan="5">جارٍ التحميل…</td></tr></tbody>
+    </table>
+  </div>
+  <p class="o-note">يمكنك إيقاف الحساب العادي أو إعادة تفعيله؛ إيقاف الحساب ينهي جلساته الحالية. لا تتوفر حاليًا أدوات حذف الحساب أو تغيير دوره. التخزين محلي بصيغة JSON والجلسات داخل الذاكرة، لذلك لا تنشر الخادم على الإنترنت العام قبل الانتقال إلى تخزين وجلسات إنتاجية وإعداد HTTPS ومراجعة أمنية.</p>
+</main>
 <script>
 (async()=>{const $=id=>document.getElementById(id);const status=$('status'),usersBody=$('users');let csrfToken='';
 function escapeHtml(value){return String(value).replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]))}
 async function loadRuntimeStatus(){const badge=$('runtime-status'),detail=$('runtime-detail');badge.textContent='جارٍ التحقق من Runtime…';badge.className='status';detail.textContent='جارٍ قراءة ملخص المهام من واجهة Runtime المحمية.';try{const response=await fetch('/api/v1/tasks?limit=1&offset=0',{credentials:'same-origin',cache:'no-store'});const result=await response.json().catch(()=>({}));if(response.status===401){location.href='/auth?mode=owner';return}if(!response.ok)throw Error(result.error||'تعذر الوصول إلى واجهة المهام');const total=result.page?.total;if(!Number.isSafeInteger(total)||total<0)throw Error('استجابة Runtime لا تحتوي على إجمالي مهام صالح');badge.textContent='متصل · Runtime يستجيب';badge.className='status';detail.textContent='تم التحقق من واجهة المهام المحمية. إجمالي المهام المسجل فعليًا: '+total+'. هذه قراءة من الخادم وليست حالة ثابتة.'}catch(error){badge.textContent='تعذر التحقق من Runtime';badge.className='error';detail.textContent='فشل فحص واجهة المهام: '+(error.message||'خطأ غير معروف')+'. لن نعرض النظام على أنه متصل دون استجابة صحيحة.'}}
 $('refresh-runtime').addEventListener('click',loadRuntimeStatus);
-async function loadUsers(){status.textContent='جارٍ تحميل الحسابات…';status.className='muted';try{const meResponse=await fetch('/api/owner/me',{credentials:'same-origin',cache:'no-store'});if(!meResponse.ok){location.href='/auth?mode=owner';return}const me=await meResponse.json();csrfToken=me.csrfToken||'';const response=await fetch('/api/owner/users',{credentials:'same-origin',cache:'no-store'});if(response.status===401||response.status===403){location.href='/auth?mode=owner';return}const data=await response.json();if(!response.ok)throw Error(data.error||'تعذر تحميل الحسابات');$('userCount').textContent=data.count;status.textContent='تم تحميل الحسابات.';usersBody.innerHTML=data.users.length?data.users.map(user=>'<tr><td>'+escapeHtml(user.username)+'</td><td>مستخدم عادي</td><td>'+escapeHtml(new Date(user.createdAt).toLocaleString('ar-EG'))+'</td><td class="'+(user.disabled?'error':'status')+'">'+(user.disabled?'موقوف':'نشط')+'</td><td><button class="btn" type="button" data-user-id="'+escapeHtml(user.id)+'" data-disabled="'+String(Boolean(user.disabled))+'" aria-label="'+(user.disabled?'إعادة تفعيل':'إيقاف')+' '+escapeHtml(user.username)+'">'+(user.disabled?'إعادة تفعيل الحساب':'إيقاف الحساب')+'</button></td></tr>').join(''):'<tr><td colspan="5">لا توجد حسابات مسجلة حتى الآن.</td></tr>'}catch(error){status.textContent=error.message||'تعذر تحميل الحسابات';status.className='error'}}
+async function loadUsers(){status.textContent='جارٍ تحميل الحسابات…';status.className='muted';try{const meResponse=await fetch('/api/owner/me',{credentials:'same-origin',cache:'no-store'});if(!meResponse.ok){location.href='/auth?mode=owner';return}const me=await meResponse.json();csrfToken=me.csrfToken||'';const response=await fetch('/api/owner/users',{credentials:'same-origin',cache:'no-store'});if(response.status===401||response.status===403){location.href='/auth?mode=owner';return}const data=await response.json();if(!response.ok)throw Error(data.error||'تعذر تحميل الحسابات');$('userCount').textContent=data.count;status.textContent='تم تحميل الحسابات.';usersBody.innerHTML=data.users.length?data.users.map(user=>'<tr><td>'+escapeHtml(user.username)+'</td><td>مستخدم عادي</td><td>'+escapeHtml(new Date(user.createdAt).toLocaleString('ar-EG'))+'</td><td class="'+(user.disabled?'error':'status')+'">'+(user.disabled?'موقوف':'نشط')+'</td><td><button class="o-btn" type="button" data-user-id="'+escapeHtml(user.id)+'" data-disabled="'+String(Boolean(user.disabled))+'" aria-label="'+(user.disabled?'إعادة تفعيل':'إيقاف')+' '+escapeHtml(user.username)+'">'+(user.disabled?'إعادة تفعيل الحساب':'إيقاف الحساب')+'</button></td></tr>').join(''):'<tr><td colspan="5">لا توجد حسابات مسجلة حتى الآن.</td></tr>'}catch(error){status.textContent=error.message||'تعذر تحميل الحسابات';status.className='error'}}
 usersBody.addEventListener('click',async event=>{const button=event.target.closest('button[data-user-id]');if(!button)return;const userId=button.dataset.userId,wasDisabled=button.dataset.disabled==='true';if(!confirm(wasDisabled?'هل تريد إعادة تفعيل هذا الحساب؟':'هل تريد إيقاف هذا الحساب؟ سيتم إنهاء جلساته الحالية.'))return;button.disabled=true;status.textContent=wasDisabled?'جارٍ إعادة تفعيل الحساب…':'جارٍ إيقاف الحساب وإنهاء جلساته…';status.className='muted';try{const response=await fetch('/api/owner/users/'+encodeURIComponent(userId)+'/status',{method:'POST',headers:{'Content-Type':'application/json','x-orient-csrf':csrfToken},credentials:'same-origin',cache:'no-store',body:JSON.stringify({disabled:!wasDisabled})});const data=await response.json().catch(()=>({}));if(!response.ok)throw Error(data.error||'تعذر تحديث حالة الحساب');await loadUsers();status.textContent=wasDisabled?'تمت إعادة تفعيل الحساب.':'تم إيقاف الحساب وإنهاء جلساته.';status.className='status'}catch(error){status.textContent=error.message||'تعذر تحديث الحساب';status.className='error';button.disabled=false}});
 $('logout').addEventListener('click',async()=>{try{await fetch('/api/owner/logout',{method:'POST',headers:{'Content-Type':'application/json','x-orient-csrf':csrfToken},credentials:'same-origin',body:'{}'})}finally{location.href='/auth?mode=owner'}});
 await Promise.all([loadUsers(),loadRuntimeStatus()]);
 })();
-</script></body></html>
+</script>
+</body>
+</html>

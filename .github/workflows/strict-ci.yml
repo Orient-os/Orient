@@ -322,6 +322,19 @@ jobs:
             --property=OOMPolicy=kill \
             -- /usr/bin/true
 
+      - name: Verify owner resume with the real sandbox
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/orient-owner-resume.tap"
+          if node --test --test-timeout=120000 test/integration/http-owner-approval-resume-restart.test.js | tee "$report"; then
+            exit 0
+          fi
+          while IFS= read -r result; do
+            printf '::error file=test/integration/http-owner-approval-resume-restart.test.js::%s\n' "$result"
+          done < <(awk '/^not ok /{print; failed=1} failed && /^  (error|code|expected|actual):/{print} /^  \.\.\./{failed=0}' "$report")
+          exit 1
+
       - name: Run every repository test
         shell: bash
         env:

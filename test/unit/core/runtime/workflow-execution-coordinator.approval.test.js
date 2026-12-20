@@ -386,3 +386,25 @@ test('approval resume appends a replayable snapshot event before durable state r
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('approval reconciliation and cancellation keep foreign workflows unchanged', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-approval-owner-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { repository, coordinator } = createCoordinator(root);
+  await saveApprovalBlockedWorkflow(repository, {
+    workflowId: 'owned-workflow', executionId: 'execution-a', approvalId: 'approval-a'
+  });
+  const before = repository.findById('owned-workflow');
+  const otherUser = jsonPrincipal('other-user', 'tenant-a');
+  const result = { execution: { status: 'completed' } };
+
+  assert.equal(await coordinator.reconcileApprovalResume('execution-a', result, otherUser), false);
+  assert.equal(await coordinator.cancelApprovalWorkflow('execution-a', 'owner_rejected', otherUser), false);
+  await assert.rejects(
+    coordinator.expireApprovalWorkflow('execution-a', 'approval-a', jsonPrincipal('local', 'tenant-b')),
+    { code: 'TENANT_PERSISTENCE_MISMATCH' }
+  );
+  assert.deepEqual(repository.findById('owned-workflow'), before);
+  const owned = await coordinator.reconcileApprovalResume('execution-a', result, jsonPrincipal('local', 'tenant-a'));
+  assert.equal(owned.state, 'COMPLETED');
+});

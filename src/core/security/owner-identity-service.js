@@ -7,7 +7,7 @@ const ensurePrivateStorageDirectory = require('../../infrastructure/filesystem/p
 
 const TOKEN = /^[A-Za-z0-9_-]{40,100}$/;
 const HASH = /^(?:[a-f0-9]{128}:[a-f0-9]{32}|legacy:[a-f0-9]{128}:[a-f0-9]{32})$/;
-const { isAllowedNewPassword } = require('./password-policy');
+const { isAllowedNewOwnerPassword } = require('./password-policy');
 const MAX_OWNER_STATE_FILE_BYTES = 2 * 1024 * 1024;
 const DEFAULT_OWNER_EMAIL = 'owner@example.com';
 function normalizeEmail(value) { return typeof value === 'string' ? value.trim().toLowerCase() : ''; }
@@ -87,7 +87,7 @@ class OwnerIdentityService {
     }]));
     if (!this.state) {
       const secret = bootstrapPassword || crypto.randomBytes(24).toString('base64url');
-      if (!isAllowedNewPassword(secret)) {
+      if (!isAllowedNewOwnerPassword(secret)) {
         throw Object.assign(new RangeError('Bootstrap password does not meet the password policy'), {
           code: 'OWNER_PASSWORD_POLICY_REJECTED'
         });
@@ -539,7 +539,7 @@ class OwnerIdentityService {
 
   async changePassword({ token, password, confirmPassword } = {}) {
     if (!this.authenticate(token)) return { ok: false, code: 'OWNER_AUTH_REQUIRED' };
-    if (!isAllowedNewPassword(password)) return { ok: false, code: 'OWNER_PASSWORD_POLICY_REJECTED' };
+    if (!isAllowedNewOwnerPassword(password)) return { ok: false, code: 'OWNER_PASSWORD_POLICY_REJECTED' };
     if (password !== confirmPassword) return { ok: false, code: 'OWNER_PASSWORD_CONFIRMATION_MISMATCH' };
     if (matches(password, this.state.passwordHash)) return { ok: false, code: 'OWNER_PASSWORD_REUSE_REJECTED' };
     const previous = this.sessions;

@@ -41,7 +41,7 @@ test('real Chromium owner first-run flow, dashboard runtime failure state, and p
   await ownerPage.locator('#advancedDashboard').click();
   await ownerPage.waitForURL('**/dashboard.html');
 
-  await ownerPage.getByRole('heading', { name: 'لوحة تحكم المالك' }).waitFor();
+  await ownerPage.getByRole('heading', { name: 'لوحة تحكم الإدارة' }).waitFor();
   await ownerPage.getByRole('heading', { name: 'اتصال محرك ORIENT' }).waitFor();
 
   const ownerDashboardResponse = await ownerPage.goto(baseUrl + '/owner');

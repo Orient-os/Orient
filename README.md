@@ -19,7 +19,7 @@
 >
 > ORIENT is not a hosted SaaS, a production-ready enterprise service, or a finished cross-device personal assistant. The repository describes the implementation that exists today; passing tests prove only the scenarios they exercise.
 >
-> **Public landing page:** [ORIENT on GitHub Pages](https://orient-os.github.io/Orient) — static presentation only.
+> **Public landing page:** [ORIENT on GitHub Pages](https://orient-os.github.io/Orient). Open the local app to use the Runtime.
 >
 > **Workbench preview:** [15-second recording](website-public/assets/workbench-recording.mp4) · [Workbench audit screenshot](website-public/assets/workbench-audit.webp)
 >
@@ -117,9 +117,11 @@ Detailed architecture, governance boundaries, and project-change controls are ma
 
 ## Web application
 
-The public landing page is published at [https://orient-os.github.io/Orient](https://orient-os.github.io/Orient) through GitHub Pages. It is a static presentation page: its illustrative preview uses sample content and does **not** connect to or start a Runtime server or AI model.
+The public landing page is published at [https://orient-os.github.io/Orient](https://orient-os.github.io/Orient) through GitHub Pages. Its preview uses sample content.
 
 The Runtime-backed web application is a separate local service. Start it on the user's device with the Quick start instructions above; its default listener is **127.0.0.1:8080**.
+
+Phase A browser pairing requires a project-owned HTTPS domain and an already-running local Runtime configured with that exact origin. The shared `github.io` domain is rejected by the Runtime. Phase A covers pairing, connection status, and session revocation. Use the local app for chat, tasks, approvals, and memory. See the [browser pairing guide](https://github.com/Orient-os/Orient/blob/main/docs/architecture/BROWSER-RUNTIME-PAIRING-PHASE-A.md) for setup and browser requirements.
 
 | Path | Purpose | Access boundary |
 |---|---|---|

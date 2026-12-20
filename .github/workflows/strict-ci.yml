@@ -117,7 +117,10 @@ jobs:
           set -euo pipefail
           mapfile -t tests < <(find test/unit -type f -name '*.test.js' -print | sort)
           test "${#tests[@]}" -gt 0
-          node --test --test-timeout=120000 --test-reporter=spec "${tests[@]}"
+          node --test --test-timeout=120000 \
+            --test-reporter=tap --test-reporter-destination=stdout \
+            --test-reporter=./scripts/ci/report-node-test-failures.js --test-reporter-destination=stderr \
+            "${tests[@]}"
 
       - name: Run high-risk runtime integration proofs
         shell: bash
@@ -376,7 +379,9 @@ jobs:
           fi
 
           export ORIENT_BASE_URL="http://127.0.0.1:8080"
-          npm test -- --test-timeout=120000 --test-reporter=spec
+          npm test -- --test-timeout=120000 \
+            --test-reporter=tap --test-reporter-destination=stdout \
+            --test-reporter=./scripts/ci/report-node-test-failures.js --test-reporter-destination=stderr
 
   android-companion:
     name: Android Companion (Gradle 9.6 / JDK 17)

@@ -36,12 +36,14 @@ test('CI captures desktop and mobile screenshots for auth, owner mode, owner pag
     try {
       const page = await context.newPage();
 
-      await page.goto(baseUrl + '/auth', { waitUntil: 'networkidle' });
+      await page.goto(baseUrl + '/auth', { waitUntil: 'domcontentloaded' });
       await page.getByRole('heading', { name: 'مرحبًا بعودتك' }).waitFor();
+      await page.waitForFunction(() => [...document.querySelectorAll('img')].every(image => image.complete && image.naturalWidth > 0));
       await shot(page, outputDir, 'auth-' + viewport.name);
 
-      await page.goto(baseUrl + '/auth?mode=owner', { waitUntil: 'networkidle' });
+      await page.goto(baseUrl + '/auth?mode=owner', { waitUntil: 'domcontentloaded' });
       await page.getByRole('heading', { name: 'تحقق الإدارة' }).waitFor();
+      await page.waitForFunction(() => [...document.querySelectorAll('img')].every(image => image.complete && image.naturalWidth > 0));
       assert.equal((await page.locator('#ownerTiles').innerText()).trim(), '', 'auth owner OTP placeholders must be empty');
       await shot(page, outputDir, 'auth-owner-mode-' + viewport.name);
 
@@ -50,8 +52,9 @@ test('CI captures desktop and mobile screenshots for auth, owner mode, owner pag
         contentType: 'text/html; charset=utf-8',
         body: ownerHtml
       }));
-      await page.goto(baseUrl + '/owner.html', { waitUntil: 'networkidle' });
+      await page.goto(baseUrl + '/owner.html', { waitUntil: 'domcontentloaded' });
       await page.getByRole('heading', { name: 'تحقق الإدارة' }).waitFor();
+      await page.waitForFunction(() => [...document.querySelectorAll('img')].every(image => image.complete && image.naturalWidth > 0));
       assert.equal((await page.locator('.o-otp-tiles').innerText()).trim(), '', 'owner page OTP placeholders must be empty');
       await shot(page, outputDir, 'owner-' + viewport.name);
 
@@ -70,8 +73,9 @@ test('CI captures desktop and mobile screenshots for auth, owner mode, owner pag
         contentType: 'application/json',
         body: JSON.stringify({ ok: true, csrfToken: 'screenshot-fixture-token', passwordChangeRequired: true })
       }));
-      await page.goto(baseUrl + '/account.html', { waitUntil: 'networkidle' });
+      await page.goto(baseUrl + '/account.html', { waitUntil: 'domcontentloaded' });
       await page.locator('#ownerNewPassword').waitFor({ state: 'visible' });
+      await page.waitForFunction(() => [...document.querySelectorAll('img')].every(image => image.complete && image.naturalWidth > 0));
       assert.equal((await page.locator('#ownerVerifyTiles').innerText()).trim(), '', 'account OTP placeholders must be empty');
       await shot(page, outputDir, 'account-' + viewport.name);
 
@@ -79,8 +83,9 @@ test('CI captures desktop and mobile screenshots for auth, owner mode, owner pag
       await page.unroute('**/owner.html');
       await page.unroute('**/api/auth/me');
       await page.unroute('**/api/owner/me');
-      await page.goto(baseUrl + '/', { waitUntil: 'networkidle' });
+      await page.goto(baseUrl + '/', { waitUntil: 'domcontentloaded' });
       await page.getByRole('heading', { name: /One intent\./ }).waitFor();
+      await page.waitForFunction(() => [...document.querySelectorAll('img')].every(image => image.complete && image.naturalWidth > 0));
       await shot(page, outputDir, 'index-' + viewport.name);
     } finally {
       await context.close();

@@ -25,6 +25,7 @@ const AgentExecutionCoordinator = require('./agent-execution-coordinator');
 const ExecutionRecoveryCoordinator = require('./execution-recovery-coordinator');
 const RequestExecutionCoordinator = require('./request-execution-coordinator');
 const RuntimeInfrastructureCoordinator = require('./runtime-infrastructure-coordinator');
+const { runApprovedApprovalResumes, isRecoveryBlocked } = require('./approved-approval-recovery');
 
 function assertConcretePersistenceContract(persistence, capabilities, phase) {
   if (!persistence || typeof persistence.health !== 'function') return;
@@ -162,6 +163,10 @@ class OrientRuntime {
     this.startFailure = null;
     this.shutdownPromise = null;
     this.persistenceCapabilities = persistenceCapabilities;
+    this.approvalRecoveryEnabled = !persistenceCapabilities || (
+      persistenceCapabilities.capabilities?.['approval.durable']?.enabled === true &&
+      persistenceCapabilities.capabilities?.['execution.resumeLease']?.enabled === true
+    );
 
     this.tenantId = tenantId || 'local';
     this.userId = userId || 'local';
@@ -334,6 +339,10 @@ class OrientRuntime {
 
         phase = 'infrastructure';
         const result = await this.infrastructureCoordinator.start();
+        if (this.lifecycleState !== 'STOPPING') {
+          phase = 'approval-recovery';
+          await runApprovedApprovalResumes(this);
+        }
         if (this.lifecycleState === 'STOPPING') {
           throw Object.assign(new Error('Runtime startup completed after shutdown began'), {
             code: 'RUNTIME_STOPPING',
@@ -513,6 +522,17 @@ class OrientRuntime {
   async resume(executionId, options = {}, ownerSessionContext = null, persistencePrincipal = null) {
     this.assertReady('resume');
     this.requirePersistenceCapability('execution.resumeLease');
+    if (persistencePrincipal) {
+      const execution = await this.persistence?.executions?.findById?.(executionId, {
+        tenantId: this.tenantId, persistencePrincipal
+      });
+      const workflow = await this.workflowExecutionCoordinator.findApprovalBlockedWorkflow(executionId, persistencePrincipal);
+      if (isRecoveryBlocked(execution) || isRecoveryBlocked(workflow)) {
+        throw Object.assign(new Error('Execution is durably blocked from approval recovery'), {
+          code: 'APPROVAL_RECOVERY_BLOCKED'
+        });
+      }
+    }
     try {
       const result = await this.requestExecutionCoordinator.resume(executionId, {
         ...options,

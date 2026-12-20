@@ -44,7 +44,46 @@ test('real Chromium owner first-run flow, dashboard runtime failure state, and p
   await ownerPage.getByRole('heading', { name: 'لوحة تحكم الإدارة' }).waitFor();
   await ownerPage.getByRole('heading', { name: 'اتصال محرك ORIENT' }).waitFor();
 
+  const approvalRequestOrder = [];
+  let rejectDecision = true;
+  await ownerPage.route('**/owner/approvals?*', route => route.fulfill({ json: { approvals: [{
+    approvalId: 'approval-browser-recovery',
+    executionId: 'execution-browser-recovery',
+    tool: 'project.execute_change',
+    summary: { kind: 'file_change', changeCount: 1, changes: [{
+      action: 'create', path: 'approved.txt', proposedContent: 'approved',
+      contentBytes: 8, proposedContentSha256: 'a'.repeat(64), contentHashValid: true
+    }] }
+  }] } }));
+  await ownerPage.route('**/owner/approvals/approval-browser-recovery/decision', async route => {
+    approvalRequestOrder.push('decision');
+    assert.deepEqual(route.request().postDataJSON(), {
+      executionId: 'execution-browser-recovery', decision: 'approved'
+    });
+    await route.fulfill(rejectDecision
+      ? { status: 409, json: { message: 'Decision rejected for test' } }
+      : { json: { ok: true } });
+  });
+  await ownerPage.route('**/owner/executions/execution-browser-recovery/resume', async route => {
+    approvalRequestOrder.push('resume');
+    assert.deepEqual(route.request().postDataJSON(), { approval: { approvalId: 'approval-browser-recovery' } });
+    await route.fulfill({ json: { status: 'completed' } });
+  });
+  ownerPage.once('dialog', dialog => dialog.accept());
+
   const ownerDashboardResponse = await ownerPage.goto(baseUrl + '/owner');
+  const approve = ownerPage.locator('#approval-items').getByRole('button', { name: 'موافقة واستئناف' });
+  await approve.click();
+  await ownerPage.getByText('Decision rejected for test', { exact: true }).waitFor();
+  assert.deepEqual(approvalRequestOrder, ['decision']);
+  rejectDecision = false;
+  ownerPage.once('dialog', dialog => dialog.accept());
+  await Promise.all([
+    ownerPage.waitForResponse(response => response.url().endsWith('/execution-browser-recovery/resume')),
+    approve.click()
+  ]);
+  assert.deepEqual(approvalRequestOrder, ['decision', 'decision', 'resume']);
+
   assert.match(ownerDashboardResponse.headers()['content-security-policy'] || '', /img-src 'self'/);
   await ownerPage.getByRole('heading', { name: 'سجل أفعال الوكيل' }).waitFor();
   await ownerPage.waitForFunction(() => {

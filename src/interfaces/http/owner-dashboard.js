@@ -251,11 +251,16 @@
           cancel.disabled = true;
           approvalStatus.textContent = 'جارٍ إرسال الموافقة…';
           try {
+            const { approvalId, executionId } = approval;
+            if (!approvalId || !executionId) throw new Error('بيانات الموافقة أو التنفيذ غير مكتملة.');
+            await request('/owner/approvals/' + encodeURIComponent(approvalId) + '/decision', {
+              method: 'POST', body: JSON.stringify({ executionId, decision: 'approved' })
+            });
             const response = await request(
-              '/owner/executions/' + encodeURIComponent(String(approval.executionId)) + '/resume',
-              { method: 'POST', body: JSON.stringify({ approval: { approvalId: approval.approvalId } }) }
+              '/owner/executions/' + encodeURIComponent(executionId) + '/resume',
+              { method: 'POST', body: JSON.stringify({ approval: { approvalId } }) }
             );
-            approvalStatus.textContent = 'تم إرسال الموافقة. حالة Runtime: ' + String(response.status || 'تمت معالجة الطلب');
+            approvalStatus.textContent = 'تم حفظ الموافقة وإرسال الاستئناف. حالة Runtime: ' + String(response.status || 'تمت معالجة الطلب');
             await Promise.all([loadApprovals(), loadAudit(), loadActionAudit()]);
           } catch (error) {
             approvalStatus.textContent = error.message;

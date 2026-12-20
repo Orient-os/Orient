@@ -46,7 +46,7 @@ function terminalConflict(currentStatus, requestedStatus) {
 const { isDeepStrictEqual } = require('node:util');
 const { assertExecutionIdentityUnchanged, preserveExecutionIdentity } = require('../execution-identity');
 const { validateAcknowledgement, prepareAcknowledgement } = require('../workflow-outbox-utils');
-const { assertPersistencePrincipal } = require('../../../core/security/persistence-principal');
+const { assertPersistencePrincipal, assertPrincipalTenant, assertRecordBelongsToPrincipal } = require('../../../core/security/persistence-principal');
 const { assertWorkerPersistencePrincipal } = require('../../../core/security/worker-persistence-principal');
 const { PostgresDatabase } = require('./postgres-database');
 const PostgresTenantQuotaRepository = require('./postgres-tenant-quota-repository');
@@ -1287,7 +1287,7 @@ class PostgresWorkflowRepository {
     });
   }
 
-  async repair(instance, { tenantId = null, expectedRevision = 0, targetRevision } = {}) {
+  async repair(instance, { tenantId = null, expectedRevision = 0, targetRevision, persistencePrincipal = null } = {}) {
     const item = typeof instance.toJSON === 'function' ? instance.toJSON() : { ...instance };
     const effectiveTenant = tenantOrLocal(item.tenantId);
     assertTenant(effectiveTenant, tenantId, 'Workflow');
@@ -1297,12 +1297,15 @@ class PostgresWorkflowRepository {
         code: 'WORKFLOW_REPAIR_REVISION_INVALID'
       });
     }
-    return this.db.transaction(async client => {
+    const principal = persistencePrincipal === null ? null : assertPrincipalTenant(persistencePrincipal, effectiveTenant);
+    if (principal) assertRecordBelongsToPrincipal(item, principal, { forWrite: true });
+    const repair = async client => {
       const current = await client.query(
         'SELECT payload FROM workflows WHERE workflow_id=$1 AND tenant_id=$2 FOR UPDATE',
         [item.workflowId, effectiveTenant]
       );
       if (current.rowCount) {
+        if (principal) assertRecordBelongsToPrincipal(current.rows[0].payload, principal, { forWrite: true });
         const revision = Number(current.rows[0].payload?.checkpoint?.revision || 0);
         const expectedLastSavedAt = item.checkpoint?.lastSavedAt || null;
         const currentLastSavedAt = current.rows[0].payload?.checkpoint?.lastSavedAt || null;
@@ -1360,7 +1363,10 @@ class PostgresWorkflowRepository {
         instance.setCheckpointRevision(targetRevision, item.checkpoint.lastSavedAt);
       }
       return item;
-    });
+    };
+    return principal
+      ? withPersistencePrincipal(this.db, principal, effectiveTenant, 'Workflow principal', repair)
+      : this.db.transaction(repair);
   }
 
   async requestCancellation(workflowId, tenantId = null) {

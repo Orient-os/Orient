@@ -1,12 +1,13 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const { assertPrincipalTenant, assertRecordBelongsToPrincipal } = require('../../../core/security/persistence-principal');
 const { validateAcknowledgement, prepareAcknowledgement } = require('../workflow-outbox-utils');
 
 class SqliteWorkflowRepository {
   constructor(db) { this.db = db; }
 
-  save(instance, tenantId = null, { workerPrincipal = null } = {}) {
+  save(instance, tenantId = null, { workerPrincipal = null, persistencePrincipal = null } = {}) {
     if (workerPrincipal) {
       throw Object.assign(new Error('SQLite persistence cannot verify worker sessions and lease fencing for workflow writes'), {
         code: 'WORKER_DURABLE_FENCING_UNSUPPORTED', status: 503
@@ -15,66 +16,76 @@ class SqliteWorkflowRepository {
     const item = typeof instance.toJSON === 'function' ? instance.toJSON() : { ...instance };
     const effectiveTenantId = item.tenantId || 'local';
     if (tenantId && effectiveTenantId !== tenantId) throw new Error('Workflow tenant mismatch');
-    const existing = this.findById(item.workflowId);
-    if (existing && (existing.tenantId || 'local') !== effectiveTenantId) throw new Error('Workflow tenant collision');
-    this.db.run(
-      'INSERT INTO workflows(workflow_id,tenant_id,state,updated_at,payload) VALUES (?, ?, ?, ?, ?) ' +
-      'ON CONFLICT(workflow_id) DO UPDATE SET tenant_id=excluded.tenant_id,state=excluded.state,updated_at=excluded.updated_at,payload=excluded.payload',
-      [item.workflowId, effectiveTenantId, item.state, item.updatedAt || new Date().toISOString(), JSON.stringify(item)]
-    );
-    return item;
+    const principal = persistencePrincipal === null ? null : assertPrincipalTenant(persistencePrincipal, effectiveTenantId);
+    if (principal) assertRecordBelongsToPrincipal(item, principal, { forWrite: true });
+    return this.db.transaction(() => {
+      const existing = this.findById(item.workflowId);
+      if (principal && existing) assertRecordBelongsToPrincipal(existing, principal, { forWrite: true });
+      if (existing && (existing.tenantId || 'local') !== effectiveTenantId) throw new Error('Workflow tenant collision');
+      this.db.run(
+        'INSERT INTO workflows(workflow_id,tenant_id,state,updated_at,payload) VALUES (?, ?, ?, ?, ?) ' +
+        'ON CONFLICT(workflow_id) DO UPDATE SET tenant_id=excluded.tenant_id,state=excluded.state,updated_at=excluded.updated_at,payload=excluded.payload',
+        [item.workflowId, effectiveTenantId, item.state, item.updatedAt || new Date().toISOString(), JSON.stringify(item)]
+      );
+      return item;
+    });
   }
 
 
-  repair(instance, { tenantId = null, expectedRevision = 0, targetRevision } = {}) {
+  repair(instance, { tenantId = null, expectedRevision = 0, targetRevision, persistencePrincipal = null } = {}) {
     const item = typeof instance.toJSON === 'function' ? instance.toJSON() : { ...instance };
     const effectiveTenantId = item.tenantId || 'local';
     if (tenantId && effectiveTenantId !== tenantId) throw new Error('Workflow tenant mismatch');
+    const principal = persistencePrincipal === null ? null : assertPrincipalTenant(persistencePrincipal, effectiveTenantId);
+    if (principal) assertRecordBelongsToPrincipal(item, principal, { forWrite: true });
     if (!Number.isInteger(expectedRevision) || expectedRevision < 0 ||
         !Number.isInteger(targetRevision) || targetRevision < expectedRevision) {
       throw Object.assign(new Error('Invalid workflow repair revision'), { code: 'WORKFLOW_REPAIR_REVISION_INVALID' });
     }
-    const existing = this.findById(item.workflowId);
-    if (existing && (existing.tenantId || 'local') !== effectiveTenantId) {
-      throw Object.assign(new Error('Workflow snapshot changed during repair'), { code: 'WORKFLOW_CHECKPOINT_CONFLICT' });
-    }
-    const currentRevision = Number(existing?.checkpoint?.revision || 0);
-    const expectedLastSavedAt = item.checkpoint?.lastSavedAt || null;
-    const currentLastSavedAt = existing?.checkpoint?.lastSavedAt || null;
-    if (currentRevision !== expectedRevision || currentLastSavedAt !== expectedLastSavedAt) {
-      throw Object.assign(new Error('Stale workflow checkpoint during repair'), { code: 'WORKFLOW_CHECKPOINT_CONFLICT' });
-    }
-    item.checkpoint = { revision: targetRevision, lastSavedAt: new Date().toISOString() };
-    if (!existing) {
-      const inserted = this.db.run(
-        'INSERT INTO workflows(workflow_id,tenant_id,state,updated_at,payload) VALUES (?, ?, ?, ?, ?) ON CONFLICT(workflow_id) DO NOTHING',
-        [item.workflowId, effectiveTenantId, item.state, item.updatedAt || item.checkpoint.lastSavedAt, JSON.stringify(item)]
-      );
-      if (Number(inserted.changes) !== 1) {
+    return this.db.transaction(() => {
+      const existing = this.findById(item.workflowId);
+      if (principal && existing) assertRecordBelongsToPrincipal(existing, principal, { forWrite: true });
+      if (existing && (existing.tenantId || 'local') !== effectiveTenantId) {
         throw Object.assign(new Error('Workflow snapshot changed during repair'), { code: 'WORKFLOW_CHECKPOINT_CONFLICT' });
       }
-    } else {
-      const now = new Date().toISOString();
-      const updated = this.db.run(
-        "UPDATE workflows SET state=?,updated_at=?,payload=? WHERE workflow_id=? AND tenant_id=? AND COALESCE(CAST(json_extract(payload, '$.checkpoint.revision') AS INTEGER),0)=? AND COALESCE(json_extract(payload, '$.checkpoint.lastSavedAt'),'')=? AND NOT EXISTS (SELECT 1 FROM workflow_leases WHERE workflow_id=? AND expires_at>?)",
-        [item.state, item.updatedAt || item.checkpoint.lastSavedAt, JSON.stringify(item),
-          item.workflowId, effectiveTenantId, expectedRevision, expectedLastSavedAt || '', item.workflowId, now]
-      );
-      if (Number(updated.changes) !== 1) {
-        const activeLease = this.db.query(
-          'SELECT 1 FROM workflow_leases WHERE workflow_id=? AND expires_at>? LIMIT 1',
-          [item.workflowId, now]
-        );
-        if (activeLease.length) {
-          throw Object.assign(new Error('Workflow repair rejected while a worker lease is active'), { code: 'WORKFLOW_LEASE_HELD' });
-        }
-        throw Object.assign(new Error('Workflow checkpoint changed during repair'), { code: 'WORKFLOW_CHECKPOINT_CONFLICT' });
+      const currentRevision = Number(existing?.checkpoint?.revision || 0);
+      const expectedLastSavedAt = item.checkpoint?.lastSavedAt || null;
+      const currentLastSavedAt = existing?.checkpoint?.lastSavedAt || null;
+      if (currentRevision !== expectedRevision || currentLastSavedAt !== expectedLastSavedAt) {
+        throw Object.assign(new Error('Stale workflow checkpoint during repair'), { code: 'WORKFLOW_CHECKPOINT_CONFLICT' });
       }
-    }
-    if (typeof instance?.setCheckpointRevision === 'function') {
-      instance.setCheckpointRevision(targetRevision, item.checkpoint.lastSavedAt);
-    }
-    return item;
+      item.checkpoint = { revision: targetRevision, lastSavedAt: new Date().toISOString() };
+      if (!existing) {
+        const inserted = this.db.run(
+          'INSERT INTO workflows(workflow_id,tenant_id,state,updated_at,payload) VALUES (?, ?, ?, ?, ?) ON CONFLICT(workflow_id) DO NOTHING',
+          [item.workflowId, effectiveTenantId, item.state, item.updatedAt || item.checkpoint.lastSavedAt, JSON.stringify(item)]
+        );
+        if (Number(inserted.changes) !== 1) {
+          throw Object.assign(new Error('Workflow snapshot changed during repair'), { code: 'WORKFLOW_CHECKPOINT_CONFLICT' });
+        }
+      } else {
+        const now = new Date().toISOString();
+        const updated = this.db.run(
+          "UPDATE workflows SET state=?,updated_at=?,payload=? WHERE workflow_id=? AND tenant_id=? AND COALESCE(CAST(json_extract(payload, '$.checkpoint.revision') AS INTEGER),0)=? AND COALESCE(json_extract(payload, '$.checkpoint.lastSavedAt'),'')=? AND NOT EXISTS (SELECT 1 FROM workflow_leases WHERE workflow_id=? AND expires_at>?)",
+          [item.state, item.updatedAt || item.checkpoint.lastSavedAt, JSON.stringify(item),
+            item.workflowId, effectiveTenantId, expectedRevision, expectedLastSavedAt || '', item.workflowId, now]
+        );
+        if (Number(updated.changes) !== 1) {
+          const activeLease = this.db.query(
+            'SELECT 1 FROM workflow_leases WHERE workflow_id=? AND expires_at>? LIMIT 1',
+            [item.workflowId, now]
+          );
+          if (activeLease.length) {
+            throw Object.assign(new Error('Workflow repair rejected while a worker lease is active'), { code: 'WORKFLOW_LEASE_HELD' });
+          }
+          throw Object.assign(new Error('Workflow checkpoint changed during repair'), { code: 'WORKFLOW_CHECKPOINT_CONFLICT' });
+        }
+      }
+      if (typeof instance?.setCheckpointRevision === 'function') {
+        instance.setCheckpointRevision(targetRevision, item.checkpoint.lastSavedAt);
+      }
+      return item;
+    });
   }
 
   findById(workflowId, tenantId = null) {
@@ -84,17 +95,37 @@ class SqliteWorkflowRepository {
     return rows.length ? JSON.parse(rows[0].payload) : null;
   }
 
-  findByApprovalExecutionId({ executionId, tenantId = null } = {}) {
+  findByApprovalExecutionId({ executionId, tenantId = null, persistencePrincipal = null } = {}) {
+    const principal = persistencePrincipal === null ? null : assertPrincipalTenant(persistencePrincipal, tenantId);
+    const effectiveTenant = principal?.tenantId ?? tenantId;
     if (!executionId) return null;
-    const tenantClause = tenantId ? ' AND tenant_id=?' : '';
-    const values = tenantId ? [String(executionId), tenantId] : [String(executionId)];
+    const tenantClause = effectiveTenant ? ' AND tenant_id=?' : '';
+    const values = [String(executionId)];
+    if (effectiveTenant) values.push(effectiveTenant);
     const rows = this.db.query(
-      'SELECT payload FROM workflows WHERE json_extract(payload, \'$.metadata.approvalBlocked\')=1' +
-      ' AND json_extract(payload, \'$.metadata.approvalExecutionId\')=?' +
-      tenantClause + ' ORDER BY updated_at DESC LIMIT 1;',
+      "SELECT payload FROM workflows WHERE json_extract(payload, '$.metadata.approvalBlocked')=1" +
+      " AND json_extract(payload, '$.metadata.approvalExecutionId')=?" +
+      tenantClause + ' ORDER BY updated_at DESC' + (principal ? '' : ' LIMIT 1'),
       values
     );
-    return rows.length ? JSON.parse(rows[0].payload) : null;
+    for (const row of rows) {
+      const item = JSON.parse(row.payload);
+      if (!principal || assertRecordBelongsToPrincipal(item, principal)) return item;
+    }
+    return null;
+  }
+
+  requestCancellation(workflowId, tenantId = null) {
+    return this.db.transaction(() => {
+      const item = this.findById(workflowId, tenantId);
+      if (!item) return false;
+      item.cancelRequested = true;
+      item.updatedAt = new Date().toISOString();
+      if (['CREATED', 'QUEUED', 'WAITING', 'RECOVERING'].includes(item.state)) item.state = 'CANCELLED';
+      this.db.run('UPDATE workflows SET state=?,updated_at=?,payload=? WHERE workflow_id=? AND tenant_id=?',
+        [item.state, item.updatedAt, JSON.stringify(item), workflowId, item.tenantId || 'local']);
+      return item;
+    });
   }
 
   findPendingPublications({ tenantId = null, limit = 100 } = {}) {

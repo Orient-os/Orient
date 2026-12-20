@@ -3,8 +3,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
-const { Pool } = require('pg');
-const { createPostgresTestContext } = require('../helpers/postgres-test-context');
+const { setTimeout: delay } = require('node:timers/promises');
+const {
+  createPostgresTestContext, createPostgresTestPool, runPostgresCleanup, withPostgresDeadline
+} = require('../helpers/postgres-test-context');
 const {
   createPersistencePrincipal
 } = require('../../src/infrastructure/persistence/postgres/persistence-principal');
@@ -57,15 +59,7 @@ async function waitForBlockedBackend({
       const result = await admin.query(sql, values);
       if (result.rowCount === 1) return;
     }
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(resolve, 10);
-      if (signal) {
-        signal.addEventListener('abort', () => {
-          clearTimeout(timer);
-          reject(signal.reason);
-        }, { once: true });
-      }
-    });
+    await delay(10, undefined, { signal });
   }
   throw new Error(`Timed out waiting for ${label}`);
 }
@@ -74,7 +68,8 @@ test('PostgreSQL schema initialization for one fixture does not deadlock another
   timeout: 20000
 }, async () => {
   const databaseName = 'orient_schema_isolation_' + randomUUID().replaceAll('-', '');
-  const admin = new Pool({ connectionString: process.env.DATABASE_URL });
+  const adminContext = createPostgresTestPool({ connectionString: process.env.DATABASE_URL });
+  const { pool: admin } = adminContext;
   const target = new URL(process.env.DATABASE_URL);
   target.pathname = '/' + databaseName;
   const connectionString = target.toString();
@@ -84,8 +79,8 @@ test('PostgreSQL schema initialization for one fixture does not deadlock another
   let loserResult;
   let initializerResult;
 
-  await admin.query('CREATE DATABASE ' + databaseName);
   try {
+    await admin.query('CREATE DATABASE ' + databaseName);
     const writer = await createPostgresTestContext({
       prefix: 'orient_writer',
       connectionString
@@ -148,30 +143,34 @@ test('PostgreSQL schema initialization for one fixture does not deadlock another
           loserPid = pid;
           loserStarted.resolve();
         }
-        const query = client.query.bind(client);
+        const originalQuery = client.query;
         client.query = async (sql, values) => {
           if (
             transactionIndex === 1 &&
             typeof sql === 'string' &&
             sql.trimStart().startsWith('INSERT INTO workflows(')
           ) {
-            const result = await query(sql, values);
+            const result = await originalQuery.call(client, sql, values);
             winnerInserted.resolve();
             await releaseWinnerGate.promise;
             return result;
           }
-          return query(sql, values);
+          return originalQuery.call(client, sql, values);
         };
-        return work(client, identity);
+        try {
+          return await work(client, identity);
+        } finally {
+          client.query = originalQuery;
+        }
       });
     };
 
     winnerResult = settle(create(owners[0]));
-    await winnerInserted.promise;
+    await withPostgresDeadline('winning workflow insert', () => winnerInserted.promise);
     assert.ok(winnerPid, 'the winning workflow insert must use a PostgreSQL backend');
 
     loserResult = settle(create(owners[1]));
-    await loserStarted.promise;
+    await withPostgresDeadline('losing workflow transaction', () => loserStarted.promise);
     await waitForBlockedBackend({
       admin,
       databaseName,
@@ -180,12 +179,7 @@ test('PostgreSQL schema initialization for one fixture does not deadlock another
       label: 'the second workflow creator to block on the same workflow ID'
     });
 
-    const originalConnect = initializer.pool.connect.bind(initializer.pool);
-    initializer.pool.connect = async () => {
-      const client = await originalConnect();
-      initializerPid = client.processID;
-      return client;
-    };
+    initializer.pool.once('acquire', client => { initializerPid = client.processID; });
     initializerResult = settle(initializer.persistence.initialize());
 
     const stopWaitingForInitializer = new AbortController();
@@ -197,7 +191,6 @@ test('PostgreSQL schema initialization for one fixture does not deadlock another
       label: 'the second fixture schema initializer to block behind the workflow relation lock',
       signal: stopWaitingForInitializer.signal
     }).then(() => ({ state: 'blocked' }));
-    initializerBlocked.catch(() => {});
 
     const firstInitializerState = await Promise.race([
       initializerResult,
@@ -230,11 +223,35 @@ test('PostgreSQL schema initialization for one fixture does not deadlock another
     assert.deepEqual(history.map(event => event.type), ['workflow.created', 'workflow.state.changed']);
   } finally {
     releaseWinnerGate.resolve();
-    await Promise.allSettled([winnerResult, loserResult, initializerResult].filter(Boolean));
-    for (const context of contexts.reverse()) {
-      await context.close().catch(() => {});
-    }
-    await admin.query('DROP DATABASE IF EXISTS "' + databaseName + '"').catch(() => {});
-    await admin.end().catch(() => {});
+    await runPostgresCleanup([
+      ['settle workflow operations', () => Promise.all([winnerResult, loserResult, initializerResult])],
+      ...contexts.reverse().map(context => ['close ' + context.schema, () => context.close()]),
+      ['drop isolated test database', () => admin.query('DROP DATABASE IF EXISTS "' + databaseName + '" WITH (FORCE)')],
+      ['close database administration pool', () => adminContext.close()]
+    ]);
   }
+});
+
+test('PostgreSQL test context drops its schema even if ending the schema pool fails', async () => {
+  const context = await createPostgresTestContext({ prefix: 'orient_cleanup_end' });
+  const admin = createPostgresTestPool({ connectionString: process.env.DATABASE_URL });
+  const end = context.pool.end.bind(context.pool);
+  context.pool.end = async () => {
+    await end();
+    throw new Error('injected pool.end failure');
+  };
+  try {
+    await assert.rejects(context.close(), /injected pool\.end failure/);
+    const result = await admin.pool.query('SELECT to_regnamespace($1) AS schema', [context.schema]);
+    assert.equal(result.rows[0].schema, null);
+  } finally {
+    await admin.close();
+  }
+});
+
+test('PostgreSQL test context releases and reports clients left checked out', async () => {
+  const context = await createPostgresTestContext({ prefix: 'orient_cleanup_client' });
+  await context.pool.connect();
+  await assert.rejects(context.close(), /1 client\(s\) still checked out at shutdown/);
+  assert.equal(context.pool.totalCount, 0);
 });

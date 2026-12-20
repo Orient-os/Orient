@@ -10,7 +10,7 @@ const DurableMissionEventSink = require('../../src/core/workflow/durable-mission
 const MissionEventRecovery = require('../../src/core/workflow/mission-event-recovery');
 const WorkflowDefinition = require('../../src/core/workflow/workflow-definition');
 const WorkflowInstance = require('../../src/core/workflow/workflow-instance');
-const { createPostgresTestContext } = require('../helpers/postgres-test-context');
+const { createPostgresTestContext, runPostgresCleanup } = require('../helpers/postgres-test-context');
 
 function makeOwnerPrincipal(tenantId, ownerId) {
   return createPersistencePrincipal({ tenantId, ownerId, sessionId: 'session-' + randomUUID() });
@@ -121,9 +121,11 @@ test('PostgreSQL v9 upgrades populated v8 owner tables without losing rows and i
     assert.deepEqual(isolated.rows.map(row => row.tenant_id), ['local', 'tenant-b']);
     assert.equal(isolated.rows[1].content, 'other tenant row');
   } finally {
-    await client.query('RESET search_path').catch(() => {});
-    await client.query('DROP SCHEMA IF EXISTS ' + quotedSchema + ' CASCADE').catch(() => {});
-    client.release();
+    await runPostgresCleanup([
+      ['reset migration fixture search path', () => client.query('RESET search_path')],
+      ['drop migration fixture schema', () => client.query('DROP SCHEMA IF EXISTS ' + quotedSchema + ' CASCADE')],
+      ['release migration fixture client', () => client.release()]
+    ]);
   }
 });
 

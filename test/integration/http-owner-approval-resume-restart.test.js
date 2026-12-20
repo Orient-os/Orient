@@ -128,16 +128,35 @@ async function stopServer(server) {
   }
 }
 
-async function checkOwnerResume(t, { freshOwnerSession }) {
+async function checkOwnerResume(t, { freshOwnerSession, realSandbox = !freshOwnerSession }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-http-approval-restart-'));
   const agentDataRoot = path.join(path.dirname(root), path.basename(root) + '.orient-agent-data');
   let runtime;
   let server;
   let executions = 0;
-  const probe = freshOwnerSession ? async () => {
+  const probe = !realSandbox ? async () => {
     executions += 1;
     return { changed: true };
   } : null;
+  const packagePath = path.join(root, 'package.json');
+  const originalPackage = '{"name":"http-approval-restart"}\n';
+  const receiptsPath = path.join(agentDataRoot, 'project-operation-receipts');
+  const receiptFiles = () => {
+    try {
+      return fs.readdirSync(receiptsPath).filter(name => /^[a-f0-9]{64}\.json$/.test(name));
+    } catch (error) {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    }
+  };
+  const assertNoEffect = message => {
+    if (realSandbox) {
+      assert.equal(fs.readFileSync(packagePath, 'utf8'), originalPackage, message);
+      assert.deepEqual(receiptFiles(), [], message);
+    } else {
+      assert.equal(executions, 0, message);
+    }
+  };
   try {
     fs.mkdirSync(path.join(root, '.git'), { recursive: true });
     fs.mkdirSync(path.join(root, 'src'), { recursive: true });
@@ -145,7 +164,7 @@ async function checkOwnerResume(t, { freshOwnerSession }) {
     fs.writeFileSync(path.join(root, 'AGENT.md'), '# HTTP approval restart fixture\n');
     fs.writeFileSync(path.join(root, 'test', 'smoke.test.js'),
       "const test = require('node:test'); const assert = require('node:assert/strict'); test('smoke', () => assert.equal(1, 1));\n");
-    fs.writeFileSync(path.join(root, 'package.json'), '{"name":"http-approval-restart"}\n');
+    fs.writeFileSync(packagePath, originalPackage);
 
     if (!freshOwnerSession && !await sandboxAvailable(root)) {
       t.skip('host cannot create the OS sandbox network namespace; high-risk execution must fail closed');
@@ -249,7 +268,7 @@ async function checkOwnerResume(t, { freshOwnerSession }) {
       });
       assert.equal(blocked.status, 401);
       assert.equal((await blocked.json()).code, 'OWNER_AUTH_REQUIRED');
-      assert.equal(executions, 0, 'starting a new runtime must not execute approved work');
+      assertNoEffect('starting a new runtime must not execute approved work');
 
       const freshLogin = await fetch(origin + '/owner/login', {
         method: 'POST',
@@ -260,7 +279,7 @@ async function checkOwnerResume(t, { freshOwnerSession }) {
       resumeCookie = freshLogin.headers.get('set-cookie').split(';')[0];
       resumeCsrf = (await freshLogin.json()).csrfToken;
       assert.notEqual(ownerAuth.authenticate(resumeCookie.split('=')[1]).sessionId, ownerSessionContext.sessionId);
-      assert.equal(executions, 0, 'signing in alone must not start the operation');
+      assertNoEffect('signing in alone must not start the operation');
     }
 
     const resume = await fetch(origin + '/owner/executions/' + encodeURIComponent(challenge.executionId) + '/resume', {
@@ -278,13 +297,16 @@ async function checkOwnerResume(t, { freshOwnerSession }) {
     const resumed = JSON.parse(resumeBody);
     assert.equal(resumed.resumed, true);
     assert.equal(resumed.execution.status, 'completed');
-    if (freshOwnerSession) assert.equal(executions, 1);
-    else assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).scripts.test, 'node --test');
+    if (!realSandbox) assert.equal(executions, 1);
+    else assert.equal(JSON.parse(fs.readFileSync(packagePath, 'utf8')).scripts.test, 'node --test');
+    const sandboxReceipts = freshOwnerSession && realSandbox ? receiptFiles() : null;
+    if (sandboxReceipts) assert.equal(sandboxReceipts.length, 1, 'the verified workspace write must produce one receipt');
 
     const persisted = await persistence.approvals.findById(challenge.approvalId, { tenantId: TENANT, persistencePrincipal });
     assert.ok(persisted, 'approval record must remain durable after the resume consumes it');
     assert.equal(persisted.decision.status, 'approved');
     assert.equal(persisted.decision.actorId, ownerSessionContext.sessionId);
+    if (sandboxReceipts) assert.equal(persisted.used, true);
 
     const replay = await fetch(origin + '/owner/executions/' + encodeURIComponent(challenge.executionId) + '/resume', {
       method: 'POST',
@@ -300,7 +322,11 @@ async function checkOwnerResume(t, { freshOwnerSession }) {
     const replayed = await replay.json();
     assert.equal(replayed.resumed, false);
     assert.equal(replayed.reason, 'execution_already_terminal');
-    if (freshOwnerSession) assert.equal(executions, 1, 'repeating resume must not re-execute the operation');
+    if (!realSandbox) assert.equal(executions, 1, 'repeating resume must not re-execute the operation');
+    if (sandboxReceipts) {
+      assert.deepEqual(receiptFiles(), sandboxReceipts, 'repeating resume must not create another operation receipt');
+      assert.equal(JSON.parse(fs.readFileSync(packagePath, 'utf8')).scripts.test, 'node --test');
+    }
   } finally {
     await stopServer(server);
     if (runtime) await runtime.shutdown({ cancelQueued: false });
@@ -315,4 +341,8 @@ test('owner HTTP decision resumes the same high-risk mission after runtime resta
 
 test('durable approval waits for a fresh owner sign-in and explicit resume after restart', async t => {
   await checkOwnerResume(t, { freshOwnerSession: true });
+});
+
+test('a fresh owner session explicitly resumes one verified workspace write after restart', async t => {
+  await checkOwnerResume(t, { freshOwnerSession: true, realSandbox: true });
 });

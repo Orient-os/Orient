@@ -1,0 +1,9 @@
+{
+  "name": "orient-security-evidence",
+  "version": "1.0.0",
+  "private": true,
+  "devDependencies": {
+    "@jazzer.js/core": "4.0.0",
+    "@stryker-mutator/core": "10.1.1"
+  }
+}

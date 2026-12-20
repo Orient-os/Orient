@@ -140,8 +140,15 @@ async function checkOwnerResume(t, { freshOwnerSession, realSandbox = !freshOwne
   } : null;
   const packagePath = path.join(root, 'package.json');
   const originalPackage = '{"name":"http-approval-restart"}\n';
-  const receiptFiles = () => fs.readdirSync(path.join(agentDataRoot, 'project-operation-receipts'))
-    .filter(name => /^[a-f0-9]{64}\.json$/.test(name));
+  const receiptsPath = path.join(agentDataRoot, 'project-operation-receipts');
+  const receiptFiles = () => {
+    try {
+      return fs.readdirSync(receiptsPath).filter(name => /^[a-f0-9]{64}\.json$/.test(name));
+    } catch (error) {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    }
+  };
   const assertNoEffect = message => {
     if (realSandbox) {
       assert.equal(fs.readFileSync(packagePath, 'utf8'), originalPackage, message);
@@ -299,6 +306,7 @@ async function checkOwnerResume(t, { freshOwnerSession, realSandbox = !freshOwne
     assert.ok(persisted, 'approval record must remain durable after the resume consumes it');
     assert.equal(persisted.decision.status, 'approved');
     assert.equal(persisted.decision.actorId, ownerSessionContext.sessionId);
+    if (sandboxReceipts) assert.equal(persisted.used, true);
 
     const replay = await fetch(origin + '/owner/executions/' + encodeURIComponent(challenge.executionId) + '/resume', {
       method: 'POST',

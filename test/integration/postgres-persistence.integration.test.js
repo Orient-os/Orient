@@ -877,6 +877,40 @@ test('PostgreSQL quota admission is atomic across concurrent reservations', asyn
   await persistence.tenantQuotas.releaseWorkflow({ tenantId: 'tenant-quota', workflowId: winner.workflowId });
 });
 
+test('PostgreSQL rolls back approval consumption with a failed step-start checkpoint', async () => {
+  const tenantId = 'tenant-approval-window';
+  const userId = 'owner-window';
+  const options = { tenantId, persistencePrincipal: makeOwnerPrincipal(tenantId, userId) };
+  const execution = { executionId: randomUUID(), tenantId, userId, status: 'running' };
+  await persistence.executions.insert(execution, options);
+  const step = { step: 1, tool: 'danger.write', planRevision: 1, operationId: randomUUID() };
+  const approvals = new ApprovalService({ repository: persistence.approvals, tenantId });
+  const approval = await approvals.issue({
+    ...options, ...step, executionId: execution.executionId, capability: 'workspace.write'
+  });
+  await persistence.approvals.recordDecision(approval.approvalId, {
+    status: 'approved', actorId: userId, decidedAt: new Date().toISOString()
+  }, tenantId, () => Date.now(), options.persistencePrincipal);
+  const snapshot = { ...execution, steps: [{ ...step, status: 'running' }] };
+  const commitOptions = { ...options, approvalConsumption: { ...step, approvalId: approval.approvalId } };
+
+  const save = persistence.checkpoints.save;
+  persistence.checkpoints.save = async function (...args) {
+    await save.apply(this, args);
+    throw new Error('failed after checkpoint write');
+  };
+  try {
+    await assert.rejects(async () => persistence.commitApprovalStepStart(snapshot, commitOptions), /failed after checkpoint write/);
+  } finally {
+    persistence.checkpoints.save = save;
+  }
+  assert.equal((await persistence.approvals.findById(approval.approvalId, options)).used, false);
+  assert.equal(await persistence.checkpoints.findLatest(execution.executionId, options), null);
+  await persistence.commitApprovalStepStart(snapshot, commitOptions);
+  assert.equal((await persistence.approvals.findById(approval.approvalId, options)).used, true);
+  assert.equal((await persistence.checkpoints.findLatest(execution.executionId, options)).snapshot.steps[0].operationId, step.operationId);
+});
+
 test.after(async () => { await pool.end(); });
 
 test('PostgreSQL worker lease cannot resurrect a durably cancelled workflow', async () => {

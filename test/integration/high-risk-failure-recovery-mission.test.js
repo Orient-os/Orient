@@ -44,7 +44,7 @@ async function skipIfOsSandboxUnavailable(t, root) {
   return false;
 }
 
-function createRuntime(root, { approvalService = null, persistence: persisted = null, projectPolicy = {} } = {}) {
+function createRuntime(root, { persistence: persisted = null, projectPolicy = {} } = {}) {
   fs.mkdirSync(path.join(root, '.git'), { recursive: true });
   fs.mkdirSync(path.join(root, 'src'), { recursive: true });
   if (!fs.existsSync(path.join(root, 'AGENT.md'))) fs.writeFileSync(path.join(root, 'AGENT.md'), '# mission fixture\n');
@@ -75,7 +75,9 @@ function createRuntime(root, { approvalService = null, persistence: persisted = 
     recoveryEngine: new RecoveryEngine()
   });
 
-  const approvals = approvalService || new ApprovalService({ tenantId: 'tenant-mission-8' });
+  const approvals = new ApprovalService({
+    repository: persistence.approvals, tenantId: 'tenant-mission-8', decisionAuthorizer: async () => true
+  });
   const authorizationService = new AuthorizationService({
     capabilityMapper: new CapabilityMapper({
       mappings: {
@@ -103,10 +105,11 @@ function createRuntime(root, { approvalService = null, persistence: persisted = 
   });
 }
 
-async function approveChallenge(runtime, approvals, root) {
+async function approveChallenge(runtime) {
+  const executionOptions = testExecutionOptions(runtime);
   let challenge;
   await assert.rejects(
-    runtime.execute('حلل المشروع واكتشف مشكلة واقترح تغييرًا آمنًا ثم نفذ التغيير وتحقق منه', testExecutionOptions(runtime)),
+    runtime.execute('حلل المشروع واكتشف مشكلة واقترح تغييرًا آمنًا ثم نفذ التغيير وتحقق منه', executionOptions),
     error => {
       assert.equal(error.code, 'APPROVAL_REQUIRED');
       challenge = error.executionContext;
@@ -119,23 +122,15 @@ async function approveChallenge(runtime, approvals, root) {
   assert.equal(challenge.agentId, 'PROJECT_BUILDER_AGENT');
   assert.match(challenge.operationId, /^[a-f0-9]{64}$/);
 
-  const approval = await approvals.issue({
-    executionId: challenge.executionId,
-    step: challenge.step,
-    tool: challenge.tool,
-    capability: challenge.capability,
-    planRevision: challenge.planRevision,
-    tenantId: challenge.tenantId,
-    agentId: challenge.agentId,
-    operationId: challenge.operationId,
-    scope: { planRevision: challenge.planRevision }
-  });
-  await approvals.decide({
+  assert.ok(challenge.approvalId, 'the runtime must persist the approval challenge');
+  const approval = { approvalId: challenge.approvalId };
+  await runtime.approvalService.decide({
     approvalId: approval.approvalId,
     executionId: challenge.executionId,
     decision: 'approved',
     actorId: 'test-owner',
-    tenantId: challenge.tenantId
+    tenantId: challenge.tenantId,
+    persistencePrincipal: executionOptions.persistencePrincipal
   });
 
   return { challenge, approval };
@@ -154,9 +149,8 @@ test('high-risk verification failure rolls back after a real approval and cannot
   const original = '{"name":"mission-8-rollback"}\n';
   fs.writeFileSync(manifestPath, original);
 
-  const approvals = new ApprovalService({ tenantId: 'tenant-mission-8', decisionAuthorizer: async () => true });
-  const runtime = createRuntime(root, { approvalService: approvals, projectPolicy: { allowCommands: true, allowedCommands: ['node'] } });
-  const { challenge, approval } = await approveChallenge(runtime, approvals, root);
+  const runtime = createRuntime(root, { projectPolicy: { allowCommands: true, allowedCommands: ['node'] } });
+  const { challenge, approval } = await approveChallenge(runtime);
 
   const resumed = await runtime.resume(challenge.executionId, { approval }, null, testExecutionOptions(runtime).persistencePrincipal);
 
@@ -188,9 +182,8 @@ test('high-risk crash after side effect does not execute the side effect twice',
 
   const persistenceRoot = path.join(root, '.orient-state');
   const persistence = new JsonPersistence({ rootDir: persistenceRoot });
-  const approvals = new ApprovalService({ tenantId: 'tenant-mission-8', decisionAuthorizer: async () => true });
-  let runtime = createRuntime(root, { approvalService: approvals, persistence });
-  const { challenge, approval } = await approveChallenge(runtime, approvals, root);
+  let runtime = createRuntime(root, { persistence });
+  const { challenge, approval } = await approveChallenge(runtime);
 
   const originalExecute = runtime.toolRegistry.execute.bind(runtime.toolRegistry);
   let executionCount = 0;
@@ -201,14 +194,14 @@ test('high-risk crash after side effect does not execute the side effect twice',
 
   const originalCheckpoint = runtime.checkpoint.bind(runtime);
   let crashInjected = false;
-  runtime.checkpoint = async (context, mode, reason, persistencePrincipal) => {
+  runtime.checkpoint = async (context, mode, reason, persistencePrincipal, approvalConsumption) => {
     if (!crashInjected && reason === 'step_completed:plan-1:step-2') {
       crashInjected = true;
       throw Object.assign(new Error('simulated process crash after side effect'), {
         code: 'SIMULATED_PROCESS_CRASH'
       });
     }
-    return originalCheckpoint(context, mode, reason, persistencePrincipal);
+    return originalCheckpoint(context, mode, reason, persistencePrincipal, approvalConsumption);
   };
 
   // A real process death cannot run the normal recovery handler. Make the
@@ -289,10 +282,9 @@ test('concurrent resume attempts are serialized by the durable lease', async t =
   fs.writeFileSync(manifestPath, '{"name":"mission-8-concurrent-resume"}\n');
 
   const persistence = new JsonPersistence({ rootDir: path.join(root, '.orient-state') });
-  const approvals = new ApprovalService({ tenantId: 'tenant-mission-8', decisionAuthorizer: async () => true });
-  const runtimeA = createRuntime(root, { approvalService: approvals, persistence });
-  const { challenge, approval } = await approveChallenge(runtimeA, approvals, root);
-  const runtimeB = createRuntime(root, { approvalService: approvals, persistence });
+  const runtimeA = createRuntime(root, { persistence });
+  const { challenge, approval } = await approveChallenge(runtimeA);
+  const runtimeB = createRuntime(root, { persistence });
 
   let signalEntered;
   const entered = new Promise(resolve => { signalEntered = resolve; });

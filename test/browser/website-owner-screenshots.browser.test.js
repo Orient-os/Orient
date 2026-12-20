@@ -15,6 +15,7 @@ const screenshotNames = [];
 async function shot(page, outputDir, name) {
   const fileName = name + '.png';
   screenshotNames.push(fileName);
+  await page.addStyleTag({ content: '.reveal, .reveal.reveal-pending { opacity: 1 !important; transform: none !important; transition: none !important; }' });
   await page.screenshot({ path: path.join(outputDir, fileName), fullPage: true });
 }
 

@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { assertPrincipalTenant, assertRecordBelongsToPrincipal } = require('../../../core/security/persistence-principal');
 const { validateAcknowledgement, prepareAcknowledgement } = require('../workflow-outbox-utils');
 
 class WorkflowRepository {
@@ -143,7 +144,7 @@ class WorkflowRepository {
     }
   }
 
-  save(instance, tenantId = null, { workerPrincipal = null } = {}) {
+  save(instance, tenantId = null, { workerPrincipal = null, persistencePrincipal = null } = {}) {
     if (workerPrincipal) {
       throw Object.assign(new Error('JSON persistence cannot verify worker sessions and lease fencing for workflow writes'), {
         code: 'WORKER_DURABLE_FENCING_UNSUPPORTED', status: 503
@@ -152,10 +153,13 @@ class WorkflowRepository {
     const item = typeof instance.toJSON === 'function' ? instance.toJSON() : { ...instance };
     const effectiveTenantId = item.tenantId || 'local';
     if (tenantId && effectiveTenantId !== tenantId) throw new Error('Workflow tenant mismatch');
+    const principal = persistencePrincipal === null ? null : assertPrincipalTenant(persistencePrincipal, effectiveTenantId);
+    if (principal) assertRecordBelongsToPrincipal(item, principal, { forWrite: true });
 
     return this.withLock(() => {
       const items = this.read();
       const existing = items.find(candidate => candidate.workflowId === item.workflowId) || null;
+      if (principal && existing) assertRecordBelongsToPrincipal(existing, principal, { forWrite: true });
       if (existing && (existing.tenantId || 'local') !== effectiveTenantId) {
         throw new Error('Workflow tenant collision');
       }
@@ -186,10 +190,12 @@ class WorkflowRepository {
     });
   }
 
-  repair(instance, { tenantId = null, expectedRevision = 0, targetRevision } = {}) {
+  repair(instance, { tenantId = null, expectedRevision = 0, targetRevision, persistencePrincipal = null } = {}) {
     const item = typeof instance.toJSON === 'function' ? instance.toJSON() : { ...instance };
     const effectiveTenantId = item.tenantId || 'local';
     if (tenantId && effectiveTenantId !== tenantId) throw new Error('Workflow tenant mismatch');
+    const principal = persistencePrincipal === null ? null : assertPrincipalTenant(persistencePrincipal, effectiveTenantId);
+    if (principal) assertRecordBelongsToPrincipal(item, principal, { forWrite: true });
     if (!Number.isInteger(expectedRevision) || expectedRevision < 0 || !Number.isInteger(targetRevision) || targetRevision < expectedRevision) {
       const error = new Error('Invalid workflow repair revision');
       error.code = 'WORKFLOW_REPAIR_REVISION_INVALID'; error.status = 409; throw error;
@@ -197,6 +203,7 @@ class WorkflowRepository {
     return this.withLock(() => {
       const items = this.read();
       const existing = items.find(candidate => candidate.workflowId === item.workflowId) || null;
+      if (principal && existing) assertRecordBelongsToPrincipal(existing, principal, { forWrite: true });
       const currentRevision = Number(existing?.checkpoint?.revision || 0);
       const expectedLastSavedAt = item.checkpoint?.lastSavedAt || null;
       const currentLastSavedAt = existing?.checkpoint?.lastSavedAt || null;
@@ -231,12 +238,15 @@ class WorkflowRepository {
     ) || null;
   }
 
-  findByApprovalExecutionId({ executionId, tenantId = null } = {}) {
+  findByApprovalExecutionId({ executionId, tenantId = null, persistencePrincipal = null } = {}) {
+    const principal = persistencePrincipal === null ? null : assertPrincipalTenant(persistencePrincipal, tenantId);
+    const effectiveTenant = principal?.tenantId ?? tenantId;
     if (!executionId) return null;
     return this.read().find(item =>
-      (!tenantId || item.tenantId === tenantId) &&
+      (!effectiveTenant || item.tenantId === effectiveTenant) &&
       item.metadata?.approvalBlocked === true &&
-      String(item.metadata.approvalExecutionId || '') === String(executionId)
+      String(item.metadata.approvalExecutionId || '') === String(executionId) &&
+      (!principal || assertRecordBelongsToPrincipal(item, principal))
     ) || null;
   }
 

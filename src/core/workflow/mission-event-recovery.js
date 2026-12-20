@@ -2,6 +2,7 @@ const AppError = require('../errors/AppError');
 const { isDeepStrictEqual } = require('node:util');
 const MissionEventProjection = require('./mission-event-projection');
 const WorkflowInstance = require('./workflow-instance');
+const { assertPrincipalTenant, assertRecordBelongsToPrincipal } = require('../security/persistence-principal');
 const { sanitizeWorkflowStepError } = require('../security/event-data-policy');
 
 function recoveryError(message, code = 'MISSION_RECOVERY_INVALID', status = 409) {
@@ -22,9 +23,11 @@ class MissionEventRecovery {
     this.projection = new MissionEventProjection({ clock });
   }
 
-  async _load(workflowId, tenantId) {
-    const events = await this.eventRepository.findByAggregateId(workflowId, { tenantId });
-    const snapshot = await this.workflowRepository.findById(workflowId, tenantId);
+  async _load(workflowId, tenantId, persistencePrincipal) {
+    const options = persistencePrincipal ? { persistencePrincipal } : {};
+    const events = await this.eventRepository.findByAggregateId(workflowId, { tenantId, ...options });
+    const snapshot = await this.workflowRepository.findById(workflowId, tenantId, options);
+    if (snapshot && persistencePrincipal) assertRecordBelongsToPrincipal(snapshot, persistencePrincipal, { forWrite: true });
     const validatedSnapshot = this._validateSnapshot(snapshot, workflowId, tenantId);
 
     if (!events.length) {
@@ -89,8 +92,9 @@ class MissionEventRecovery {
     return isDeepStrictEqual(comparable(snapshot), comparable(projected));
   }
 
-  async reconcile(workflowId, tenantId = 'local') {
-    const { events, snapshot } = await this._load(workflowId, tenantId);
+  async reconcile(workflowId, tenantId = 'local', { persistencePrincipal = null } = {}) {
+    const principal = persistencePrincipal === null ? null : assertPrincipalTenant(persistencePrincipal, tenantId);
+    const { events, snapshot } = await this._load(workflowId, tenantId, principal);
     const lastSequence = Number(events[events.length - 1].sequence);
     if (!Number.isInteger(lastSequence) || lastSequence < 1) {
       throw recoveryError('Mission event sequence is invalid', 'MISSION_EVENT_SEQUENCE_INVALID');
@@ -109,6 +113,7 @@ class MissionEventRecovery {
       throw recoveryError('Projected mission identity mismatch', 'MISSION_PROJECTION_IDENTITY_MISMATCH');
     }
 
+    if (principal) assertRecordBelongsToPrincipal(projected, principal, { forWrite: true });
     const healthy = Boolean(snapshot) && snapshotRevision === lastSequence && this._isEquivalent(snapshot, projected);
     if (healthy) return { status: 'HEALTHY', workflow: snapshot, lastSequence, snapshotRevision };
 
@@ -118,7 +123,8 @@ class MissionEventRecovery {
       await this.workflowRepository.repair(repaired, {
         tenantId,
         expectedRevision: snapshotRevision,
-        targetRevision: lastSequence
+        targetRevision: lastSequence,
+        ...(principal ? { persistencePrincipal: principal } : {})
       });
     } else {
       throw recoveryError('Workflow repository repair capability is required', 'MISSION_REPAIR_UNSUPPORTED', 500);
@@ -127,8 +133,8 @@ class MissionEventRecovery {
     return { status: 'REPAIRED', workflow: repaired, lastSequence, snapshotRevision };
   }
 
-  async reconstruct(workflowId, tenantId = 'local') {
-    return (await this.reconcile(workflowId, tenantId)).workflow;
+  async reconstruct(workflowId, tenantId = 'local', options = {}) {
+    return (await this.reconcile(workflowId, tenantId, options)).workflow;
   }
 }
 

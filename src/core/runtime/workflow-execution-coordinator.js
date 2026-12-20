@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { assertPrincipalTenant, assertRecordBelongsToPrincipal } = require('../security/persistence-principal');
 const { applyEventDataPolicy } = require('../security/event-data-policy');
 
 const { WorkflowDefinition, WorkflowInstance, WorkflowWorker } = require('../workflow');
@@ -103,14 +104,19 @@ class WorkflowExecutionCoordinator {
   }
 
   async findApprovalBlockedWorkflow(executionId, persistencePrincipal = null) {
-    if (!executionId || typeof this.workflowRepository?.findAll !== 'function') return null;
+    if (!executionId || !this.workflowRepository) return null;
+    const principal = persistencePrincipal === null ? null : assertPrincipalTenant(persistencePrincipal, this.tenantId);
+    const scope = { tenantId: this.tenantId, ...(principal ? { persistencePrincipal: principal } : {}) };
+    const matchesOwner = record => !principal || assertRecordBelongsToPrincipal(record, principal);
     const payload = typeof this.workflowRepository.findByApprovalExecutionId === 'function'
-      ? await this.workflowRepository.findByApprovalExecutionId({ executionId: String(executionId), tenantId: this.tenantId, ...(persistencePrincipal ? { persistencePrincipal } : {}) })
-      : (await this.workflowRepository.findAll({ tenantId: this.tenantId, ...(persistencePrincipal ? { persistencePrincipal } : {}) })).find(record =>
+      ? await this.workflowRepository.findByApprovalExecutionId({ executionId: String(executionId), ...scope })
+      : (await this.workflowRepository.findAll?.(scope))?.find(record =>
           record?.tenantId === this.tenantId &&
           record?.metadata?.approvalBlocked === true &&
-          String(record.metadata.approvalExecutionId || '') === String(executionId)
+          String(record.metadata.approvalExecutionId || '') === String(executionId) &&
+          matchesOwner(record)
         );
+    if (payload && ((payload.tenantId || 'local') !== this.tenantId || !matchesOwner(payload))) return null;
     return payload ? WorkflowInstance.fromJSON(payload) : null;
   }
 
@@ -327,7 +333,7 @@ class WorkflowExecutionCoordinator {
         return null;
       },
       persistAfterTick: !(this.missionEventSink && this.workflowRepository?.save),
-      executor: async () => this.executeRequest(text, { approval, approvals })
+      executor: async () => this.executeRequest(text, { approval, approvals, persistencePrincipal })
     });
 
     const completed = await worker.tick();

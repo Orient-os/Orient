@@ -34,7 +34,7 @@
 - PostgreSQL for the full test suite or when using PostgreSQL persistence
 - Ollama only if you choose the optional local model provider
 
-### Install and test
+### Install and check syntax
 
 ~~~bash
 git clone https://github.com/Orient-os/Orient.git
@@ -43,7 +43,7 @@ npm ci
 npm run check:syntax
 ~~~
 
-To run `npm test`, first start PostgreSQL and set `DATABASE_URL` to a dedicated test database. See [Tests and CI](#tests-and-ci) for the suite requirements.
+Before running the full `npm test` suite, follow [Tests and CI](#tests-and-ci) to set up PostgreSQL, Playwright and Chromium, the local test server, and the Linux sandbox.
 
 ### First local run
 
@@ -270,16 +270,18 @@ The current implementation and test evidence should be evaluated capability by c
 
 ## Tests and CI
 
-The full `npm test` suite requires a running PostgreSQL server and `DATABASE_URL` pointing to an isolated test database, even if the local Runtime uses JSON or SQLite. The integration tests write to the database, so use a disposable database. See [Strict CI](.github/workflows/strict-ci.yml) for the PostgreSQL 17 and browser setup used in CI. The dedicated PostgreSQL role-provisioning checks also require `ORIENT_RUN_ROLE_PROVISIONING_INTEGRATION=1`.
+The full `npm test` suite runs unit, integration, and browser tests. It needs the environment configured by the **Full Repository Test Suite** job in [Strict CI](.github/workflows/strict-ci.yml). That job uses Node 24 on Ubuntu 24.04 with PostgreSQL 17.
 
-~~~bash
-npm test
-~~~
+1. Run `npm ci`, then install the pinned browser dependencies with `npm install --no-save --package-lock=false --ignore-scripts --no-audit --no-fund playwright@1.55.0` and `npx playwright install --with-deps chromium`.
+2. Start PostgreSQL and export `DATABASE_URL` pointing to a disposable test database. The integration tests write to it even when the Runtime test server uses JSON. The separate role-provisioning checks also require `ORIENT_RUN_ROLE_PROVISIONING_INTEGRATION=1`; follow the dedicated CI job for those checks.
+3. Set up Bubblewrap (`bwrap`), the AppArmor profile, and a working systemd user session with cgroup v2 CPU, memory, and PID controllers. Strict CI shows the package installation, profile configuration, and quota check used by the sandbox tests.
+4. Start `node app.js` with `HOST=127.0.0.1`, `PORT=8080`, and `ORIENT_PERSISTENCE=json`. Export `ORIENT_DATA_DIR` pointing to a fresh temporary directory and `ORIENT_OWNER_BOOTSTRAP_PASSWORD` containing a newly generated test password of at least 15 characters. The browser test rotates that password, so use a fresh test server and data directory for each run.
+5. Confirm that `http://127.0.0.1:8080/auth` responds successfully. From a shell with the same test environment, including the bootstrap password and data directory, run `ORIENT_BASE_URL=http://127.0.0.1:8080 npm test`. Stop the test server and remove its temporary data directory afterward.
 
 The repository's GitHub workflows currently include:
 
 - **Strict CI:** Node 22/24 unit and architecture tests, static safety checks, PostgreSQL integration, full repository suite, and Android unit tests/debug APK.
-- **Website Browser Acceptance:** Playwright/Chromium checks for owner first-run/authentication flows and English/Arabic mobile website branding. This browser suite currently runs in GitHub Actions CI only; the workflow installs Playwright and Chromium temporarily, and no supported local Playwright run command is documented.
+- **Website Browser Acceptance:** runs Playwright/Chromium checks for owner first-run/authentication flows and English/Arabic mobile website branding.
 - **Public Pages:** builds the public site from `website-public/`, checks links, localization, and public-only output, and publishes the verified artifact from `main`.
 - **CodeQL:** static code analysis.
 - **Secret Scanning:** Gitleaks-based secret detection.
@@ -332,7 +334,7 @@ ORIENT has an owner-approved user-data deletion path with interruption recovery 
 
 ## Contact
 
-For project questions and collaboration: [orient-os@tutamail.com](mailto:orient-os@tutamail.com).
+Use [GitHub Issues](https://github.com/Orient-os/Orient/issues) for public project questions and bug reports. Follow [SECURITY.md](SECURITY.md) to report a vulnerability privately.
 
 ## Contributing
 

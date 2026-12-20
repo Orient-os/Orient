@@ -40,9 +40,10 @@ function approvalFixture() {
       });
     },
     async atomicCheckpoint({ reason, approvalConsumption }) {
-      if (reason === 'step_started') {
+      if (reason === 'step_started' && approvalConsumption) {
         assert.equal(approvalConsumption.approvalId, 'approval-a');
         consumed += 1;
+        return { approvalConsumed: true };
       }
     }
   };

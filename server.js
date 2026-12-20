@@ -12,7 +12,10 @@ const recordAuthenticationActivity = require('./src/interfaces/http/record-authe
 const ROOT = __dirname;
 const WEB_ROOT = path.join(ROOT, 'website');
 const COOKIE = 'orient_owner_session';
-const { isAllowedNewPassword, PASSWORD_POLICY_MESSAGE } = require('./src/core/security/password-policy');
+const {
+  isAllowedNewPassword, isAllowedNewOwnerPassword,
+  PASSWORD_POLICY_MESSAGE, OWNER_PASSWORD_POLICY_MESSAGE, renderPasswordPolicy
+} = require('./src/core/security/password-policy');
 const MAX_BODY_BYTES = 8192;
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -94,7 +97,7 @@ function createOwnerServer(options = {}) {
       if (!bootstrapPassword) {
         throw new Error('First-run owner setup requires ORIENT_OWNER_BOOTSTRAP_PASSWORD; no credential was generated or logged.');
       }
-      if (!isAllowedNewPassword(bootstrapPassword)) {
+      if (!isAllowedNewOwnerPassword(bootstrapPassword)) {
         throw Object.assign(new RangeError('Bootstrap password does not meet the password policy'), {
           code: 'OWNER_PASSWORD_POLICY_REJECTED'
         });
@@ -489,15 +492,15 @@ function createOwnerServer(options = {}) {
           if (!result.ok) {
             const status = result.code === 'OWNER_AUTH_REQUIRED' ? 401 :
               result.code === 'OWNER_PASSWORD_POLICY_REJECTED' || result.code === 'OWNER_PASSWORD_CONFIRMATION_MISMATCH' || result.code === 'OWNER_PASSWORD_REUSE_REJECTED' ? 400 : 500;
-            return sendJson(res, status, { error: result.code === 'OWNER_PASSWORD_POLICY_REJECTED' ? PASSWORD_POLICY_MESSAGE : 'Could not change owner password', code: result.code });
+            return sendJson(res, status, { error: result.code === 'OWNER_PASSWORD_POLICY_REJECTED' ? OWNER_PASSWORD_POLICY_MESSAGE : 'Could not change owner password', code: result.code });
           }
           const maxAge = Math.max(1, Math.floor((result.expiresAt - Date.now()) / 1000));
           return sendJson(res, 200, { ok: true, passwordChangeRequired: false, csrfToken: result.csrfToken, expiresAt: result.expiresAt }, {
             'Set-Cookie': sessionCookie(result.token, req).replace('Max-Age=28800', 'Max-Age=' + maxAge)
           });
         }
-        if (!isAllowedNewPassword(body.password)) {
-          return sendJson(res, 400, { error: PASSWORD_POLICY_MESSAGE });
+        if (!isAllowedNewOwnerPassword(body.password)) {
+          return sendJson(res, 400, { error: OWNER_PASSWORD_POLICY_MESSAGE });
         }
         if (body.password !== body.confirmPassword) {
           return sendJson(res, 400, { error: 'Passwords do not match.' });
@@ -573,6 +576,19 @@ function createOwnerServer(options = {}) {
     try { stat = fs.statSync(filePath); }
     catch { return sendJson(res, 404, { error: 'Not found' }); }
     if (!stat.isFile()) return sendJson(res, 404, { error: 'Not found' });
+    if (filePath === path.join(WEB_ROOT, 'auth.html') || filePath === path.join(WEB_ROOT, 'account.html')) {
+      let html;
+      if (req.method !== 'HEAD') {
+        try { html = renderPasswordPolicy(await fs.promises.readFile(filePath, 'utf8')); }
+        catch (error) {
+          return error.code === 'ENOENT'
+            ? sendJson(res, 404, { error: 'Not found' })
+            : sendJson(res, 500, { error: 'Could not read page' });
+        }
+      }
+      res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-store' });
+      return res.end(html);
+    }
     res.writeHead(200, { 'Content-Type': MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream', 'Cache-Control': path.extname(filePath) === '.html' ? 'no-store' : 'public, max-age=300' });
     if (req.method === 'HEAD') return res.end();
     fs.createReadStream(filePath).pipe(res);

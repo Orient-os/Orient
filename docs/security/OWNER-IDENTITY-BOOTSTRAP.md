@@ -11,13 +11,13 @@ The owner identity is separate from public customer-account records. Public regi
 Before the first production start, configure both values in the deployment platform's encrypted secret/environment settings:
 
 - `ORIENT_OWNER_EMAIL`: the canonical owner email.
-- `ORIENT_OWNER_BOOTSTRAP_PASSWORD`: at least 15 characters.
+- `ORIENT_OWNER_BOOTSTRAP_PASSWORD`: at least 16 characters.
 
 Do not put either value in source code, a checked-in `.env` file, GitHub issues or pull requests, build artifacts, Android packages, screenshots, logs, or support messages. The first-run password is never returned by an API and is persisted only as a salted scrypt verifier in the owner identity store.
 
-First-run startup rejects a missing or common bootstrap password and any password shorter than 15 characters, including the legacy 10-digit value. Update older deployment scripts, CI jobs and secret configuration that generate or supply a 10-digit value. Generate at least 15 characters, for example with `node -p 'require("node:crypto").randomBytes(24).toString("base64url")'`, and supply the result as a protected secret. Once the owner state file exists, the bootstrap secret is no longer used to authenticate; changing the environment variable does not rotate an existing owner password.
+First-run startup rejects a missing or common bootstrap password and any password shorter than 16 characters, including the legacy 10-digit value. Update older deployment scripts, CI jobs and secret configuration that generate or supply a 10-digit value. Generate at least 16 characters, for example with `node -p 'require("node:crypto").randomBytes(24).toString("base64url")'`, and supply the result as a protected secret. Once the owner state file exists, the bootstrap secret is no longer used to authenticate; changing the environment variable does not rotate an existing owner password.
 
-The separate Runtime `OwnerAuthService` requires at least 16 characters when configured with `ORIENT_OWNER_PASSWORD`. The canonical account bootstrap setting `ORIENT_OWNER_BOOTSTRAP_PASSWORD` uses the 15-character account policy.
+The separate Runtime `OwnerAuthService` requires at least 16 characters when configured with `ORIENT_OWNER_PASSWORD`. The canonical account bootstrap setting `ORIENT_OWNER_BOOTSTRAP_PASSWORD` uses the same 16-character minimum; public accounts use a 15-character minimum.
 
 ## First sign-in and rotation
 
@@ -25,7 +25,7 @@ The separate Runtime `OwnerAuthService` requires at least 16 characters when con
 2. Enter the canonical owner email and the bootstrap password.
 3. ORIENT creates an owner session and marks it as requiring password rotation.
 4. The shared account workspace presents the mandatory password-change form. Owner management APIs remain blocked while rotation is pending.
-5. Choose a new password of at least 15 characters. The identity service revokes prior owner sessions and issues a fresh session with a fresh CSRF token.
+5. Choose a new password of at least 16 characters. The identity service revokes prior owner sessions and issues a fresh session with a fresh CSRF token.
 6. The owner then uses the same sign-in form as every other account. The shared workspace adds owner-only controls based on the server-authenticated owner session.
 
 ## Recovery and rotation

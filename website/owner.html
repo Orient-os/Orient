@@ -15,7 +15,6 @@
     <div class="o-otp-frame">ADMIN VERIFICATION<small>ORIENT · تحقق الإدارة</small></div>
     <section class="o-otp-card" aria-live="polite">
       <section id="loginView">
-        <div class="o-otp-tiles" aria-hidden="true"><span class="o-otp-tile"></span><span class="o-otp-tile"></span><span class="o-otp-tile"></span><span class="o-otp-tile"></span></div>
         <h1>تحقق الإدارة</h1>
         <p class="o-otp-sub">أكّد هويتك للوصول إلى أدوات إدارة نسخة ORIENT المحلية.</p>
         <form id="loginForm">
@@ -39,12 +38,12 @@
       <section id="changeView" hidden>
         <span class="o-otp-badge"><i class="o-otp-dot"></i>خطوة إلزامية · FIRST SIGN-IN</span>
         <h1>أنشئ كلمة مرورك الخاصة</h1>
-        <p class="o-otp-sub">لن يُسمح بالمتابعة قبل حفظ كلمة مرور جديدة. استخدم 16 حرفًا على الأقل، ولا تشاركها مع أحد.</p>
+        <p class="o-otp-sub">لن يُسمح بالمتابعة قبل حفظ كلمة مرور جديدة. استخدم {{MIN_OWNER_PASSWORD_LENGTH}} حرفًا على الأقل، ولا تشاركها مع أحد.</p>
         <form id="changeForm">
           <div class="o-field">
             <label for="newPassword">كلمة المرور الجديدة</label>
             <div class="o-input-wrap">
-              <input class="o-input has-toggle" id="newPassword" type="password" autocomplete="new-password" minlength="16" required>
+              <input class="o-input has-toggle" id="newPassword" type="password" autocomplete="new-password" minlength="{{MIN_OWNER_PASSWORD_LENGTH}}" required>
               <button class="o-toggle" type="button" data-password-toggle="newPassword" aria-label="إظهار كلمة المرور" title="إظهار كلمة المرور">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
               </button>
@@ -53,7 +52,7 @@
           <div class="o-field">
             <label for="confirmPassword">تأكيد كلمة المرور</label>
             <div class="o-input-wrap">
-              <input class="o-input has-toggle" id="confirmPassword" type="password" autocomplete="new-password" minlength="16" required>
+              <input class="o-input has-toggle" id="confirmPassword" type="password" autocomplete="new-password" minlength="{{MIN_OWNER_PASSWORD_LENGTH}}" required>
               <button class="o-toggle" type="button" data-password-toggle="confirmPassword" aria-label="إظهار كلمة المرور" title="إظهار كلمة المرور">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
               </button>
@@ -105,7 +104,7 @@
  });
  $('changeForm').addEventListener('submit',async event=>{
    event.preventDefault();const password=$('newPassword').value;const confirmPassword=$('confirmPassword').value;
-   if(password.length<$('newPassword').minLength){message('كلمة المرور يجب أن تكون '+$('newPassword').minLength+' حرفًا على الأقل.');return}
+   if(Array.from(password).length<$('newPassword').minLength){message('كلمة المرور يجب أن تكون '+$('newPassword').minLength+' حرفًا على الأقل.');return}
    if(password!==confirmPassword){message('كلمتا المرور غير متطابقتين.');return}
    const button=$('changeForm').querySelector('button[type="submit"]');button.disabled=true;
    try{const data=await api('/api/owner/password',{password,confirmPassword});csrfToken=data.csrfToken||'';$('newPassword').value='';$('confirmPassword').value='';location.href='/dashboard.html'}

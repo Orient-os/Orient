@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { renderPasswordPolicy } = require('../../src/core/security/password-policy');
 
 const root = path.join(__dirname, '..', '..');
 const read = relativePath => fs.readFileSync(path.join(root, relativePath), 'utf8');
@@ -24,6 +25,9 @@ test('unified owner pages use ADMIN terminology and never render fake OTP digits
     assert.doesNotMatch(html, /class="o-otp-tile">\s*[0-9]/, page + ' must not render fake OTP digits');
   }
 
+  for (const page of ['website/auth.html', 'website/owner.html']) {
+    assert.doesNotMatch(read(page), /class="o-otp-tiles"/);
+  }
   assert.match(read('website/owner.html'), /ADMIN VERIFICATION/);
   assert.match(read('website/auth.html'), /ADMIN VERIFICATION/);
   assert.match(read('website/auth.html'), /تظهر صلاحيات الإدارة/);
@@ -33,9 +37,9 @@ test('unified owner pages use ADMIN terminology and never render fake OTP digits
 });
 
 test('browser password bounds match the documented registration and owner policy from one source', () => {
-  const auth = read('website/auth.html');
-  const account = read('website/account.html');
-  const owner = read('website/owner.html');
+  const pages = ['website/auth.html', 'website/account.html', 'website/owner.html'].map(read);
+  assert.ok(pages.every(html => !/minlength="(?:15|16)"/.test(html)));
+  const [auth, account, owner] = pages.map(renderPasswordPolicy);
 
   assert.match(auth, /id="confirmPassword"[^>]*minlength="15"/);
   assert.match(auth, /\$\('password'\)\.minLength=register\?\$\('confirmPassword'\)\.minLength:0/);
@@ -53,7 +57,7 @@ test('browser password bounds match the documented registration and owner policy
   assert.match(owner, /id="newPassword"[^>]*minlength="16"/);
   assert.match(owner, /id="confirmPassword"[^>]*minlength="16"/);
   assert.match(owner, /استخدم 16 حرفًا على الأقل/);
-  assert.match(owner, /password\.length<\$\('newPassword'\)\.minLength/);
+  assert.match(owner, /Array\.from\(password\)\.length<\$\('newPassword'\)\.minLength/);
 });
 
 test('homepage platform heading is statically visible and animation is opt-in', () => {

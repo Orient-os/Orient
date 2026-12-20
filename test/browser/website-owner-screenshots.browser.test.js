@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright');
+const { renderPasswordPolicy } = require('../../src/core/security/password-policy');
 
 const baseUrl = process.env.ORIENT_BASE_URL || 'http://127.0.0.1:8080';
 const ownerHtml = fs.readFileSync(path.join(process.cwd(), 'website', 'owner.html'), 'utf8');
@@ -44,24 +45,24 @@ test('CI captures desktop and mobile screenshots for auth, owner mode, owner pag
       await page.goto(baseUrl + '/auth?mode=owner', { waitUntil: 'domcontentloaded' });
       await page.getByRole('heading', { name: 'تحقق الإدارة' }).waitFor();
       await page.waitForFunction(() => [...document.querySelectorAll('img')].every(image => image.complete && image.naturalWidth > 0));
-      assert.equal((await page.locator('#ownerTiles').innerText()).trim(), '', 'auth owner OTP placeholders must be empty');
+      assert.equal(await page.locator('.o-otp-tiles').count(), 0, 'auth owner mode must not display OTP tiles');
       await shot(page, outputDir, 'auth-owner-mode-' + viewport.name);
 
       await page.route('**/owner.html', route => route.fulfill({
         status: 200,
         contentType: 'text/html; charset=utf-8',
-        body: ownerHtml
+        body: renderPasswordPolicy(ownerHtml)
       }));
       await page.goto(baseUrl + '/owner.html', { waitUntil: 'domcontentloaded' });
       await page.getByRole('heading', { name: 'تحقق الإدارة' }).waitFor();
       await page.waitForFunction(() => [...document.querySelectorAll('img')].every(image => image.complete && image.naturalWidth > 0));
-      assert.equal((await page.locator('.o-otp-tiles').innerText()).trim(), '', 'owner page OTP placeholders must be empty');
+      assert.equal(await page.locator('.o-otp-tiles').count(), 0, 'owner page must not display OTP tiles');
       await shot(page, outputDir, 'owner-' + viewport.name);
 
       await page.route('**/account.html', route => route.fulfill({
         status: 200,
         contentType: 'text/html; charset=utf-8',
-        body: accountHtml
+        body: renderPasswordPolicy(accountHtml)
       }));
       await page.route('**/api/auth/me', route => route.fulfill({
         status: 200,

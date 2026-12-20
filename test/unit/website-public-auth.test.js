@@ -34,9 +34,17 @@ test('public registration creates a regular account and never grants owner dashb
     assert.equal(blocked.headers.get('location'), '/auth');
   }
 
+  const authPage = await fetch(base + '/auth');
+  assert.match(await authPage.text(), /id="confirmPassword"[^>]*minlength="15"/);
+  const tooShort = await fetch(base + '/api/auth/register', {
+    method: 'POST', headers: { Origin: base, 'content-type': 'application/json' },
+    body: JSON.stringify({ username: 'public_user', password: 'CloudField-483' })
+  });
+  assert.equal(tooShort.status, 400);
+
   const registered = await fetch(base + '/api/auth/register', {
     method: 'POST', headers: { Origin: base, 'content-type': 'application/json' },
-    body: JSON.stringify({ username: 'public_user', password: 'long-public-password-123' })
+    body: JSON.stringify({ username: 'public_user', password: 'CloudFields-483' })
   });
   assert.equal(registered.status, 201);
   assert.equal((await registered.json()).role, 'user');
@@ -57,7 +65,7 @@ test('public registration creates a regular account and never grants owner dashb
   const stored = JSON.parse(fs.readFileSync(path.join(dataDir, 'users.json'), 'utf8'));
   assert.equal(stored.length, 1);
   assert.equal(stored[0].role, 'user');
-  assert.equal(JSON.stringify(stored).includes('long-public-password-123'), false);
+  assert.equal(JSON.stringify(stored).includes('CloudFields-483'), false);
   assert.equal(fs.statSync(path.join(dataDir, 'users.json')).mode & 0o777, 0o600);
 
   const logout = await fetch(base + '/api/auth/logout', {
@@ -97,11 +105,20 @@ test('owner alone can open the dashboard after mandatory password replacement', 
   }
   const setupPage = await fetch(base + '/account.html', { headers: { cookie }, redirect: 'manual' });
   assert.equal(setupPage.status, 200);
-  assert.match(await setupPage.text(), /ADMIN CAPABILITIES/);
+  const setupHtml = await setupPage.text();
+  assert.match(setupHtml, /ADMIN CAPABILITIES/);
+  assert.match(setupHtml, /id="ownerNewPassword"[^>]*minlength="16"/);
+
+  const tooShort = await fetch(base + '/api/owner/password', {
+    method: 'POST', headers: { Origin: base, 'content-type': 'application/json', cookie },
+    body: JSON.stringify({ password: 'CloudFields-483', confirmPassword: 'CloudFields-483' })
+  });
+  assert.equal(tooShort.status, 400);
+  assert.match((await tooShort.json()).error, /16/);
 
   const changed = await fetch(base + '/api/owner/password', {
     method: 'POST', headers: { Origin: base, 'content-type': 'application/json', cookie },
-    body: JSON.stringify({ password: 'permanent-owner-password-2026!', confirmPassword: 'permanent-owner-password-2026!' })
+    body: JSON.stringify({ password: 'CloudFields-483!', confirmPassword: 'CloudFields-483!' })
   });
   assert.equal(changed.status, 200);
   const oldCookie = cookie;

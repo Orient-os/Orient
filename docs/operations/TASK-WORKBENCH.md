@@ -16,7 +16,7 @@ npm test
 npm run check:syntax
 ```
 
-On a first run, configure `ORIENT_OWNER_BOOTSTRAP_PASSWORD` with a unique password of at least 15 characters. `ORIENT_OWNER_PASSWORD` is accepted as a compatibility alias. Keep the value local; never commit it or send it to anyone.
+On a first run, configure `ORIENT_OWNER_BOOTSTRAP_PASSWORD` with a unique password of at least 16 characters. `ORIENT_OWNER_PASSWORD` is accepted as a compatibility alias. Keep the value local; never commit it or send it to anyone.
 
 Linux / macOS / Termux shell:
 

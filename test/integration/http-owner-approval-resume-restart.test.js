@@ -34,6 +34,7 @@ const WorkspacePolicy = require('../../src/core/agent/project-builder/workspace/
 const CommandRunner = require('../../src/core/agent/project-builder/workspace/command-runner');
 
 const TENANT = 'tenant-http-approval-restart';
+const PASSWORD = 'owner-approval-restart-test-secret-2026';
 
 async function sandboxAvailable(root) {
   const policy = new WorkspacePolicy({
@@ -46,7 +47,7 @@ async function sandboxAvailable(root) {
   return !(result.code !== 0 && /Failed RTM_NEWADDR|Operation not permitted/.test(result.stderr || ''));
 }
 
-function createRuntime(root, persistence, ownerAuth) {
+function createRuntime(root, persistence, ownerAuth, recordFixtureExecution = null) {
   const agentDataRoot = path.join(path.dirname(root), path.basename(root) + '.orient-agent-data');
   fs.mkdirSync(agentDataRoot, { recursive: true, mode: 0o700 });
   const operationReceiptStore = new ProjectOperationReceiptStore({
@@ -59,7 +60,15 @@ function createRuntime(root, persistence, ownerAuth) {
     projectRoot: root,
     policy: { allowCommands: true, allowedCommands: ['node'] },
     operationReceiptStore
-  })) tools.register(tool);
+  })) {
+    if (recordFixtureExecution && tool.name === 'project.execute_change') {
+      // Keep the real Runtime approval gate and replace only the final side
+      // effect with a probe; this case does not need an OS command sandbox.
+      tools.register({ ...tool, sandbox: null, execute: recordFixtureExecution });
+    } else {
+      tools.register(tool);
+    }
+  }
 
   const orchestrator = new AgentOrchestrator({
     planner: new PlannerService(),
@@ -119,11 +128,16 @@ async function stopServer(server) {
   }
 }
 
-test('owner HTTP decision resumes the same high-risk mission after runtime restart using durable approval', async t => {
+async function checkOwnerResume(t, { freshOwnerSession }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-http-approval-restart-'));
   const agentDataRoot = path.join(path.dirname(root), path.basename(root) + '.orient-agent-data');
   let runtime;
   let server;
+  let executions = 0;
+  const probe = freshOwnerSession ? async () => {
+    executions += 1;
+    return { changed: true };
+  } : null;
   try {
     fs.mkdirSync(path.join(root, '.git'), { recursive: true });
     fs.mkdirSync(path.join(root, 'src'), { recursive: true });
@@ -133,22 +147,22 @@ test('owner HTTP decision resumes the same high-risk mission after runtime resta
       "const test = require('node:test'); const assert = require('node:assert/strict'); test('smoke', () => assert.equal(1, 1));\n");
     fs.writeFileSync(path.join(root, 'package.json'), '{"name":"http-approval-restart"}\n');
 
-    if (!await sandboxAvailable(root)) {
+    if (!freshOwnerSession && !await sandboxAvailable(root)) {
       t.skip('host cannot create the OS sandbox network namespace; high-risk execution must fail closed');
       return;
     }
 
     const persistenceRoot = path.join(root, '.orient-state');
     let persistence = new JsonPersistence({ rootDir: persistenceRoot });
-    const ownerAuth = new OwnerAuthService({ password: 'owner-approval-restart-test-secret-2026' });
-    runtime = createRuntime(root, persistence, ownerAuth);
+    let ownerAuth = new OwnerAuthService({ password: PASSWORD });
+    runtime = createRuntime(root, persistence, ownerAuth, probe);
     ({ server } = await startServer(runtime, ownerAuth));
     let origin = 'http://127.0.0.1:' + server.address().port;
 
     const login = await fetch(origin + '/owner/login', {
       method: 'POST',
       headers: { 'content-type': 'application/json', Origin: origin },
-      body: JSON.stringify({ password: 'owner-approval-restart-test-secret-2026' })
+      body: JSON.stringify({ password: PASSWORD })
     });
     assert.equal(login.status, 200);
     const cookie = login.headers.get('set-cookie').split(';')[0];
@@ -207,26 +221,55 @@ test('owner HTTP decision resumes the same high-risk mission after runtime resta
       tenantId: TENANT,
       persistencePrincipal
     });
-    assert.equal(storedDecision.decision.actorId, ownerAuth.authenticate(cookie.split('=')[1]).sessionId);
+    assert.equal(storedDecision.decision.actorId, ownerSessionContext.sessionId);
 
-    // Simulate a process boundary: close the first listener/runtime and reopen
-    // all JSON repositories from disk. The owner session remains in the auth
-    // service, while execution/approval state must be recovered from storage.
+    // Reopen all durable state. The fresh-session variant also reconstructs the
+    // in-memory authentication service, which a real process restart would do.
     await stopServer(server);
     server = null;
     await runtime.shutdown({ cancelQueued: false });
     runtime = null;
     persistence = new JsonPersistence({ rootDir: persistenceRoot });
-    runtime = createRuntime(root, persistence, ownerAuth);
+    if (freshOwnerSession) ownerAuth = new OwnerAuthService({ password: PASSWORD });
+    runtime = createRuntime(root, persistence, ownerAuth, probe);
     ({ server, origin } = await startServer(runtime, ownerAuth));
+
+    let resumeCookie = cookie;
+    let resumeCsrf = loginBody.csrfToken;
+    if (freshOwnerSession) {
+      assert.equal(ownerAuth.authenticate(cookie.split('=')[1]), null);
+      const checkpointBeforeLogin = await persistence.checkpoints.findLatest(challenge.executionId, {
+        tenantId: TENANT, persistencePrincipal
+      });
+      assert.ok(checkpointBeforeLogin, 'restart must retain the checkpoint while waiting for the owner');
+      const blocked = await fetch(origin + '/owner/executions/' + encodeURIComponent(challenge.executionId) + '/resume', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Origin: origin },
+        body: JSON.stringify({ approval: { approvalId: challenge.approvalId } })
+      });
+      assert.equal(blocked.status, 401);
+      assert.equal((await blocked.json()).code, 'OWNER_AUTH_REQUIRED');
+      assert.equal(executions, 0, 'starting a new runtime must not execute approved work');
+
+      const freshLogin = await fetch(origin + '/owner/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Origin: origin },
+        body: JSON.stringify({ password: PASSWORD })
+      });
+      assert.equal(freshLogin.status, 200);
+      resumeCookie = freshLogin.headers.get('set-cookie').split(';')[0];
+      resumeCsrf = (await freshLogin.json()).csrfToken;
+      assert.notEqual(ownerAuth.authenticate(resumeCookie.split('=')[1]).sessionId, ownerSessionContext.sessionId);
+      assert.equal(executions, 0, 'signing in alone must not start the operation');
+    }
 
     const resume = await fetch(origin + '/owner/executions/' + encodeURIComponent(challenge.executionId) + '/resume', {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
         Origin: origin,
-        Cookie: cookie,
-        'x-orient-csrf': loginBody.csrfToken
+        Cookie: resumeCookie,
+        'x-orient-csrf': resumeCsrf
       },
       body: JSON.stringify({ approval: { approvalId: challenge.approvalId } })
     });
@@ -235,20 +278,21 @@ test('owner HTTP decision resumes the same high-risk mission after runtime resta
     const resumed = JSON.parse(resumeBody);
     assert.equal(resumed.resumed, true);
     assert.equal(resumed.execution.status, 'completed');
-    assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).scripts.test, 'node --test');
+    if (freshOwnerSession) assert.equal(executions, 1);
+    else assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).scripts.test, 'node --test');
 
     const persisted = await persistence.approvals.findById(challenge.approvalId, { tenantId: TENANT, persistencePrincipal });
     assert.ok(persisted, 'approval record must remain durable after the resume consumes it');
     assert.equal(persisted.decision.status, 'approved');
-    assert.equal(persisted.decision.actorId, ownerAuth.authenticate(cookie.split('=')[1]).sessionId);
+    assert.equal(persisted.decision.actorId, ownerSessionContext.sessionId);
 
     const replay = await fetch(origin + '/owner/executions/' + encodeURIComponent(challenge.executionId) + '/resume', {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
         Origin: origin,
-        Cookie: cookie,
-        'x-orient-csrf': loginBody.csrfToken
+        Cookie: resumeCookie,
+        'x-orient-csrf': resumeCsrf
       },
       body: JSON.stringify({ approval: { approvalId: challenge.approvalId } })
     });
@@ -256,10 +300,19 @@ test('owner HTTP decision resumes the same high-risk mission after runtime resta
     const replayed = await replay.json();
     assert.equal(replayed.resumed, false);
     assert.equal(replayed.reason, 'execution_already_terminal');
+    if (freshOwnerSession) assert.equal(executions, 1, 'repeating resume must not re-execute the operation');
   } finally {
     await stopServer(server);
     if (runtime) await runtime.shutdown({ cancelQueued: false });
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(agentDataRoot, { recursive: true, force: true });
   }
+}
+
+test('owner HTTP decision resumes the same high-risk mission after runtime restart using durable approval', async t => {
+  await checkOwnerResume(t, { freshOwnerSession: false });
+});
+
+test('durable approval waits for a fresh owner sign-in and explicit resume after restart', async t => {
+  await checkOwnerResume(t, { freshOwnerSession: true });
 });

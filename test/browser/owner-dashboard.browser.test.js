@@ -62,7 +62,13 @@ test('real Chromium owner first-run flow, dashboard runtime failure state, and p
     });
     await route.fulfill(rejectDecision
       ? { status: 409, json: { message: 'Decision rejected for test' } }
-      : { json: { ok: true } });
+      : { status: 409, json: { code: 'APPROVAL_DECISION_CONFLICT' } });
+  });
+  await ownerPage.route('**/owner/approvals/approval-browser-recovery/decision?*', async route => {
+    approvalRequestOrder.push('read');
+    assert.equal(route.request().method(), 'GET');
+    assert.equal(new URL(route.request().url()).searchParams.get('executionId'), 'execution-browser-recovery');
+    await route.fulfill({ json: { decision: 'approved' } });
   });
   await ownerPage.route('**/owner/executions/execution-browser-recovery/resume', async route => {
     approvalRequestOrder.push('resume');
@@ -82,7 +88,7 @@ test('real Chromium owner first-run flow, dashboard runtime failure state, and p
     ownerPage.waitForResponse(response => response.url().endsWith('/execution-browser-recovery/resume')),
     approve.click()
   ]);
-  assert.deepEqual(approvalRequestOrder, ['decision', 'decision', 'resume']);
+  assert.deepEqual(approvalRequestOrder, ['decision', 'decision', 'read', 'resume']);
 
   assert.match(ownerDashboardResponse.headers()['content-security-policy'] || '', /img-src 'self'/);
   await ownerPage.getByRole('heading', { name: 'سجل أفعال الوكيل' }).waitFor();

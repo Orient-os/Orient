@@ -900,6 +900,16 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
         }
 
         const approvalDecisionMatch = requestUrl.pathname.match(/^\/owner\/approvals\/([A-Za-z0-9_-]{1,100})\/decision$/);
+        if (req.method === 'GET' && approvalDecisionMatch) {
+          if (!agentRoutes || typeof agentRoutes.getApprovalDecision !== 'function') {
+            sendJson(res, 503, { ok: false, code: 'APPROVAL_DECISION_UNAVAILABLE', message: 'قراءة قرار الموافقة غير متاحة حاليًا.' });
+            return;
+          }
+          await agentRoutes.getApprovalDecision(req, res, approvalDecisionMatch[1],
+            requestUrl.searchParams.get('executionId'), ownerPersistencePrincipal);
+          return;
+        }
+
         if (req.method === 'POST' && approvalDecisionMatch) {
           if (!isSameOrigin(req) || !ownerAuth.verifyCsrf(ownerSession, req.headers['x-orient-csrf'])) {
             authenticationOutcome = 'csrf_rejected';

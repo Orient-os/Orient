@@ -1,4 +1,5 @@
 const version = require('../version');
+const AppError = require('../errors/AppError');
 const PersistenceCapabilityError = require('../persistence/contracts/persistence-capability-errors');
 const { PERSISTENCE_CONTRACT_VERSION, CORE_GUARANTEES } = require('../persistence/contracts/persistence-capability.constants');
 const { isTrustedPersistenceContract } = require('../persistence/contracts/persistence-capability-validator');
@@ -700,6 +701,17 @@ class OrientRuntime {
         cancellationRequested: Boolean(execution.cancellationRequested)
       }))
     };
+  }
+
+  async getDecisionForExecution({ approvalId, executionId, persistencePrincipal }) {
+    this.assertReady('getDecisionForExecution');
+    this.requirePersistenceCapability('approval.durable');
+    if (!this.approvalService?.getDecisionForExecution) {
+      throw new AppError('Durable approval service is required', 503, 'APPROVAL_SERVICE_REQUIRED');
+    }
+    return this.approvalService.getDecisionForExecution({
+      approvalId, executionId, tenantId: this.tenantId, persistencePrincipal
+    });
   }
 
   async decideApproval(options = {}) {

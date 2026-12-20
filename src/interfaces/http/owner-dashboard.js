@@ -49,6 +49,7 @@
     if (!response.ok) {
       const error = new Error(payload.message || 'تعذر إكمال الطلب');
       error.status = response.status;
+      error.code = payload.code;
       throw error;
     }
     return payload;
@@ -253,9 +254,17 @@
           try {
             const { approvalId, executionId } = approval;
             if (!approvalId || !executionId) throw new Error('بيانات الموافقة أو التنفيذ غير مكتملة.');
-            await request('/owner/approvals/' + encodeURIComponent(approvalId) + '/decision', {
-              method: 'POST', body: JSON.stringify({ executionId, decision: 'approved' })
-            });
+            const decisionPath = '/owner/approvals/' + encodeURIComponent(approvalId) + '/decision';
+            try {
+              await request(decisionPath, {
+                method: 'POST', body: JSON.stringify({ executionId, decision: 'approved' })
+              });
+            } catch (error) {
+              if (error.status !== 409 || error.code !== 'APPROVAL_DECISION_CONFLICT') throw error;
+              const recorded = await request(decisionPath + '?executionId=' + encodeURIComponent(executionId), { method: 'GET' });
+              if (recorded.decision === 'rejected') throw new Error('رُفضت الموافقة سابقًا. لم يتم إرسال الاستئناف.');
+              if (recorded.decision !== 'approved') throw error;
+            }
             const response = await request(
               '/owner/executions/' + encodeURIComponent(executionId) + '/resume',
               { method: 'POST', body: JSON.stringify({ approval: { approvalId } }) }

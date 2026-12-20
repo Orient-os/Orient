@@ -724,6 +724,10 @@ class AgentService {
     return this.runtime.listPendingApprovals(options);
   }
 
+  getDecisionForExecution(options) {
+    return this.runtime.getDecisionForExecution(options);
+  }
+
   decideApproval(options = {}) {
     return this.runtime.decideApproval(options);
   }

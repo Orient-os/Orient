@@ -594,6 +594,7 @@ const server =
     browserRuntimeGateway,
     browserRuntimeVersion: config.version,
     userSessionResolver: website.resolveUserSession,
+    callerScopedTaskReads: ['json', 'sqlite'].includes(config.persistenceMode),
     tenantId: config.defaultTenantId,
     ownerId: 'owner',
     unsandboxedExecution

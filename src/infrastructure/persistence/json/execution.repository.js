@@ -294,11 +294,14 @@ class ExecutionRepository {
     assertUserPersistencePrincipal(principal);
     return this.readRaw()
       .filter(execution => {
-        const owner = assertRecordBelongsToPrincipal(execution, principal, { allowUnowned: includeUnowned });
+        if (execution.tenantId && execution.metadata?.tenantId && execution.tenantId !== execution.metadata.tenantId) return false;
+        const owner = assertRecordBelongsToPrincipal(execution, principal, {
+          allowUnowned: includeUnowned, skipConflictingIdentity: true
+        });
         return owner === principal.userId || (includeUnowned && owner === null);
       })
       .map(execution => this.normalize(execution))
-      .filter(execution => !tenantId || execution.metadata?.tenantId === tenantId || (tenantId === 'local' && !execution.metadata?.tenantId));
+      .filter(execution => !tenantId || (execution.tenantId ?? 'local') === tenantId);
   }
 
   findById(executionId, options = {}) {

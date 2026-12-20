@@ -314,10 +314,10 @@ class EventRepository {
     assertUserPersistencePrincipal(principal);
     return this.read()
       .filter(event => {
-        const owner = this.recordScope(event, principal, { allowUnowned: includeUnowned });
+        const owner = this.recordScope(event, principal, { allowUnowned: includeUnowned, skipConflictingIdentity: true });
         return owner === principal.userId || (includeUnowned && owner === null);
       })
-      .filter(event => !tenantId || event.data?.tenantId === tenantId || (tenantId === 'local' && !event.data?.tenantId));
+      .filter(event => this.belongsToTenant(event, tenantId));
   }
 
   findByExecutionId(executionId, options = {}) {

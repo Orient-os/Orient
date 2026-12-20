@@ -55,8 +55,20 @@ class ExecutionPersistenceCoordinator {
     );
   }
 
-  async checkpoint(context, mode = 'update', reason = 'runtime_checkpoint', persistencePrincipal = null) {
+  async checkpoint(context, mode = 'update', reason = 'runtime_checkpoint', persistencePrincipal = null, approvalConsumption = null) {
     if (!context) throw new TypeError('context is required');
+
+    if (approvalConsumption) {
+      if (typeof this.persistence?.commitApprovalStepStart !== 'function') {
+        throw Object.assign(new Error('The persistence adapter must commit approval and checkpoint together'), {
+          code: 'APPROVAL_ATOMIC_CHECKPOINT_REQUIRED', status: 503
+        });
+      }
+      const checkpoint = await this.persistence.commitApprovalStepStart(context.snapshot(), {
+        reason, tenantId: this.tenantId, persistencePrincipal, approvalConsumption
+      });
+      return { checkpoint, approvalConsumed: true };
+    }
 
     if (!this.usesAtomicCommit()) {
       return this.checkpointWithLegacyPersistence(context, mode, reason, persistencePrincipal);

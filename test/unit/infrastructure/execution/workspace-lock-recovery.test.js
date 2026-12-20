@@ -331,3 +331,31 @@ test('recovery deletes a newly created file only when it still matches the opera
     await fs.rm(f.root, { recursive: true, force: true });
   }
 });
+
+test('recovery leaves a legacy v1 intent and its workspace unchanged', async () => {
+  const f = await fixture();
+  try {
+    const target = path.join(f.workspaceRoot, 'legacy.txt');
+    const contents = 'legacy workspace contents\n';
+    await fs.writeFile(target, contents, { mode: 0o600 });
+    const identity = { operationId: OPERATION_ID, tenantId: TENANT_ID };
+    f.receiptStore.beginIntent({
+      ...identity,
+      workspaceId: sha256(fsSync.realpathSync(f.workspaceRoot)),
+      changeSetHash: sha256('legacy-change-set')
+    });
+    const intent = f.receiptStore.readIntent(identity);
+    assert.equal(intent.version, 1);
+    const owner = await createAbandonedLock(f);
+    const lock = lockFor(f);
+    assert.throws(() => lock.recover({
+      expectedToken: owner.token, operatorId: 'owner', reason: 'legacy journal has no before-image', receiptStore: f.receiptStore
+    }), { code: 'PROJECT_OPERATION_INTENT_INCOMPLETE' });
+    assert.equal(await fs.readFile(target, 'utf8'), contents);
+    assert.equal(lock.classify().state, 'recovery_required');
+    assert.deepEqual(f.receiptStore.readIntent(identity), intent);
+    assert.equal(f.receiptStore.read(identity), null);
+  } finally {
+    await fs.rm(f.root, { recursive: true, force: true });
+  }
+});

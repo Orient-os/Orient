@@ -45,6 +45,7 @@ function terminalConflict(currentStatus, requestedStatus) {
 }
 const { isDeepStrictEqual } = require('node:util');
 const { assertExecutionIdentityUnchanged, preserveExecutionIdentity } = require('../execution-identity');
+const { assertStepStartPrincipal, assertConsumableStepApproval } = require('../approval-step-start');
 const { validateAcknowledgement, prepareAcknowledgement } = require('../workflow-outbox-utils');
 const { assertPersistencePrincipal, assertPrincipalTenant, assertRecordBelongsToPrincipal } = require('../../../core/security/persistence-principal');
 const { assertWorkerPersistencePrincipal } = require('../../../core/security/worker-persistence-principal');
@@ -784,7 +785,7 @@ class PostgresCheckpointRepository {
     return crypto.createHash('sha256').update(this.stableStringify(snapshot)).digest('hex');
   }
 
-  async save(snapshot, { reason = 'step_completed', tenantId = null, persistencePrincipal = null } = {}) {
+  async save(snapshot, { reason = 'step_completed', tenantId = null, persistencePrincipal = null, transactionClient = null } = {}) {
     if (!snapshot?.executionId) throw new TypeError('snapshot.executionId is required');
     const effectiveTenant = tenantOrLocal(snapshot.tenantId || snapshot.metadata?.tenantId);
     assertTenant(effectiveTenant, tenantId, 'Checkpoint');
@@ -831,9 +832,11 @@ class PostgresCheckpointRepository {
       );
       return result.rows[0];
     };
-    const persisted = persistencePrincipal
-      ? await withPersistencePrincipal(this.db, persistencePrincipal, effectiveTenant, 'Checkpoint principal', persist)
-      : await this.db.transaction(persist);
+    const persisted = transactionClient
+      ? await persist(transactionClient)
+      : persistencePrincipal
+        ? await withPersistencePrincipal(this.db, persistencePrincipal, effectiveTenant, 'Checkpoint principal', persist)
+        : await this.db.transaction(persist);
     return this.toModel(persisted);
   }
 
@@ -1869,6 +1872,35 @@ class PostgresPersistence {
     this.ownerChat = new PostgresOwnerChatConversationRepository(this.db);
     this.ownerProfile = new PostgresOwnerWorkProfileRepository(this.db);
     this.workers = new PostgresWorkerRegistryRepository(this.db);
+  }
+
+  async commitApprovalStepStart(snapshot, options) {
+    const principal = assertStepStartPrincipal(snapshot, options);
+    const { tenantId, approvalConsumption } = options;
+    let readyToCommit = false;
+    try {
+      return await withPersistencePrincipal(this.db, principal, tenantId, 'Approval checkpoint principal', async client => {
+        const result = await client.query(
+          'SELECT * FROM approvals WHERE approval_id=$1 AND tenant_id=$2 FOR UPDATE',
+          [approvalConsumption.approvalId, tenantId]
+        );
+        const approval = result.rows[0] ? this.approvals.mapRow(result.rows[0]) : null;
+        const usedAt = assertConsumableStepApproval(approval, snapshot, tenantId, approvalConsumption);
+        const consumed = await client.query(
+          'UPDATE approvals SET used=TRUE,used_at=$1 WHERE approval_id=$2 AND tenant_id=$3 AND used=FALSE AND expires_at>$1',
+          [usedAt, approval.approvalId, tenantId]
+        );
+        if (consumed.rowCount !== 1) {
+          throw Object.assign(new Error('Approval could not be consumed'), { code: 'APPROVAL_CONSUME_FAILED' });
+        }
+        const checkpoint = await this.checkpoints.save(snapshot, { ...options, transactionClient: client });
+        readyToCommit = true;
+        return checkpoint;
+      });
+    } catch (error) {
+      if (readyToCommit) error.recoveryRequired = true;
+      throw error;
+    }
   }
 
   initialize() {

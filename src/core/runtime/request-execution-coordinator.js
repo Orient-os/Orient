@@ -310,6 +310,7 @@ class RequestExecutionCoordinator {
         execution: context.snapshot()
       };
     } catch (error) {
+      if (error?.recoveryRequired) throw error;
       if (error?.code === 'EXECUTION_CANCELLATION_REQUESTED') {
         if (context.isActive()) context.cancel(context.cancellationReason || 'Execution cancelled');
         await this.persistenceCoordinator.checkpoint(context, 'update', 'execution_cancelled', persistencePrincipal);
@@ -799,10 +800,10 @@ class RequestExecutionCoordinator {
         execution: context.snapshot()
       };
     } catch (error) {
-      // Lease loss is a concurrency-control failure, not an execution failure.
-      // Preserve the resumable checkpoint rather than committing a terminal
-      // failure after another worker may have acquired ownership.
-      if (error?.code === 'CHECKPOINT_RESUME_LEASE_RENEWAL_UNSUPPORTED' ||
+      // Preserve the last durable checkpoint if the lease was lost or the
+      // result of the approval transaction cannot be confirmed.
+      if (error?.recoveryRequired ||
+          error?.code === 'CHECKPOINT_RESUME_LEASE_RENEWAL_UNSUPPORTED' ||
           error?.code === 'CHECKPOINT_RESUME_LEASE_LOST' ||
           error?.code === 'APPROVAL_NOT_APPROVED' ||
           error?.code === 'APPROVAL_EXPIRED') {

@@ -296,7 +296,7 @@ class ExecutionRepository {
       .filter(execution => {
         if (execution.tenantId && execution.metadata?.tenantId && execution.tenantId !== execution.metadata.tenantId) return false;
         const owner = assertRecordBelongsToPrincipal(execution, principal, {
-          allowUnowned: includeUnowned, skipConflictingIdentity: true
+          allowUnowned: includeUnowned, skipConflictingIdentity: !includeUnowned
         });
         return owner === principal.userId || (includeUnowned && owner === null);
       })

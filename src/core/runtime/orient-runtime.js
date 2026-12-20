@@ -259,7 +259,8 @@ class OrientRuntime {
     this.agentExecutionCoordinator = new AgentExecutionCoordinator({
       agentOrchestrator: this.agentOrchestrator,
       agentLoop: this.agentLoop,
-      checkpoint: (context, mode, reason, persistencePrincipal) => this.checkpoint(context, mode, reason, persistencePrincipal),
+      checkpoint: (context, mode, reason, persistencePrincipal, approvalConsumption) =>
+        this.checkpoint(context, mode, reason, persistencePrincipal, approvalConsumption),
       planExecutionGate: this.planExecutionGate,
       validateReplannedPlan: (nextPlan, previousFingerprint) => this.validateReplannedPlan(nextPlan, previousFingerprint)
     });
@@ -374,8 +375,8 @@ class OrientRuntime {
     return this.persistenceCoordinator.persistExecution(context, mode, persistencePrincipal);
   }
 
-  async checkpoint(context, mode = 'update', reason = 'runtime_checkpoint', persistencePrincipal = null) {
-    return this.persistenceCoordinator.checkpoint(context, mode, reason, persistencePrincipal);
+  async checkpoint(context, mode = 'update', reason = 'runtime_checkpoint', persistencePrincipal = null, approvalConsumption = null) {
+    return this.persistenceCoordinator.checkpoint(context, mode, reason, persistencePrincipal, approvalConsumption);
   }
 
   planFingerprint(plan) {

@@ -48,6 +48,8 @@ const { assertExecutionIdentityUnchanged, preserveExecutionIdentity } = require(
 const SqliteDatabase = require('./sqlite-database');
 const { SqliteWorkflowRepository, SqliteWorkflowLeaseRepository } = require('./workflow.repository');
 const { SqliteMemoryRepository, SqliteMemoryAuditRepository } = require('./memory.repository');
+const { assertStepStartPrincipal, assertConsumableStepApproval } = require('../approval-step-start');
+const { assertRecordBelongsToPrincipal } = require('../../../core/security/persistence-principal');
 const SqliteMemoryTransactionCoordinator = require('./memory-transaction-coordinator');
 
 class SqliteExecutionRepository {
@@ -614,6 +616,22 @@ class SqlitePersistence {
       events: eventsResult,
       checkpoint: checkpointResult
     };
+  }
+
+  commitApprovalStepStart(snapshot, options) {
+    const principal = assertStepStartPrincipal(snapshot, options);
+    const { tenantId, approvalConsumption } = options;
+    return this.db.transaction(() => {
+      const execution = this.executions.findById(snapshot.executionId, { tenantId });
+      if (!execution) throw Object.assign(new Error('Execution not found'), { code: 'EXECUTION_NOT_FOUND' });
+      assertRecordBelongsToPrincipal(execution, principal, { forWrite: true });
+      const approval = this.approvals.findById(approvalConsumption.approvalId, { tenantId });
+      const usedAt = assertConsumableStepApproval(approval, snapshot, tenantId, approvalConsumption);
+      if (!this.approvals.consume(approval.approvalId, usedAt, tenantId)) {
+        throw Object.assign(new Error('Approval could not be consumed'), { code: 'APPROVAL_CONSUME_FAILED' });
+      }
+      return this.checkpoints.save(snapshot, { ...options, withinTransaction: true });
+    });
   }
 
   health() {

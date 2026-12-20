@@ -415,7 +415,7 @@ class AgentLoop {
       // and idempotency ledger disagree, fail closed before authorization,
       // reservation, or tool invocation rather than treating it as a fresh run.
       const persistedOperation = hasPersistedRunningStep
-        ? this.idempotencyStore.get(operationId, operationTenantId)
+        ? await this.idempotencyStore.get(operationId, operationTenantId)
         : null;
 
       if (hasPersistedRunningStep && !persistedOperation) {
@@ -502,37 +502,6 @@ class AgentLoop {
           throw error;
         }
 
-        if (
-          authorization.requiresApproval &&
-          authorization.approval &&
-          this.authorizationService.approvalService
-        ) {
-          const consumed =
-            await this.authorizationService.approvalService.consume(
-              authorization.approval.approvalId,
-              runtimeContext.tenantId || context.tenantId,
-              runtimeContext.persistencePrincipal || null
-            );
-
-          if (!consumed) {
-            throw new AppError(
-              'Approval could not be consumed safely',
-              409,
-              'APPROVAL_CONSUME_FAILED'
-            );
-          }
-
-          context.record(
-            'approval.consumed',
-            {
-              step: stepNumber,
-              tool: step.tool,
-              approvalId:
-                authorization.approval.approvalId,
-              planRevision
-            }
-          );
-        }
       } else if (!this.authorizationService) {
         context.record(
           'authorization.completed',
@@ -638,61 +607,70 @@ class AgentLoop {
 
       context.setTool(step.tool);
 
-      context.startStep({
+      const approvalConsumption = executionAuthorization?.requiresApproval && executionAuthorization.approval
+        ? { approvalId: executionAuthorization.approval.approvalId, step: stepNumber, planRevision, tool: step.tool, operationId }
+        : null;
+      const previousStep = context.currentStep;
+      const stepOffset = context.steps.length;
+      const eventOffset = context.events?.length;
+      const idempotency = await this.idempotencyStore.begin({
+        executionId: context.executionId,
         step: stepNumber,
         tool: step.tool,
         planRevision,
         operationId,
-        resolvedInput
+        tenantId: operationTenantId
       });
 
-      const idempotency =
-        this.idempotencyStore.begin({
-          executionId:
-            context.executionId,
-          step: stepNumber,
-          tool: step.tool,
-          planRevision,
-          operationId,
-          // Persist the same canonical tenant identity used by operationId and cleanup.
-          tenantId: operationTenantId
-        });
-
-      context.record(
-        'idempotency.checked',
-        {
+      let approvalCommitted = false;
+      try {
+        context.startStep({ step: stepNumber, tool: step.tool, planRevision, operationId, resolvedInput });
+        context.record('idempotency.checked', {
           step: stepNumber,
           tool: step.tool,
           key: idempotency.key,
           operationId,
           planRevision,
           created: idempotency.created
-        }
-      );
+        });
 
-      if (idempotency.created && typeof runtimeContext.onCheckpoint === 'function') {
-        try {
-          await runtimeContext.onCheckpoint({
+        if (idempotency.created && (approvalConsumption || typeof runtimeContext.onCheckpoint === 'function')) {
+          if (approvalConsumption) {
+            if (typeof runtimeContext.onCheckpoint !== 'function') {
+              throw new AppError('Atomic approval checkpoint is required', 503, 'APPROVAL_ATOMIC_CHECKPOINT_REQUIRED');
+            }
+            context.record('approval.consumed', approvalConsumption);
+          }
+          const checkpoint = await runtimeContext.onCheckpoint({
             step: stepNumber,
             planRevision,
-            reason: 'step_started'
+            reason: 'step_started',
+            ...(approvalConsumption ? { approvalConsumption } : {})
           });
+          if (approvalConsumption) {
+            if (checkpoint?.approvalConsumed !== true) {
+              throw new AppError('Atomic approval checkpoint was not confirmed', 503, 'APPROVAL_ATOMIC_CHECKPOINT_REQUIRED');
+            }
+            approvalCommitted = true;
+          }
 
-          // We are still before the tool boundary, so cancellation can safely
-          // release the reservation instead of leaving a never-started operation
-          // looking like an ambiguous external side effect.
           await throwIfCancellationRequested();
-        } catch (error) {
+        }
+      } catch (error) {
+        if (!approvalCommitted && approvalConsumption) {
+          context.steps.splice(stepOffset);
+          context.currentStep = previousStep;
+          if (context.agentState) context.agentState.currentStep = previousStep;
+          if (eventOffset !== undefined) context.events.splice(eventOffset);
+        }
+        if (idempotency.created && !approvalCommitted && !error.recoveryRequired) {
           try {
-            await this.idempotencyStore.delete(
-              idempotency.key,
-              operationTenantId
-            );
+            await this.idempotencyStore.delete(idempotency.key, operationTenantId);
           } catch (cleanupError) {
             error.idempotencyCleanupError = cleanupError;
           }
-          throw error;
         }
+        throw error;
       }
 
       if (!idempotency.created) {
@@ -843,7 +821,7 @@ class AgentLoop {
 
           if (reconciliation?.status === 'completed') {
             const reconciledResult = reconciliation.result;
-            this.idempotencyStore.complete(
+            await this.idempotencyStore.complete(
               idempotency.key,
               reconciledResult,
               operationTenantId
@@ -977,7 +955,7 @@ class AgentLoop {
         const result =
           execution.result;
 
-        this.idempotencyStore.complete(
+        await this.idempotencyStore.complete(
           idempotency.key,
           result,
           operationTenantId
@@ -1086,7 +1064,7 @@ class AgentLoop {
           throw error;
         }
 
-        this.idempotencyStore.fail(
+        await this.idempotencyStore.fail(
           idempotency.key,
           error,
           operationTenantId

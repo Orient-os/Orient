@@ -43,7 +43,7 @@ async function skipIfOsSandboxUnavailable(t, root) {
   return false;
 }
 
-function createRuntime(root, { secure = false, approvalService = null, projectPolicy = {} } = {}) {
+function createRuntime(root, { secure = false, projectPolicy = {} } = {}) {
   fs.mkdirSync(path.join(root, '.git'), { recursive: true });
   fs.mkdirSync(path.join(root, 'src'), { recursive: true });
   if (!fs.existsSync(path.join(root, 'AGENT.md'))) fs.writeFileSync(path.join(root, 'AGENT.md'), '# mission fixture\n');
@@ -61,7 +61,9 @@ function createRuntime(root, { secure = false, approvalService = null, projectPo
   })) toolRegistry.register(tool);
   const orchestrator = new AgentOrchestrator({ planner: new PlannerService(), planValidator: new PlanValidator({ maxSteps: 5, toolRegistry }), replanner: new Replanner({ maxReplans: 1 }), decisionEngine: new DecisionEngine(), recoveryEngine: new RecoveryEngine() });
   if (!secure) { const runtime = new OrientRuntime({ toolRegistry, agentOrchestrator: orchestrator, persistence, persistenceCapabilities, tenantId: 'tenant-mission', agentRegistry: registry }); runtime.projectDoctorTestStateRoot = agentDataRoot; return runtime; }
-  const approvals = approvalService || new ApprovalService({ tenantId: 'tenant-mission' });
+  const approvals = new ApprovalService({
+    repository: persistence.approvals, tenantId: 'tenant-mission', decisionAuthorizer: async () => true
+  });
   const authorizationService = new AuthorizationService({
     capabilityMapper: new CapabilityMapper({
       mappings: {
@@ -240,8 +242,7 @@ test('high-risk project execution requires a real approval, then executes throug
   const manifestPath = path.join(root, 'package.json');
   fs.writeFileSync(manifestPath, '{"name":"high-risk-fixture"}\n');
 
-  const approvals = new ApprovalService({ tenantId: 'tenant-mission', decisionAuthorizer: async () => true });
-  const runtime = createRuntime(root, { secure: true, approvalService: approvals, projectPolicy: { allowCommands: true, allowedCommands: ['node'] } });
+  const runtime = createRuntime(root, { secure: true, projectPolicy: { allowCommands: true, allowedCommands: ['node'] } });
 
   let challenge;
   await assert.rejects(
@@ -259,23 +260,15 @@ test('high-risk project execution requires a real approval, then executes throug
   assert.equal(challenge.agentId, 'PROJECT_BUILDER_AGENT');
   assert.match(challenge.operationId, /^[a-f0-9]{64}$/);
 
-  const approval = await approvals.issue({
-    executionId: challenge.executionId,
-    step: challenge.step,
-    tool: challenge.tool,
-    capability: challenge.capability,
-    planRevision: challenge.planRevision,
-    tenantId: challenge.tenantId,
-    agentId: challenge.agentId,
-    operationId: challenge.operationId,
-    scope: { planRevision: challenge.planRevision }
-  });
-  await approvals.decide({
+  assert.ok(challenge.approvalId, 'the runtime must persist the approval challenge');
+  const approval = { approvalId: challenge.approvalId };
+  await runtime.approvalService.decide({
     approvalId: approval.approvalId,
     executionId: challenge.executionId,
     decision: 'approved',
     actorId: 'test-owner',
-    tenantId: challenge.tenantId
+    tenantId: challenge.tenantId,
+    persistencePrincipal: testExecutionOptions(runtime).persistencePrincipal
   });
 
   const resumed = await runtime.resume(challenge.executionId, { approval }, null, testExecutionOptions(runtime).persistencePrincipal);

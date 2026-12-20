@@ -376,7 +376,34 @@ jobs:
           fi
 
           export ORIENT_BASE_URL="http://127.0.0.1:8080"
-          npm test -- --test-timeout=120000 --test-reporter=spec
+          report="$RUNNER_TEMP/orient-combined-464.tap"
+          set +e
+          npm test -- --test-timeout=120000 --test-reporter=tap 2>&1 | tee "$report"
+          suite_status=${PIPESTATUS[0]}
+          set -e
+          node - "$report" <<'NODE'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const lines = fs.readFileSync(process.argv[2], 'utf8').split(/\r?\n/);
+          const counters = lines.filter(line => /^# (tests|suites|pass|fail|cancelled|skipped|todo) \d+$/.test(line));
+          const skipped = lines.filter(line => /^\s*ok \d+ - .+ # SKIP\b/i.test(line)).map(line => line.trim());
+          const expected = [
+            'a fresh owner session explicitly resumes one verified workspace write after restart',
+            'combined-464 SQLite cancellation waits for an in-flight approval checkpoint and completes',
+            'combined-464 PostgreSQL repair and approval checkpoint finish with overlapping row locks',
+            'combined-464 JSON version 2 restores both writes after the checkpoint process is killed'
+          ];
+          const observations = expected.map(name => lines.find(line => line.replace(/^\s*(?:not )?ok \d+ - /, '').split(' # ')[0] === name) || 'Missing: ' + name);
+          const evidence = ['Full suite attempt ' + process.env.GITHUB_RUN_ATTEMPT, ...counters, ...observations,
+            ...(skipped.length ? skipped : ['No skipped tests reported in TAP.'])];
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '### Combined verification\n\n' +
+            evidence.map(line => '- ' + line).join('\n') + '\n');
+          for (const line of evidence) console.log('::notice::' + line.replaceAll('%', '%25'));
+          for (const line of lines.filter(line => /^not ok \d+ - /.test(line))) console.log('::error::' + line.replaceAll('%', '%25'));
+          assert.ok(counters.some(line => /^# tests \d+$/.test(line)), 'full test totals are required');
+          for (const observed of observations) assert.match(observed, /^ok \d+ - [^#]+$/, 'required verification must run and pass');
+          NODE
+          exit "$suite_status"
 
   android-companion:
     name: Android Companion (Gradle 9.6 / JDK 17)

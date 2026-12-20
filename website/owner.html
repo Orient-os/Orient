@@ -4,19 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#050508">
-<meta name="description" content="ORIENT — بوابة وصول المالك.">
-<title>ORIENT — دخول المالك</title>
+<meta name="description" content="ORIENT — بوابة وصول الإدارة.">
+<title>ORIENT — دخول الإدارة</title>
 <link rel="icon" type="image/svg+xml" href="/assets/orient-logo.svg">
 <link rel="stylesheet" href="/assets/orient-ui.css?v=4">
 </head>
 <body class="o-page o-otp-page">
 <main class="o-otp-stage">
   <div class="o-otp-shell">
-    <div class="o-otp-frame">OWNER VERIFICATION<small>ORIENT · تحقق المالك</small></div>
+    <div class="o-otp-frame">ADMIN VERIFICATION<small>ORIENT · تحقق الإدارة</small></div>
     <section class="o-otp-card" aria-live="polite">
       <section id="loginView">
-        <div class="o-otp-tiles" aria-hidden="true"><span class="o-otp-tile">2</span><span class="o-otp-tile">3</span><span class="o-otp-tile">5</span><span class="o-otp-tile">4</span></div>
-        <h1>تحقق المالك</h1>
+        <div class="o-otp-tiles" aria-hidden="true"><span class="o-otp-tile"></span><span class="o-otp-tile"></span><span class="o-otp-tile"></span><span class="o-otp-tile"></span></div>
+        <h1>تحقق الإدارة</h1>
         <p class="o-otp-sub">أكّد هويتك للوصول إلى أدوات إدارة نسخة ORIENT المحلية.</p>
         <form id="loginForm">
           <div class="o-field">
@@ -39,12 +39,12 @@
       <section id="changeView" hidden>
         <span class="o-otp-badge"><i class="o-otp-dot"></i>خطوة إلزامية · FIRST SIGN-IN</span>
         <h1>أنشئ كلمة مرورك الخاصة</h1>
-        <p class="o-otp-sub">لن يُسمح بالمتابعة قبل حفظ كلمة مرور جديدة. استخدم 14 حرفًا على الأقل، ولا تشاركها مع أحد.</p>
+        <p class="o-otp-sub">لن يُسمح بالمتابعة قبل حفظ كلمة مرور جديدة. استخدم 16 حرفًا على الأقل، ولا تشاركها مع أحد.</p>
         <form id="changeForm">
           <div class="o-field">
             <label for="newPassword">كلمة المرور الجديدة</label>
             <div class="o-input-wrap">
-              <input class="o-input has-toggle" id="newPassword" type="password" autocomplete="new-password" minlength="14" required>
+              <input class="o-input has-toggle" id="newPassword" type="password" autocomplete="new-password" minlength="16" required>
               <button class="o-toggle" type="button" data-password-toggle="newPassword" aria-label="إظهار كلمة المرور" title="إظهار كلمة المرور">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
               </button>
@@ -53,7 +53,7 @@
           <div class="o-field">
             <label for="confirmPassword">تأكيد كلمة المرور</label>
             <div class="o-input-wrap">
-              <input class="o-input has-toggle" id="confirmPassword" type="password" autocomplete="new-password" minlength="14" required>
+              <input class="o-input has-toggle" id="confirmPassword" type="password" autocomplete="new-password" minlength="16" required>
               <button class="o-toggle" type="button" data-password-toggle="confirmPassword" aria-label="إظهار كلمة المرور" title="إظهار كلمة المرور">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
               </button>
@@ -66,12 +66,12 @@
       <section id="homeView" hidden>
         <span class="o-otp-badge"><i class="o-otp-dot"></i>تم التحقق من الجلسة</span>
         <h1>مرحبًا بك، Admin</h1>
-        <p class="o-otp-sub">تم تسجيل الدخول إلى بوابة المالك. هذه بداية طبقة الهوية؛ أدوات الإدارة الفعلية ستُربط بالخدمات والصلاحيات بعد اجتياز اختبارات الأمان.</p>
+        <p class="o-otp-sub">تم تسجيل الدخول إلى بوابة الإدارة. هذه بداية طبقة الهوية؛ أدوات الإدارة الفعلية ستُربط بالخدمات والصلاحيات بعد اجتياز اختبارات الأمان.</p>
         <button id="logoutButton" class="o-btn o-btn-block" type="button" style="margin-top:18px">تسجيل الخروج</button>
       </section>
 
       <div id="message" class="o-message" role="status"></div>
-      <p class="o-otp-meta" style="margin-bottom:0">ORIENT · GOVERNED OWNER ACCESS</p>
+      <p class="o-otp-meta" style="margin-bottom:0">ORIENT · GOVERNED ADMIN ACCESS</p>
     </section>
     <p class="o-otp-foot">تُحفظ كلمة المرور كتجزئة تشفيرية على الجهاز، ولا تُحفظ كنص مكشوف. لا تشغّل هذه الخدمة على الإنترنت العام قبل إعداد HTTPS وحماية نشر مناسبة.</p>
     <a class="o-back" href="/" style="justify-self:center">العودة إلى موقع ORIENT ←</a>
@@ -105,7 +105,7 @@
  });
  $('changeForm').addEventListener('submit',async event=>{
    event.preventDefault();const password=$('newPassword').value;const confirmPassword=$('confirmPassword').value;
-   if(password.length<14){message('كلمة المرور يجب أن تكون 14 حرفًا على الأقل.');return}
+   if(password.length<$('newPassword').minLength){message('كلمة المرور يجب أن تكون '+$('newPassword').minLength+' حرفًا على الأقل.');return}
    if(password!==confirmPassword){message('كلمتا المرور غير متطابقتين.');return}
    const button=$('changeForm').querySelector('button[type="submit"]');button.disabled=true;
    try{const data=await api('/api/owner/password',{password,confirmPassword});csrfToken=data.csrfToken||'';$('newPassword').value='';$('confirmPassword').value='';location.href='/dashboard.html'}

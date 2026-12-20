@@ -11,12 +11,12 @@
 </head>
 <body class="o-page o-auth-page">
 <main class="o-auth-stage">
-  <div class="o-otp-frame" id="ownerFrame" hidden>SECURE VERIFICATION<small>ORIENT · تحقق الهوية</small></div>
+  <div class="o-otp-frame" id="ownerFrame" hidden>ADMIN VERIFICATION<small>ORIENT · تحقق الإدارة</small></div>
   <div class="o-ring-wrap">
     <section class="o-ring-card" aria-live="polite">
       <div class="o-auth-inner">
         <div class="o-avatar-badge"><img class="brand-logo" src="/assets/orient-logo.svg" alt="ORIENT"></div>
-        <div class="o-otp-tiles" id="ownerTiles" hidden aria-hidden="true"><span class="o-otp-tile">2</span><span class="o-otp-tile">3</span><span class="o-otp-tile">5</span><span class="o-otp-tile">4</span></div>
+        <div class="o-otp-tiles" id="ownerTiles" hidden aria-hidden="true"><span class="o-otp-tile"></span><span class="o-otp-tile"></span><span class="o-otp-tile"></span><span class="o-otp-tile"></span></div>
         <h1 class="o-auth-title" id="heading">مرحبًا بعودتك</h1>
         <p class="o-auth-sub" id="intro">سجّل الدخول للمتابعة إلى ORIENT</p>
 
@@ -45,7 +45,7 @@
             <span class="o-field-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.5" width="14" height="9.5" rx="2.6"/><path d="M8.2 10.5V8a3.8 3.8 0 0 1 7.6 0v2.5"/></svg>
             </span>
-            <input class="o-input" id="confirmPassword" type="password" autocomplete="new-password" minlength="12" placeholder="تأكيد كلمة المرور">
+            <input class="o-input" id="confirmPassword" type="password" autocomplete="new-password" minlength="15" placeholder="تأكيد كلمة المرور">
             <button class="o-toggle" type="button" data-password-toggle="confirmPassword" aria-label="إظهار كلمة المرور" title="إظهار كلمة المرور">
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
             </button>
@@ -75,12 +75,12 @@
 <script>
 (()=>{const $=id=>document.getElementById(id);let mode='login';
 const ownerMode=new URLSearchParams(location.search).get('mode')==='owner'||location.pathname.startsWith('/owner');
-if(ownerMode){document.body.classList.add('o-otp-page','o-otp-owner');document.body.classList.remove('o-auth-page');$('ownerFrame').hidden=false;$('ownerTiles').hidden=false;document.title='ORIENT — تحقق الهوية';}
-function render(){const register=mode==='register';const ownerLogin=ownerMode&&!register;$('identifierLabel').textContent=register?'اسم المستخدم':'البريد الإلكتروني أو اسم المستخدم';$('username').placeholder=register?'اسم المستخدم':'البريد الإلكتروني أو اسم المستخدم';$('switchPrompt').textContent=register?'لديك حساب بالفعل؟':'ليس لديك حساب؟';$('loginTab').hidden=!register;$('registerTab').hidden=register;$('heading').textContent=register?'إنشاء حساب جديد':ownerLogin?'تحقق الهوية':'مرحبًا بعودتك';$('intro').textContent=register?'أنشئ حسابًا شخصيًا للبدء في ORIENT':ownerLogin?'أكّد هويتك للوصول إلى أدوات إدارة نسخة ORIENT المحلية.':'سجّل الدخول للمتابعة إلى ORIENT';$('confirmWrap').hidden=!register;$('loginRow').hidden=register;$('confirmPassword').required=register;$('submit').textContent=register?'إنشاء الحساب':'تسجيل الدخول';$('hint').textContent='تظهر صلاحيات المالك تلقائيًا بعد التحقق من حسابه. الحسابات العادية لا تحصل على صلاحيات إدارية.';$('message').className='o-message';$('message').textContent=''}
+if(ownerMode){document.body.classList.add('o-otp-page','o-otp-owner');document.body.classList.remove('o-auth-page');$('ownerFrame').hidden=false;$('ownerTiles').hidden=false;document.title='ORIENT — تحقق الإدارة';}
+function render(){const register=mode==='register';const ownerLogin=ownerMode&&!register;$('identifierLabel').textContent=register?'اسم المستخدم':'البريد الإلكتروني أو اسم المستخدم';$('username').placeholder=register?'اسم المستخدم':'البريد الإلكتروني أو اسم المستخدم';$('switchPrompt').textContent=register?'لديك حساب بالفعل؟':'ليس لديك حساب؟';$('loginTab').hidden=!register;$('registerTab').hidden=register;$('heading').textContent=register?'إنشاء حساب جديد':ownerLogin?'تحقق الإدارة':'مرحبًا بعودتك';$('intro').textContent=register?'أنشئ حسابًا شخصيًا للبدء في ORIENT':ownerLogin?'أكّد هويتك للوصول إلى أدوات إدارة نسخة ORIENT المحلية.':'سجّل الدخول للمتابعة إلى ORIENT';$('confirmWrap').hidden=!register;$('loginRow').hidden=register;$('confirmPassword').required=register;$('password').minLength=register?$('confirmPassword').minLength:0;$('submit').textContent=register?'إنشاء الحساب':'تسجيل الدخول';$('hint').textContent='تظهر صلاحيات الإدارة تلقائيًا بعد التحقق من الحساب. الحسابات العادية لا تحصل على صلاحيات إدارية.';$('message').className='o-message';$('message').textContent=''}
 function fail(text){$('message').textContent=text;$('message').className='o-message show'}
 $('loginTab').onclick=()=>{mode='login';render()};$('registerTab').onclick=()=>{mode='register';render()};
-$('forgotBtn').onclick=()=>{$('message').textContent='إعادة تعيين كلمة المرور تتم عبر مالك نسخة ORIENT المحلية.';$('message').className='o-message ok show'};
-$('authForm').addEventListener('submit',async e=>{e.preventDefault();const btn=$('submit');btn.disabled=true;try{const username=$('username').value.trim(),password=$('password').value;let endpoint,body;if(mode==='register'){if(password.length<12)throw Error('استخدم كلمة مرور لا تقل عن 12 حرفًا.');if(password!==$('confirmPassword').value)throw Error('كلمتا المرور غير متطابقتين.');endpoint='/api/auth/register';body={username,password}}else{endpoint='/api/auth/login';body={identifier:username,password}}
+$('forgotBtn').onclick=()=>{$('message').textContent='إعادة تعيين كلمة المرور تتم عبر إدارة نسخة ORIENT المحلية.';$('message').className='o-message ok show'};
+$('authForm').addEventListener('submit',async e=>{e.preventDefault();const btn=$('submit');btn.disabled=true;try{const username=$('username').value.trim(),password=$('password').value;let endpoint,body;if(mode==='register'){const minLength=$('confirmPassword').minLength;if(password.length<minLength)throw Error('استخدم كلمة مرور لا تقل عن '+minLength+' حرفًا.');if(password!==$('confirmPassword').value)throw Error('كلمتا المرور غير متطابقتين.');endpoint='/api/auth/register';body={username,password}}else{endpoint='/api/auth/login';body={identifier:username,password}}
 const r=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify(body)});const data=await r.json().catch(()=>({}));if(!r.ok)throw Error(data.error||'تعذر إكمال الطلب.');location.href='/account';}catch(err){fail(err.message||'تعذر الاتصال بالخادم.')}finally{btn.disabled=false}});
 document.querySelectorAll('[data-password-toggle]').forEach(btn=>{btn.addEventListener('click',()=>{const input=$(btn.dataset.passwordToggle);if(!input)return;const show=input.type==='password';input.type=show?'text':'password';btn.classList.toggle('is-visible',show);btn.setAttribute('aria-label',show?'إخفاء كلمة المرور':'إظهار كلمة المرور');btn.setAttribute('title',show?'إخفاء كلمة المرور':'إظهار كلمة المرور')})});
 render();

@@ -49,7 +49,7 @@ const SqliteDatabase = require('./sqlite-database');
 const { SqliteWorkflowRepository, SqliteWorkflowLeaseRepository } = require('./workflow.repository');
 const { SqliteMemoryRepository, SqliteMemoryAuditRepository } = require('./memory.repository');
 const { assertStepStartPrincipal, assertConsumableStepApproval } = require('../approval-step-start');
-const { assertRecordBelongsToPrincipal } = require('../../../core/security/persistence-principal');
+const { assertPrincipalTenant, assertRecordBelongsToPrincipal } = require('../../../core/security/persistence-principal');
 const SqliteMemoryTransactionCoordinator = require('./memory-transaction-coordinator');
 
 class SqliteExecutionRepository {
@@ -75,19 +75,37 @@ class SqliteExecutionRepository {
     };
   }
 
-  findById(executionId, { tenantId = null } = {}) {
+  findById(executionId, { tenantId = null, persistencePrincipal = null } = {}) {
+    const principal = persistencePrincipal ? assertPrincipalTenant(persistencePrincipal, tenantId) : null;
     const rows = this.db.query('SELECT payload FROM executions WHERE execution_id = ? LIMIT 1', [executionId]);
     if (!rows.length) return null;
     const item = JSON.parse(rows[0].payload);
+    if (principal) return this.matchesReadScope(item, principal) ? item : null;
     return tenantId && item.metadata?.tenantId !== tenantId && !(tenantId === 'local' && !item.metadata?.tenantId) ? null : item;
   }
 
-  findAll({ tenantId = null } = {}) {
-    return this.db.query('SELECT payload FROM executions ORDER BY updated_at DESC;').map(row => JSON.parse(row.payload)).filter(item => !tenantId || item.metadata?.tenantId === tenantId || (tenantId === 'local' && !item.metadata?.tenantId));
+  matchesReadScope(item, principal) {
+    if (item.tenantId && item.metadata?.tenantId && item.tenantId !== item.metadata.tenantId) return false;
+    return (item.tenantId ?? item.metadata?.tenantId ?? 'local') === principal.tenantId &&
+      assertRecordBelongsToPrincipal(item, principal, { skipConflictingIdentity: true });
   }
-  findPage({ tenantId = null, limit = 50, offset = 0 } = {}) {
+
+  findAll({ tenantId = null, persistencePrincipal = null } = {}) {
+    const principal = persistencePrincipal ? assertPrincipalTenant(persistencePrincipal, tenantId) : null;
+    const items = this.db.query('SELECT payload FROM executions ORDER BY updated_at DESC, execution_id DESC')
+      .map(row => JSON.parse(row.payload));
+    return items.filter(item => principal ? this.matchesReadScope(item, principal)
+      : !tenantId || item.metadata?.tenantId === tenantId || (tenantId === 'local' && !item.metadata?.tenantId));
+  }
+
+  findPage({ tenantId = null, limit = 50, offset = 0, persistencePrincipal = null } = {}) {
     const boundedLimit = Number.isInteger(limit) ? Math.max(1, Math.min(limit, 100)) : 50;
     const boundedOffset = Number.isInteger(offset) ? Math.max(0, Math.min(offset, 10000)) : 0;
+    if (persistencePrincipal) {
+      const tasks = this.findAll({ tenantId, persistencePrincipal });
+      return { total: tasks.length, limit: boundedLimit, offset: boundedOffset,
+        executions: tasks.slice(boundedOffset, boundedOffset + boundedLimit) };
+    }
     let where = '';
     const params = [];
     if (tenantId) {
@@ -281,10 +299,22 @@ class SqliteEventRepository {
       : this.db.query('SELECT payload FROM events ORDER BY timestamp ASC,event_id ASC');
     return rows.map(row => JSON.parse(row.payload));
   }
-  findByExecutionId(id, { tenantId = null, limit = null } = {}) {
+  findByExecutionId(id, { tenantId = null, limit = null, persistencePrincipal = null } = {}) {
+    const principal = persistencePrincipal ? assertPrincipalTenant(persistencePrincipal, tenantId) : null;
+    const effectiveTenant = principal?.tenantId ?? tenantId;
     let where = ' WHERE execution_id = ?';
     const params = [id];
-    if (tenantId) { where += ' AND tenant_id = ?'; params.push(tenantId); }
+    if (effectiveTenant) { where += ' AND tenant_id = ?'; params.push(effectiveTenant); }
+    if (principal) {
+      const events = this.db.query('SELECT payload FROM events' + where + ' ORDER BY timestamp ASC,event_id ASC', params)
+        .map(row => JSON.parse(row.payload))
+        .filter(event => (!event.data?.tenantId || event.data.tenantId === effectiveTenant) &&
+          assertRecordBelongsToPrincipal(event, principal, {
+            paths: [['data', 'userId'], ['userId'], ['data', 'metadata', 'userId']],
+            skipConflictingIdentity: true
+          }));
+      return Number.isInteger(limit) && limit > 0 ? events.slice(-Math.min(limit, 200)) : events;
+    }
     if (Number.isInteger(limit) && limit > 0) {
       const boundedLimit = Math.min(limit, 200);
       return this.db.query('SELECT payload FROM events' + where + ' ORDER BY timestamp DESC,event_id DESC LIMIT ?', [...params, boundedLimit])

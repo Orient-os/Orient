@@ -88,7 +88,15 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
     },
 
     async task(req, res, executionId, persistencePrincipal = null) {
-      const result = await agentService.getExecutionStatus(executionId, persistencePrincipal ? { persistencePrincipal } : {});
+      let result;
+      try {
+        result = await agentService.getExecutionStatus(executionId, persistencePrincipal ? { persistencePrincipal } : {});
+      } catch (error) {
+        if (error?.code === 'EXECUTION_NOT_FOUND') {
+          throw new AppError('Task not found', 404, 'EXECUTION_NOT_FOUND');
+        }
+        throw error;
+      }
       // Deliberately omit tenant identifiers and raw execution results from the
       // cross-device task summary. Detailed output requires a separately governed API.
       const task = {
@@ -454,7 +462,15 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
       // The service scopes the execution and its events to the runtime tenant.
       // Only the newest 200 events are currently retrievable; if a cursor falls
       // outside that window, report a gap instead of silently skipping history.
-      const events = await agentService.getExecutionEvents(executionId, { limit: 200, ...(persistencePrincipal ? { persistencePrincipal } : {}) });
+      let events;
+      try {
+        events = await agentService.getExecutionEvents(executionId, { limit: 200, ...(persistencePrincipal ? { persistencePrincipal } : {}) });
+      } catch (error) {
+        if (error?.code === 'EXECUTION_NOT_FOUND') {
+          throw new AppError('Task not found', 404, 'EXECUTION_NOT_FOUND');
+        }
+        throw error;
+      }
       let startIndex = 0;
       if (after !== null) {
         const cursorIndex = events.findIndex(event => String(event.id) === after);

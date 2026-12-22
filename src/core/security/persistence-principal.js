@@ -115,7 +115,13 @@ function resolveRecordUserId(record, paths = [['userId'], ['metadata', 'userId']
 
 function assertRecordBelongsToPrincipal(record, persistencePrincipal, options = {}) {
   const principal = assertUserPersistencePrincipal(persistencePrincipal);
-  const userId = resolveRecordUserId(record, options.paths);
+  let userId;
+  try {
+    userId = resolveRecordUserId(record, options.paths);
+  } catch (error) {
+    if (error.code === 'PERSISTENCE_IDENTITY_CONFLICT' && options.skipConflictingIdentity && !options.forWrite) return false;
+    throw error;
+  }
   if (!userId) {
     if (options.allowUnowned === true) return null;
     if (options.forWrite === true) {

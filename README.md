@@ -205,7 +205,7 @@ npm run orient -- --help
 npm run orient -- login
 npm run orient -- tasks list
 npm run orient -- task show TASK_ID
-npm run orient -- task create "Prepare a plan for my next workday"
+npm run orient -- task create "audit this project"
 npm run orient -- logout
 ~~~
 

@@ -1286,6 +1286,16 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
         });
       }
 
+      if (req.method === 'POST' && requestUrl.pathname === '/api/v1/tasks' &&
+          error instanceof AppError && error.statusCode === 422 && error.code === 'TASK_GOAL_UNSUPPORTED') {
+        sendJson(res, 422, {
+          ok: false,
+          code: 'TASK_GOAL_UNSUPPORTED',
+          message: 'No available tool can handle this task with the current settings. Try “audit this project” for a read-only project check.'
+        }, { 'X-ORIENT-API-Version': 'v1' });
+        return;
+      }
+
       const statusCode =
         error instanceof AppError
           ? error.statusCode

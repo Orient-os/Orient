@@ -544,3 +544,46 @@ test('startTask preserves validation failures before creating a reservation', as
   assert.equal(fixture.records.size, 0);
   assert.equal(fixture.executions, 0);
 });
+
+test('unsupported task replays the same rejection and never executes twice', async () => {
+  const AppError = require('../../../../src/core/errors/AppError');
+  const fixture = createRuntime({
+    async execute() {
+      throw new AppError('No available tool', 422, 'TASK_GOAL_UNSUPPORTED');
+    }
+  });
+  const request = { goal: 'Prepare a plan for my next workday', idempotencyKey: 'unsupported-task-replay-1' };
+  const expected = { code: 'TASK_GOAL_UNSUPPORTED', statusCode: 422 };
+  await assert.rejects(fixture.createTask(request), expected);
+  await assert.rejects(fixture.createTask(request), expected);
+  assert.equal(fixture.executions, 1);
+  assert.equal([...fixture.records.values()][0].status, 'failed');
+});
+
+test('recovers the unsupported rejection if the task failed before the reservation was finalized', async () => {
+  const AppError = require('../../../../src/core/errors/AppError');
+  const fixture = createRuntime({
+    async execute() {
+      throw new AppError('No available tool', 422, 'TASK_GOAL_UNSUPPORTED');
+    }
+  });
+  const request = { goal: 'Prepare a plan for my next workday', idempotencyKey: 'unsupported-task-recovery-1' };
+  const expected = { code: 'TASK_GOAL_UNSUPPORTED', statusCode: 422 };
+  await assert.rejects(fixture.createTask(request), expected);
+  const [reservation] = fixture.records.values();
+  reservation.status = 'running';
+  reservation.error = null;
+  fixture.runtime.persistence.executions = {
+    async findById(executionId) {
+      assert.equal(executionId, reservation.executionId);
+      return {
+        executionId, tenantId: 'tenant-test', userId: 'owner-test',
+        currentStep: 0, status: 'failed',
+        agentState: { errors: [{ code: 'TASK_GOAL_UNSUPPORTED' }] }
+      };
+    }
+  };
+  await assert.rejects(fixture.createTask(request), expected);
+  assert.equal(fixture.executions, 1);
+  assert.equal(reservation.status, 'failed');
+});

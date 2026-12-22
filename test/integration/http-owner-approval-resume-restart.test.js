@@ -280,6 +280,29 @@ async function checkOwnerResume(t, { freshOwnerSession, realSandbox = !freshOwne
       resumeCsrf = (await freshLogin.json()).csrfToken;
       assert.notEqual(ownerAuth.authenticate(resumeCookie.split('=')[1]).sessionId, ownerSessionContext.sessionId);
       assertNoEffect('signing in alone must not start the operation');
+
+      const decisionPath = '/owner/approvals/' + encodeURIComponent(challenge.approvalId) + '/decision';
+      const conflict = await fetch(origin + decisionPath, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json', Origin: origin,
+          Cookie: resumeCookie, 'x-orient-csrf': resumeCsrf
+        },
+        body: JSON.stringify({ executionId: challenge.executionId, decision: 'approved' })
+      });
+      assert.equal(conflict.status, 409);
+      assert.equal((await conflict.json()).code, 'APPROVAL_DECISION_CONFLICT');
+      const readDecision = executionId => origin + decisionPath + '?executionId=' + encodeURIComponent(executionId);
+      const unauthenticatedLookup = await fetch(readDecision(challenge.executionId));
+      assert.equal(unauthenticatedLookup.status, 401);
+      await unauthenticatedLookup.arrayBuffer();
+      const mismatchedLookup = await fetch(readDecision('different-execution'), { headers: { Cookie: resumeCookie } });
+      assert.equal(mismatchedLookup.status, 404);
+      await mismatchedLookup.arrayBuffer();
+      const recorded = await fetch(readDecision(challenge.executionId), { headers: { Cookie: resumeCookie } });
+      assert.equal(recorded.status, 200);
+      assert.deepEqual(await recorded.json(), { decision: 'approved' });
+      assertNoEffect('looking up a previously approved decision must not start execution');
     }
 
     const resume = await fetch(origin + '/owner/executions/' + encodeURIComponent(challenge.executionId) + '/resume', {

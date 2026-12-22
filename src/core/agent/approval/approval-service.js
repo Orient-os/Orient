@@ -1,5 +1,6 @@
 const logger = require('../../logging/logger');
 const crypto = require('crypto');
+const { assertPrincipalTenant, assertRecordBelongsToPrincipal } = require('../../security/persistence-principal');
 
 function isApprovalExpired(expiresAt, now) {
   const expiry = expiresAt instanceof Date
@@ -312,6 +313,24 @@ class ApprovalService {
       tenantId: updated.tenantId || tenantId || null,
       decision: { ...updated.decision },
       idempotent: Boolean(stored.decision || updated.decision?.decidedAt !== decisionRecord.decidedAt)
+    };
+  }
+
+  async getDecisionForExecution({ approvalId, executionId, tenantId = this.tenantId, persistencePrincipal } = {}) {
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    if (typeof approvalId !== 'string' || !approvalId || !executionId) return null;
+    const stored = this.repository?.findById
+      ? await this.repository.findById(approvalId, { tenantId: principal.tenantId, persistencePrincipal: principal })
+      : this.approvals.get(approvalId);
+    if (!stored || stored.executionId !== String(executionId) || !matchesApprovalTenant(stored, principal.tenantId) ||
+        !assertRecordBelongsToPrincipal(stored, principal)) return null;
+    return {
+      approvalId: stored.approvalId,
+      executionId: stored.executionId,
+      tenantId: principal.tenantId,
+      decision: stored.decision ? { ...stored.decision } : null,
+      used: stored.used === true,
+      expiresAt: stored.expiresAt
     };
   }
 

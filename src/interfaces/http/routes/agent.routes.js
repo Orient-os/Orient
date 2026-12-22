@@ -525,6 +525,20 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
       res.end(JSON.stringify(result, null, 2));
     },
 
+    async getApprovalDecision(req, res, approvalId, executionId, persistencePrincipal) {
+      if (!executionId || executionId.length > 200) {
+        throw new AppError('Approval lookup requires a valid executionId', 400, 'INVALID_APPROVAL_EXECUTION');
+      }
+      const approval = await agentService.getDecisionForExecution({ approvalId, executionId, persistencePrincipal });
+      if (!approval) throw new AppError('Approval not found', 404, 'APPROVAL_NOT_FOUND');
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store'
+      });
+      res.end(JSON.stringify({ decision: approval.decision?.status ?? null }));
+    },
+
     async decideApproval(req, res, approvalId, body, actorId, persistencePrincipal = null) {
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
         throw new AppError('Invalid approval decision body', 400, 'INVALID_JSON');
@@ -558,6 +572,15 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
         };
         const mapped = decisionErrors[error?.code];
         if (!mapped) throw error;
+        if (error.code === 'APPROVAL_DECISION_CONFLICT') {
+          res.writeHead(mapped[0], {
+            'Content-Type': 'application/json; charset=utf-8',
+            'X-Content-Type-Options': 'nosniff',
+            'Cache-Control': 'no-store'
+          });
+          res.end(JSON.stringify({ ok: false, code: error.code, message: mapped[1] }));
+          return;
+        }
         throw new AppError(mapped[1], mapped[0], error.code);
       }
       res.writeHead(200, {

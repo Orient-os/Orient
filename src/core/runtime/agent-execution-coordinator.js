@@ -1,5 +1,7 @@
 'use strict';
 
+const AppError = require('../errors/AppError');
+
 class AgentExecutionCoordinator {
   constructor({ agentOrchestrator, agentLoop, checkpoint, planExecutionGate, maxReplans = 3, validateReplannedPlan }) {
     if (!agentOrchestrator) throw new TypeError('agentOrchestrator is required');
@@ -77,6 +79,12 @@ class AgentExecutionCoordinator {
 
       currentPlan = gateResult.plan;
       currentValidation = gateResult.validation;
+      if (!resumed && currentPlan.steps.length === 0) {
+        if (currentRevision === 1 && currentPlan.intent === 'unknown' && !currentPlan.tool) {
+          throw new AppError('No available tool can handle this task with the current settings.', 422, 'TASK_GOAL_UNSUPPORTED');
+        }
+        throw new AppError('The planner returned no executable steps.', 500, 'EMPTY_EXECUTION_PLAN');
+      }
       context.record('plan.execution_gate.approved', {
         ...gateResult.receipt
       });

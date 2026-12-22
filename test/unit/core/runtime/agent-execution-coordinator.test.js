@@ -187,3 +187,29 @@ test('checkpoint failure after gate approval prevents all tool execution', async
   );
   assert.equal(loopCalls, 0);
 });
+
+for (const [intent, code, status] of [
+  ['unknown', 'TASK_GOAL_UNSUPPORTED', 422],
+  ['project.audit', 'EMPTY_EXECUTION_PLAN', 500]
+]) {
+  test(`stops an empty ${intent} plan without replanning or running tools`, async () => {
+    const plan = { intent, tool: null, steps: [] };
+    let loopCalls = 0;
+    let replanCalls = 0;
+    const coordinator = new AgentExecutionCoordinator({
+      agentOrchestrator: {
+        decideReplanning() { return { nextAction: 'replan', toJSON: () => ({ nextAction: 'replan' }) }; },
+        async replan() { replanCalls++; return null; }
+      },
+      agentLoop: { async run() { loopCalls++; return { stepsExecuted: 0, evaluation: { outcome: 'no_action' } }; } },
+      checkpoint: async () => {},
+      planExecutionGate: gate,
+      validateReplannedPlan: () => ({ valid: true })
+    });
+    await assert.rejects(coordinator.run({
+      context: contextStub(), plan, validation: validated(plan), tenantId: 'tenant-1'
+    }), { code, statusCode: status });
+    assert.equal(loopCalls, 0);
+    assert.equal(replanCalls, 0);
+  });
+}

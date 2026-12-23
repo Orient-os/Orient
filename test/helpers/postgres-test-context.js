@@ -39,6 +39,21 @@ function createPostgresTestPool(options) {
     ...options
   });
   const checkedOut = new Set();
+  const physicalConnections = new Map();
+  // pg-pool.end() can resolve once its client array is empty, before the
+  // driver has received the physical connection's end event. A subsequent
+  // DROP DATABASE WITH (FORCE) can terminate a still-live backend and emit
+  // an otherwise unhandled 57P01 on the pool. Track actual disconnects,
+  // not the pool's logical client count.
+  pool.on('connect', client => {
+    const closed = new Promise(resolve => {
+      client.once('end', () => {
+        physicalConnections.delete(client);
+        resolve();
+      });
+    });
+    physicalConnections.set(client, closed);
+  });
   pool.on('acquire', client => checkedOut.add(client));
   pool.on('release', (_error, client) => checkedOut.delete(client));
   pool.on('remove', client => checkedOut.delete(client));
@@ -53,7 +68,17 @@ function createPostgresTestPool(options) {
         }
         if (leaked.length) throw new AggregateError(failures, leaked.length + ' client(s) still checked out at shutdown');
       }],
-      ['end PostgreSQL pool', () => pool.end()]
+      ['end PostgreSQL pool', async () => {
+        try {
+          await pool.end();
+        } finally {
+          // Preserve the existing cleanup deadline and any pool.end error;
+          // do not swallow an error or proceed on a timed sleep.
+          while (physicalConnections.size) {
+            await Promise.all([...physicalConnections.values()]);
+          }
+        }
+      }]
     ])
   };
 }

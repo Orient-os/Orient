@@ -88,7 +88,15 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
     },
 
     async task(req, res, executionId, persistencePrincipal = null) {
-      const result = await agentService.getExecutionStatus(executionId, persistencePrincipal ? { persistencePrincipal } : {});
+      let result;
+      try {
+        result = await agentService.getExecutionStatus(executionId, persistencePrincipal ? { persistencePrincipal } : {});
+      } catch (error) {
+        if (error?.code === 'EXECUTION_NOT_FOUND') {
+          throw new AppError('Task not found', 404, 'EXECUTION_NOT_FOUND');
+        }
+        throw error;
+      }
       // Deliberately omit tenant identifiers and raw execution results from the
       // cross-device task summary. Detailed output requires a separately governed API.
       const task = {
@@ -454,7 +462,15 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
       // The service scopes the execution and its events to the runtime tenant.
       // Only the newest 200 events are currently retrievable; if a cursor falls
       // outside that window, report a gap instead of silently skipping history.
-      const events = await agentService.getExecutionEvents(executionId, { limit: 200, ...(persistencePrincipal ? { persistencePrincipal } : {}) });
+      let events;
+      try {
+        events = await agentService.getExecutionEvents(executionId, { limit: 200, ...(persistencePrincipal ? { persistencePrincipal } : {}) });
+      } catch (error) {
+        if (error?.code === 'EXECUTION_NOT_FOUND') {
+          throw new AppError('Task not found', 404, 'EXECUTION_NOT_FOUND');
+        }
+        throw error;
+      }
       let startIndex = 0;
       if (after !== null) {
         const cursorIndex = events.findIndex(event => String(event.id) === after);
@@ -525,6 +541,20 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
       res.end(JSON.stringify(result, null, 2));
     },
 
+    async getApprovalDecision(req, res, approvalId, executionId, persistencePrincipal) {
+      if (!executionId || executionId.length > 200) {
+        throw new AppError('Approval lookup requires a valid executionId', 400, 'INVALID_APPROVAL_EXECUTION');
+      }
+      const approval = await agentService.getDecisionForExecution({ approvalId, executionId, persistencePrincipal });
+      if (!approval) throw new AppError('Approval not found', 404, 'APPROVAL_NOT_FOUND');
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store'
+      });
+      res.end(JSON.stringify({ decision: approval.decision?.status ?? null }));
+    },
+
     async decideApproval(req, res, approvalId, body, actorId, persistencePrincipal = null) {
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
         throw new AppError('Invalid approval decision body', 400, 'INVALID_JSON');
@@ -558,6 +588,15 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
         };
         const mapped = decisionErrors[error?.code];
         if (!mapped) throw error;
+        if (error.code === 'APPROVAL_DECISION_CONFLICT') {
+          res.writeHead(mapped[0], {
+            'Content-Type': 'application/json; charset=utf-8',
+            'X-Content-Type-Options': 'nosniff',
+            'Cache-Control': 'no-store'
+          });
+          res.end(JSON.stringify({ ok: false, code: error.code, message: mapped[1] }));
+          return;
+        }
         throw new AppError(mapped[1], mapped[0], error.code);
       }
       res.writeHead(200, {

@@ -155,6 +155,48 @@
       setConnection(false, error.status === 401 ? 'يلزم تسجيل الدخول من /owner' : 'تعذر الاتصال بواجهة المهام');
     }
   }
+  function renderProjectAuditSummary(root, task) {
+    if (task.status !== 'completed' || task.projectAudit !== true) return;
+    const summary = task.projectAuditSummary;
+    const fields = [
+      ['sourcePath', 'src/'],
+      ['testPath', 'test/'],
+      ['instructions', 'AGENT.md'],
+      ['git', '.git'],
+      ['manifest', 'ملف تعريف المشروع المدعوم']
+    ];
+    const labels = { detected: 'تم رصده', not_detected: 'لم يُرصد' };
+    if (!summary || !fields.every(([key]) => typeof summary[key] === 'string' && Object.hasOwn(labels, summary[key]))) {
+      const unavailable = document.createElement('p');
+      unavailable.className = 'hint';
+      unavailable.textContent = 'تعذّر عرض ملخص الفحص لهذه المهمة.';
+      root.append(unavailable);
+      return;
+    }
+    const section = document.createElement('section');
+    section.id = 'projectAuditSummary';
+    const title = document.createElement('h3');
+    title.textContent = 'ملخص فحص المشروع (قراءة فقط)';
+    section.append(title);
+    const grid = document.createElement('div');
+    grid.className = 'detail-grid';
+    for (const [key, label] of fields) {
+      const observation = document.createElement('div');
+      observation.className = 'detail-cell';
+      const name = document.createElement('small');
+      name.textContent = label;
+      const value = document.createElement('strong');
+      value.textContent = labels[summary[key]];
+      observation.append(name, value);
+      grid.append(observation);
+    }
+    section.append(grid);
+    const limit = document.createElement('p');
+    limit.className = 'hint';
+    limit.textContent = 'لم تُشغّل الاختبارات أو البناء.';
+    section.append(limit);
+    root.append(section);
+  }
   function renderDetails(task) {
     const root = $('taskDetails');
     root.replaceChildren();
@@ -182,6 +224,7 @@
     id.className = 'task-id';
     id.textContent = String(task.id || '');
     root.append(id, grid);
+    renderProjectAuditSummary(root, task);
     $('refreshSelected').disabled = !state.selectedId;
     $('copyTaskId').disabled = !state.selectedId;
   }

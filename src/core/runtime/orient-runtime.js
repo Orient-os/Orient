@@ -52,6 +52,8 @@ function assertConcretePersistenceContract(persistence, capabilities, phase) {
   }
 }
 
+const projectAuditProjection = require('./project-audit-summary');
+
 class OrientRuntime {
   #credentialVault = null;
   #credentialVaultCleared = false;
@@ -792,7 +794,7 @@ class OrientRuntime {
     return events.slice(-boundedLimit);
   }
 
-  async getExecutionStatus(executionId, { persistencePrincipal = null } = {}) {
+  async getExecutionStatus(executionId, { persistencePrincipal = null, includeProjectAuditSummary = false } = {}) {
     if (!this.persistence?.executions?.findById) {
       throw Object.assign(new Error('Durable execution storage is required for status'), {
         code: 'EXECUTION_STORAGE_REQUIRED'
@@ -816,7 +818,10 @@ class OrientRuntime {
       });
     }
 
+    const auditProjection = includeProjectAuditSummary && persistencePrincipal
+      ? projectAuditProjection(execution) : null;
     return {
+      ...(auditProjection || {}),
       executionId: execution.executionId,
       requestId: execution.requestId,
       goalId: execution.goalId,

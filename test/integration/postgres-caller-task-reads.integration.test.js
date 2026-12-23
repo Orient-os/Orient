@@ -48,7 +48,7 @@ test('PostgreSQL caller task reads run with a limited login and the identity gua
       await admin.query(`INSERT INTO ${schema}.executions VALUES($1,$2,$3,NOW())`,
         [record.executionId, record.tenantId, record]);
       await admin.query(`INSERT INTO ${schema}.events VALUES($1,$2,$3,$4,NOW())`,
-        [randomUUID(), record.tenantId, record.executionId, { executionId: record.executionId }]);
+        [randomUUID(), record.tenantId, record.executionId, { executionId: record.executionId, userId: record.userId }]);
     }
 
     const identity = await runtime.query(`
@@ -65,15 +65,18 @@ test('PostgreSQL caller task reads run with a limited login and the identity gua
     const options = { tenantId: principal.tenantId, persistencePrincipal: principal };
     assert.deepEqual(await executions.findById(valid.executionId, options), valid);
     assert.equal(await executions.findById(foreign.executionId, options), null);
-    assert.deepEqual(await events.findByExecutionId(valid.executionId, options), [{ executionId: valid.executionId }]);
+    assert.deepEqual(await events.findByExecutionId(valid.executionId, options), [{ executionId: valid.executionId, userId: principal.userId }]);
     assert.deepEqual(await events.findByExecutionId(foreign.executionId, options), []);
     const page = await executions.findPage(options);
     assert.equal(page.executions.some(record => record.executionId === foreign.executionId), false);
+    assert.equal(await executions.findById(conflict.executionId, options), null);
+    assert.deepEqual(await events.findByExecutionId(conflict.executionId, options), []);
+    assert.equal(page.total, 1);
+    assert.deepEqual(page.executions, [valid]);
 
-    // PostgreSQL caller routes remain disabled. Apply the local identity guard
-    // explicitly here to distinguish its filtering from PostgreSQL's SQL predicate.
+    // Preserve the standalone diagnostic contract as well as the direct SQL assertions.
     const diagnostics = [];
-    const safe = page.executions.filter(record => assertRecordBelongsToPrincipal(record, principal, {
+    const safe = [valid, conflict].filter(record => assertRecordBelongsToPrincipal(record, principal, {
       recordType: 'execution', skipConflictingIdentity: true,
       onIdentityConflict: diagnostic => diagnostics.push(diagnostic)
     }));

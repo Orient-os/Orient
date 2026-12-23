@@ -84,6 +84,41 @@ async function withPersistencePrincipal(db, persistencePrincipal, tenantId, labe
   return db.transactionWithPrincipal(principal, work);
 }
 
+// These SQL fragments are composed only from fixed repository columns and
+// parameter positions. Exact JSON string equality rejects numeric/boolean/object
+// identities instead of coercing them through ->>. Null and empty legacy fields
+// are absent, but a caller must have at least one explicitly matching identity.
+function matchingJsonIdentity(fields, parameter, { required = true } = {}) {
+  const expected = `to_jsonb(${parameter}::text)`;
+  const compatible = fields.map(field =>
+    `(${field} IS NULL OR ${field} = 'null'::jsonb OR ${field} = '""'::jsonb OR ${field} = ${expected})`);
+  if (required) compatible.push(`(${fields.map(field => `${field} = ${expected}`).join(' OR ')})`);
+  return '(' + compatible.join(' AND ') + ')';
+}
+
+function optionalJsonObject(field) {
+  return `(${field} IS NULL OR ${field} = 'null'::jsonb OR jsonb_typeof(${field}) = 'object')`;
+}
+
+function executionCallerReadPredicate(payload, tenantParameter, userParameter) {
+  return [
+    `jsonb_typeof(${payload}) = 'object'`,
+    optionalJsonObject(`${payload}->'metadata'`),
+    matchingJsonIdentity([`${payload}->'tenantId'`, `${payload}#>'{metadata,tenantId}'`], tenantParameter, { required: false }),
+    matchingJsonIdentity([`${payload}->'userId'`, `${payload}#>'{metadata,userId}'`], userParameter)
+  ].join(' AND ');
+}
+
+function eventCallerReadPredicate(payload, tenantParameter, userParameter) {
+  return [
+    `jsonb_typeof(${payload}) = 'object'`,
+    optionalJsonObject(`${payload}->'data'`),
+    optionalJsonObject(`${payload}#>'{data,metadata}'`),
+    matchingJsonIdentity([`${payload}->'tenantId'`, `${payload}#>'{data,tenantId}'`, `${payload}#>'{data,metadata,tenantId}'`], tenantParameter, { required: false }),
+    matchingJsonIdentity([`${payload}->'userId'`, `${payload}#>'{data,userId}'`, `${payload}#>'{data,metadata,userId}'`], userParameter)
+  ].join(' AND ');
+}
+
 class PostgresExecutionRepository {
   constructor(db) { this.db = db; }
 
@@ -94,7 +129,9 @@ class PostgresExecutionRepository {
       let where = effectiveTenant ? 'AND tenant_id=$2' : '';
       if (persistencePrincipal) {
         values.push(persistencePrincipal.ownerId);
-        where += ' AND payload->>\'userId\'=$' + values.length;
+        where += ' AND ' + (persistencePrincipal.role === 'user'
+          ? executionCallerReadPredicate('payload', '$2', '$' + values.length)
+          : 'payload->>\'userId\'=$' + values.length);
       }
       const result = await client.query(
         `SELECT payload FROM executions WHERE execution_id=$1 ${where} LIMIT 1`,
@@ -111,7 +148,9 @@ class PostgresExecutionRepository {
       let where = effectiveTenant ? 'WHERE tenant_id=$1' : '';
       if (persistencePrincipal) {
         values.push(persistencePrincipal.ownerId);
-        where += (where ? ' AND ' : 'WHERE ') + 'payload->>\'userId\'=$' + values.length;
+        where += (where ? ' AND ' : 'WHERE ') + (persistencePrincipal.role === 'user'
+          ? executionCallerReadPredicate('payload', '$1', '$' + values.length)
+          : 'payload->>\'userId\'=$' + values.length);
       }
       const result = await client.query(
         'SELECT payload FROM executions ' + where + ' ORDER BY updated_at DESC',
@@ -130,7 +169,9 @@ class PostgresExecutionRepository {
       let where = effectiveTenant ? 'WHERE tenant_id=$1' : '';
       if (persistencePrincipal) {
         values.push(persistencePrincipal.ownerId);
-        where += (where ? ' AND ' : 'WHERE ') + 'payload->>\'userId\'=$' + values.length;
+        where += (where ? ' AND ' : 'WHERE ') + (persistencePrincipal.role === 'user'
+          ? executionCallerReadPredicate('payload', '$1', '$' + values.length)
+          : 'payload->>\'userId\'=$' + values.length);
       }
       const countResult = await client.query('SELECT COUNT(*)::int AS total FROM executions ' + where, values);
       const pageValues = [...values, boundedLimit, boundedOffset];
@@ -572,7 +613,10 @@ class PostgresEventRepository {
       }
 
       const values = [effectiveTenant, id, persistencePrincipal.ownerId];
-      const ownerClause = " AND EXISTS (SELECT 1 FROM executions x WHERE x.execution_id=events.execution_id AND x.tenant_id=events.tenant_id AND x.payload->>'userId'=$3)";
+      const ownerClause = persistencePrincipal.role === 'user'
+        ? ' AND EXISTS (SELECT 1 FROM executions x WHERE x.execution_id=events.execution_id AND x.tenant_id=events.tenant_id AND ' +
+          executionCallerReadPredicate('x.payload', '$1', '$3') + ') AND ' + eventCallerReadPredicate('events.payload', '$1', '$3')
+        : " AND EXISTS (SELECT 1 FROM executions x WHERE x.execution_id=events.execution_id AND x.tenant_id=events.tenant_id AND x.payload->>'userId'=$3)";
       if (boundedLimit) {
         values.push(boundedLimit);
         const result = await client.query(

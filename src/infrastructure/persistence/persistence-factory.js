@@ -11,10 +11,19 @@ const {
   verifyInitializedPersistence
 } = require('./contracts/persistence-adapter-contract');
 
+const POSTGRES_STARTUP_SCHEMA_MESSAGES = Object.freeze({
+  '42501': 'PostgreSQL runtime read permission is missing. Check the runtime login and run npm run db:migrate with the migrator role to apply the explicit read grants.',
+  PERSISTENCE_SCHEMA_NOT_INITIALIZED: 'PostgreSQL migration ledger is missing or empty. Run npm run db:migrate with the migrator role.',
+  PERSISTENCE_SCHEMA_BEHIND: 'PostgreSQL migration ledger has pending migrations. Run npm run db:migrate with the migrator role.',
+  PERSISTENCE_SCHEMA_AHEAD: 'PostgreSQL migration ledger is newer than this ORIENT version. Use the matching ORIENT version.',
+  PERSISTENCE_SCHEMA_HISTORY_INVALID: 'PostgreSQL migration history is invalid. Have a database operator inspect the ledger before changing it.'
+});
+
 function initializationFailure(mode, profile, cause) {
   const error = new PersistenceCapabilityError({
     code: 'PERSISTENCE_INITIALIZATION_FAILED',
-    message: 'Persistence adapter initialization failed',
+    message: (mode === 'postgres' && Object.hasOwn(POSTGRES_STARTUP_SCHEMA_MESSAGES, cause?.code)
+      ? POSTGRES_STARTUP_SCHEMA_MESSAGES[cause.code] : 'Persistence adapter initialization failed'),
     adapter: mode,
     profile,
     phase: 'initialization',
@@ -104,7 +113,7 @@ function createPersistence(config, { onIdentityConflict } = {}) {
     verify: () => verifyInitializedPersistence({ mode, persistence: adapter, resolved: resolvedCapabilities }),
     initialize: async () => {
       try {
-        await adapter.initialize();
+        await adapter.checkSchemaForRuntime();
       } catch (error) {
         throw initializationFailure(mode, profile, error);
       }

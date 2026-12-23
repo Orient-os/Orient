@@ -25,7 +25,7 @@ function initializationFailure(mode, profile, cause) {
   return error;
 }
 
-function createPersistence(config) {
+function createPersistence(config, { onIdentityConflict } = {}) {
   const mode = config.persistenceMode || 'json';
 
   if (!['json', 'sqlite', 'postgres'].includes(mode)) {
@@ -49,7 +49,7 @@ function createPersistence(config) {
     const filePath = config.databaseFile || path.join(config.agentDataDirectory, 'orient.db');
     let adapter;
     try {
-      adapter = new SqlitePersistence({ filePath });
+      adapter = new SqlitePersistence({ filePath, onIdentityConflict });
     } catch (error) {
       throw initializationFailure(mode, profile, error);
     }
@@ -65,7 +65,7 @@ function createPersistence(config) {
   if (mode === 'json') {
     let adapter;
     try {
-      adapter = new JsonPersistence({ dataDirectory: config.agentDataDirectory });
+      adapter = new JsonPersistence({ dataDirectory: config.agentDataDirectory, onIdentityConflict });
     } catch (error) {
       throw initializationFailure(mode, profile, error);
     }

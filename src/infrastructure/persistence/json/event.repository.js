@@ -49,7 +49,7 @@ function readBoundedFile(fd, maxBytes) {
 }
 
 class EventRepository {
-  constructor(filePath, { lockTimeoutMs = 30000 } = {}) {
+  constructor(filePath, { lockTimeoutMs = 30000, onIdentityConflict = null } = {}) {
     if (!filePath) {
       throw new TypeError('filePath is required');
     }
@@ -58,6 +58,7 @@ class EventRepository {
     }
 
     this.lockTimeoutMs = lockTimeoutMs;
+    this.onIdentityConflict = onIdentityConflict;
     this.directory = path.resolve(path.dirname(filePath));
     this.filePath = path.join(this.directory, path.basename(filePath));
     this.lockPath = this.filePath + '.lock';
@@ -314,7 +315,10 @@ class EventRepository {
     assertUserPersistencePrincipal(principal);
     return this.read()
       .filter(event => {
-        const owner = this.recordScope(event, principal, { allowUnowned: includeUnowned, skipConflictingIdentity: !includeUnowned });
+        const owner = this.recordScope(event, principal, {
+          allowUnowned: includeUnowned, skipConflictingIdentity: !includeUnowned,
+          recordType: 'event', onIdentityConflict: this.onIdentityConflict
+        });
         return owner === principal.userId || (includeUnowned && owner === null);
       })
       .filter(event => this.belongsToTenant(event, tenantId));

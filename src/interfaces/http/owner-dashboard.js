@@ -96,6 +96,7 @@
       'action.failed': 'فشل الإجراء', 'action.denied': 'رُفض الإجراء',
       'data.deletion.started': 'بدأ حذف البيانات', 'data.deletion.completed': 'اكتمل حذف البيانات',
       'data.deletion.aborted': 'أُلغي حذف البيانات المعلّق',
+      'persistence.identity-conflict': 'استُبعد سجل بسبب تعارض الهوية',
       'approval.requested': 'طُلبت الموافقة', 'approval.granted': 'تمت الموافقة',
       'approval.denied': 'رُفضت الموافقة', 'approval.expired': 'انتهت الموافقة'
     };
@@ -103,8 +104,11 @@
       const { events } = await request('/owner/action-audit');
       for (const event of events) {
         const row = document.createElement('tr');
+        const identityConflict = event.type === 'persistence.identity-conflict';
+        const recordType = { execution: 'تنفيذ', event: 'حدث' }[event.recordType];
         row.append(textCell(event.sequence), textCell(event.timestamp),
-          textCell(labels[event.type]), textCell(event.tool), textCell(event.step));
+          textCell(labels[event.type]), textCell(identityConflict ? recordType : event.tool),
+          textCell(identityConflict ? event.recordId : event.step));
         rows.append(row);
       }
       status.textContent = events.length ? '' : 'لا توجد أفعال مسجلة بعد.';

@@ -49,7 +49,7 @@ function readOnlyNoFollowFlags() {
 }
 
 class JsonPersistence {
-  constructor({ dataDirectory, rootDir } = {}) {
+  constructor({ dataDirectory, rootDir, onIdentityConflict } = {}) {
     this.dataDirectory = path.resolve(
       dataDirectory ||
       rootDir ||
@@ -60,11 +60,11 @@ class JsonPersistence {
     fs.mkdirSync(this.dataDirectory, { recursive: true });
 
     this.executions = new ExecutionRepository(
-      path.join(this.dataDirectory, 'executions.json')
+      path.join(this.dataDirectory, 'executions.json'), { onIdentityConflict }
     );
 
     this.events = new EventRepository(
-      path.join(this.dataDirectory, 'events.json')
+      path.join(this.dataDirectory, 'events.json'), { onIdentityConflict }
     );
 
     this.checkpoints = new CheckpointRepository(

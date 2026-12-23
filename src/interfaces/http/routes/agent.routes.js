@@ -90,7 +90,8 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
     async task(req, res, executionId, persistencePrincipal = null) {
       let result;
       try {
-        result = await agentService.getExecutionStatus(executionId, persistencePrincipal ? { persistencePrincipal } : {});
+        result = await agentService.getExecutionStatus(executionId, persistencePrincipal
+          ? { persistencePrincipal, includeProjectAuditSummary: true } : {});
       } catch (error) {
         if (error?.code === 'EXECUTION_NOT_FOUND') {
           throw new AppError('Task not found', 404, 'EXECUTION_NOT_FOUND');
@@ -100,6 +101,10 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
       // Deliberately omit tenant identifiers and raw execution results from the
       // cross-device task summary. Detailed output requires a separately governed API.
       const task = {
+        ...(persistencePrincipal && result.projectAudit === true ? {
+          projectAudit: true,
+          ...(result.projectAuditSummary ? { projectAuditSummary: result.projectAuditSummary } : {})
+        } : {}),
         id: result.executionId,
         status: result.status,
         currentStep: result.currentStep ?? null,

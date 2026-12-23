@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const verifyWorkbenchSubmission = require('../helpers/workbench-submit-acceptance');
+const verifyWorkbenchAudit = require('../helpers/workbench-audit-acceptance');
 
 const baseUrl = process.env.ORIENT_BASE_URL || 'http://127.0.0.1:8080';
 const bootstrapPassword = process.env.ORIENT_OWNER_BOOTSTRAP_PASSWORD;
@@ -148,6 +149,7 @@ test('real Chromium owner first-run flow, dashboard runtime failure state, and p
 
 
   await verifyWorkbenchSubmission(t, ownerContext, baseUrl);
+  await verifyWorkbenchAudit(t, ownerContext, baseUrl);
 
   // Exercise the real owner chat UI with deterministic API fixtures. The
   // final answer contains HTML-looking text and must remain plain text in the DOM.

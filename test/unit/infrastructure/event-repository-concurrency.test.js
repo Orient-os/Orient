@@ -4,7 +4,14 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
-const { principalizedRepository } = require('../../helpers/json-persistence-principal');
+const { principalizedRepository, jsonPrincipal } = require('../../helpers/json-persistence-principal');
+const ExecutionRepository = require('../../../src/infrastructure/persistence/json/execution.repository');
+function seedExecution(directory) {
+  const executions = new ExecutionRepository(path.join(directory, 'executions.json'));
+  executions.insert({ executionId: 'exec-1', userId: 'user-a', metadata: { tenantId: 'tenant-a' }, status: 'completed' },
+    { tenantId: 'tenant-a', persistencePrincipal: jsonPrincipal('user-a', 'tenant-a') });
+  return executions;
+}
 const EventRepository = principalizedRepository(
   require('../../../src/infrastructure/persistence/json/event.repository')
 );
@@ -33,7 +40,7 @@ test('serializes concurrent appendMany mutations without losing events', async t
   const failures = workers.filter(result => result.status === 'rejected').map(result => result.reason.message);
   assert.deepEqual(failures, [], failures.join('\n'));
 
-  const repo = new EventRepository(file);
+  const repo = new EventRepository(file, { executionRepository: seedExecution(dir) });
   const events = repo.findByExecutionId('exec-1', { tenantId: 'tenant-a' });
   assert.equal(events.length, 6);
   assert.deepEqual(new Set(events.map(event => event.id)), new Set(Array.from({ length: 6 }, (_, index) => `event-${index}`)));
@@ -48,8 +55,9 @@ for (const operation of ['construct', 'read']) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-event-replaced-'));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     const file = path.join(dir, 'events.json');
-    const writer = new EventRepository(file);
-    const reader = operation === 'read' ? new EventRepository(file) : null;
+    const executionRepository = seedExecution(dir);
+    const writer = new EventRepository(file, { executionRepository });
+    const reader = operation === 'read' ? new EventRepository(file, { executionRepository }) : null;
     const originalOpen = fs.openSync;
     const originalRead = fs.readSync;
     let detachedDescriptor;
@@ -76,7 +84,7 @@ for (const operation of ['construct', 'read']) {
       return originalRead.call(this, descriptor, ...args);
     };
     try {
-      const repository = reader || new EventRepository(file);
+      const repository = reader || new EventRepository(file, { executionRepository });
       const events = repository.findByExecutionId('exec-1', { tenantId: 'tenant-a' });
       assert.equal(intercepted, true);
       assert.deepEqual(events.map(event => event.id), ['replacement-event']);

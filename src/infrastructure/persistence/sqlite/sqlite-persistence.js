@@ -194,9 +194,10 @@ class SqliteExecutionRepository {
 }
 
 class SqliteEventRepository {
-  constructor(db, onIdentityConflict = null) {
+  constructor(db, onIdentityConflict = null, executionRepository) {
     this.db = db;
     this.onIdentityConflict = onIdentityConflict;
+    this.executionRepository = executionRepository;
   }
   normalize(event, tenantId = null) {
     const effectiveTenant = event?.data?.tenantId || tenantId || 'local';
@@ -314,8 +315,19 @@ class SqliteEventRepository {
     const params = [id];
     if (effectiveTenant) { where += ' AND tenant_id = ?'; params.push(effectiveTenant); }
     if (principal) {
-      const events = this.db.query('SELECT payload FROM events' + where + ' ORDER BY timestamp ASC,event_id ASC', params)
-        .map(row => JSON.parse(row.payload))
+      // One read snapshot binds the event rows to their execution; a caller's
+      // event identity alone cannot authorize access to its execution.
+      const rows = this.db.query(
+        'SELECT e.payload AS event_payload, x.payload AS execution_payload FROM executions x ' +
+        'LEFT JOIN events e ON e.execution_id = x.execution_id AND e.tenant_id = ? ' +
+        'WHERE x.execution_id = ? ORDER BY e.timestamp ASC,e.event_id ASC',
+        [effectiveTenant, id]
+      );
+      if (!rows.length || !this.executionRepository?.matchesReadScope(JSON.parse(rows[0].execution_payload), principal)) {
+        throw Object.assign(new Error('Execution not found'), { code: 'EXECUTION_NOT_FOUND' });
+      }
+      const events = rows.filter(row => row.event_payload !== null)
+        .map(row => JSON.parse(row.event_payload))
         .filter(event => (!event.data?.tenantId || event.data.tenantId === effectiveTenant) &&
           assertRecordBelongsToPrincipal(event, principal, {
             paths: [['data', 'userId'], ['userId'], ['data', 'metadata', 'userId']],
@@ -606,7 +618,7 @@ class SqlitePersistence {
       this.memory = new SqliteMemoryRepository(this.db);
       this.memoryAudit = new SqliteMemoryAuditRepository(this.db, this.memoryTransactionCoordinator);
       this.executions = new SqliteExecutionRepository(this.db, onIdentityConflict);
-      this.events = new SqliteEventRepository(this.db, onIdentityConflict);
+      this.events = new SqliteEventRepository(this.db, onIdentityConflict, this.executions);
       this.idempotency = new SqliteIdempotencyRepository(this.db);
       this.checkpoints = new SqliteCheckpointRepository(this.db);
       this.approvals = new SqliteApprovalRepository(this.db);

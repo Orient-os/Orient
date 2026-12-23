@@ -5,7 +5,8 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 
-const { principalizedRepository } = require('../../helpers/json-persistence-principal');
+const { principalizedRepository, jsonPrincipal } = require('../../helpers/json-persistence-principal');
+const ExecutionRepository = require('../../../src/infrastructure/persistence/json/execution.repository');
 const EventRepository = principalizedRepository(
   require('../../../src/infrastructure/persistence/json/event.repository')
 );
@@ -238,11 +239,18 @@ test('aggregate events are returned in sequence order', t => {
 });
 
 test('execution, goal, and type queries apply their filters', t => {
-  const { repository } = fixture(t);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-event-query-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const executionRepository = new ExecutionRepository(path.join(root, 'executions.json'));
+  for (const executionId of ['execution-a', 'execution-b']) {
+    executionRepository.insert({ executionId, userId: 'user-a', metadata: { tenantId: 'tenant-a' }, status: 'completed' },
+      { tenantId: 'tenant-a', persistencePrincipal: jsonPrincipal('user-a', 'tenant-a') });
+  }
+  const repository = new EventRepository(path.join(root, 'events.json'), { executionRepository });
   repository.appendMany([
-    { id: 'query-1', executionId: 'execution-a', goalId: 'goal-a', type: 'task.started', data: {} },
-    { id: 'query-2', executionId: 'execution-b', goalId: 'goal-a', type: 'task.completed', data: {} },
-    { id: 'query-3', executionId: 'execution-a', goalId: 'goal-b', type: 'task.started', data: {} }
+    { id: 'query-1', executionId: 'execution-a', goalId: 'goal-a', type: 'task.started', data: { tenantId: 'tenant-a' } },
+    { id: 'query-2', executionId: 'execution-b', goalId: 'goal-a', type: 'task.completed', data: { tenantId: 'tenant-a' } },
+    { id: 'query-3', executionId: 'execution-a', goalId: 'goal-b', type: 'task.started', data: { tenantId: 'tenant-a' } }
   ]);
 
   assert.deepEqual(repository.findByExecutionId('execution-a').map(event => event.id), ['query-1', 'query-3']);

@@ -64,7 +64,7 @@ class JsonPersistence {
     );
 
     this.events = new EventRepository(
-      path.join(this.dataDirectory, 'events.json'), { onIdentityConflict }
+      path.join(this.dataDirectory, 'events.json'), { onIdentityConflict, executionRepository: this.executions }
     );
 
     this.checkpoints = new CheckpointRepository(

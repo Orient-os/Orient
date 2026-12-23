@@ -4,7 +4,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { principalizedRepository } = require('../../helpers/json-persistence-principal');
+const { principalizedRepository, jsonPrincipal } = require('../../helpers/json-persistence-principal');
+const ExecutionRepository = require('../../../src/infrastructure/persistence/json/execution.repository');
 const EventRepository = principalizedRepository(
   require('../../../src/infrastructure/persistence/json/event.repository')
 );
@@ -207,7 +208,10 @@ test('mission event writes preserve the tenant mismatch error contract', t => {
 test('execution, goal, type and aggregate lookups never cross tenant boundaries', t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-event-query-tenant-isolation-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-  const repository = new EventRepository(path.join(directory, 'events.json'));
+  const executionRepository = new ExecutionRepository(path.join(directory, 'executions.json'));
+  executionRepository.insert({ executionId: 'shared-execution', userId: 'user-a', metadata: { tenantId: 'tenant-a' }, status: 'completed' },
+    { tenantId: 'tenant-a', persistencePrincipal: jsonPrincipal('user-a', 'tenant-a') });
+  const repository = new EventRepository(path.join(directory, 'events.json'), { executionRepository });
   repository.appendMany([
     { id: 'a-event', type: 'mission.updated', executionId: 'shared-execution', goalId: 'shared-goal', aggregateId: 'shared-aggregate', sequence: 1, data: { tenantId: 'tenant-a' } },
     { id: 'b-event', type: 'mission.updated', executionId: 'shared-execution', goalId: 'shared-goal', aggregateId: 'shared-aggregate', sequence: 1, data: { tenantId: 'tenant-b' } }

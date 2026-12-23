@@ -8,7 +8,9 @@ const { createHash, randomUUID } = require('node:crypto');
 const ensurePrivateStorageDirectory = require('../filesystem/private-storage-directory');
 
 const DELETION_COMPLETED = 'data.deletion.completed';
+const IDENTITY_CONFLICT = 'persistence.identity-conflict';
 const TYPES = new Set([
+  IDENTITY_CONFLICT,
   'action.started', 'action.succeeded', 'action.failed', 'action.denied',
   'data.deletion.started', DELETION_COMPLETED, 'data.deletion.aborted',
   'approval.requested', 'approval.granted', 'approval.denied', 'approval.expired'
@@ -21,7 +23,7 @@ function auditError(code) {
   return Object.assign(new Error('Action audit storage is unavailable'), { code });
 }
 
-function metadata({ type, actionId, approvalId, tool, step, maintenanceSkipped }) {
+function metadata({ type, actionId, approvalId, tool, step, maintenanceSkipped, recordType, recordId }) {
   if (!TYPES.has(type)) throw auditError('ACTION_AUDIT_EVENT_INVALID');
   return {
     type,
@@ -29,6 +31,11 @@ function metadata({ type, actionId, approvalId, tool, step, maintenanceSkipped }
     approvalId: typeof approvalId === 'string' && UUID.test(approvalId) ? approvalId : null,
     tool: typeof tool === 'string' && /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/.test(tool) && tool.length <= 64 ? tool : null,
     step: Number.isSafeInteger(step) && step > 0 ? step : null,
+    ...(type === IDENTITY_CONFLICT ? {
+      recordType: ['execution', 'event'].includes(recordType) ? recordType : null,
+      recordId: typeof recordId === 'string' && UUID.test(recordId) ? recordId : null,
+      code: 'PERSISTENCE_IDENTITY_CONFLICT'
+    } : {}),
     ...(type === DELETION_COMPLETED && maintenanceSkipped === true ? { maintenanceSkipped: true } : {})
   };
 }

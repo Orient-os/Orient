@@ -54,7 +54,7 @@ function terminalConflict(currentStatus, requestedStatus) {
 }
 
 class ExecutionRepository {
-  constructor(filePath, { lockTimeoutMs = 30_000 } = {}) {
+  constructor(filePath, { lockTimeoutMs = 30_000, onIdentityConflict = null } = {}) {
     if (!filePath) {
       throw new TypeError('filePath is required');
     }
@@ -63,6 +63,7 @@ class ExecutionRepository {
     }
 
     this.lockTimeoutMs = lockTimeoutMs;
+    this.onIdentityConflict = onIdentityConflict;
     this.filePath = filePath;
     this.lockPath = `${filePath}.lock`;
     this.ensureStorage();
@@ -296,7 +297,8 @@ class ExecutionRepository {
       .filter(execution => {
         if (execution.tenantId && execution.metadata?.tenantId && execution.tenantId !== execution.metadata.tenantId) return false;
         const owner = assertRecordBelongsToPrincipal(execution, principal, {
-          allowUnowned: includeUnowned, skipConflictingIdentity: !includeUnowned
+          allowUnowned: includeUnowned, skipConflictingIdentity: !includeUnowned,
+          recordType: 'execution', onIdentityConflict: this.onIdentityConflict
         });
         return owner === principal.userId || (includeUnowned && owner === null);
       })

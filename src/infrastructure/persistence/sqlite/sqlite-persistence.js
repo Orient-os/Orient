@@ -53,7 +53,10 @@ const { assertPrincipalTenant, assertRecordBelongsToPrincipal } = require('../..
 const SqliteMemoryTransactionCoordinator = require('./memory-transaction-coordinator');
 
 class SqliteExecutionRepository {
-  constructor(db) { this.db = db; }
+  constructor(db, onIdentityConflict = null) {
+    this.db = db;
+    this.onIdentityConflict = onIdentityConflict;
+  }
 
   normalize(execution) {
     const now = new Date().toISOString();
@@ -87,7 +90,9 @@ class SqliteExecutionRepository {
   matchesReadScope(item, principal) {
     if (item.tenantId && item.metadata?.tenantId && item.tenantId !== item.metadata.tenantId) return false;
     return (item.tenantId ?? item.metadata?.tenantId ?? 'local') === principal.tenantId &&
-      assertRecordBelongsToPrincipal(item, principal, { skipConflictingIdentity: true });
+      assertRecordBelongsToPrincipal(item, principal, {
+        skipConflictingIdentity: true, recordType: 'execution', onIdentityConflict: this.onIdentityConflict
+      });
   }
 
   findAll({ tenantId = null, persistencePrincipal = null } = {}) {
@@ -189,7 +194,10 @@ class SqliteExecutionRepository {
 }
 
 class SqliteEventRepository {
-  constructor(db) { this.db = db; }
+  constructor(db, onIdentityConflict = null) {
+    this.db = db;
+    this.onIdentityConflict = onIdentityConflict;
+  }
   normalize(event, tenantId = null) {
     const effectiveTenant = event?.data?.tenantId || tenantId || 'local';
     if (tenantId && effectiveTenant !== tenantId) {
@@ -311,7 +319,7 @@ class SqliteEventRepository {
         .filter(event => (!event.data?.tenantId || event.data.tenantId === effectiveTenant) &&
           assertRecordBelongsToPrincipal(event, principal, {
             paths: [['data', 'userId'], ['userId'], ['data', 'metadata', 'userId']],
-            skipConflictingIdentity: true
+            skipConflictingIdentity: true, recordType: 'event', onIdentityConflict: this.onIdentityConflict
           }));
       return Number.isInteger(limit) && limit > 0 ? events.slice(-Math.min(limit, 200)) : events;
     }
@@ -591,14 +599,14 @@ class SqliteApprovalRepository {
 }
 
 class SqlitePersistence {
-  constructor({ filePath } = {}) {
+  constructor({ filePath, onIdentityConflict } = {}) {
     this.db = new SqliteDatabase(filePath);
     try {
       this.memoryTransactionCoordinator = new SqliteMemoryTransactionCoordinator(this.db);
       this.memory = new SqliteMemoryRepository(this.db);
       this.memoryAudit = new SqliteMemoryAuditRepository(this.db, this.memoryTransactionCoordinator);
-      this.executions = new SqliteExecutionRepository(this.db);
-      this.events = new SqliteEventRepository(this.db);
+      this.executions = new SqliteExecutionRepository(this.db, onIdentityConflict);
+      this.events = new SqliteEventRepository(this.db, onIdentityConflict);
       this.idempotency = new SqliteIdempotencyRepository(this.db);
       this.checkpoints = new SqliteCheckpointRepository(this.db);
       this.approvals = new SqliteApprovalRepository(this.db);

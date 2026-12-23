@@ -270,6 +270,8 @@ function sanitizeLoggerMeta(meta = {}) {
   const allowed = pickFields(source, [
     'code',
     'statusCode',
+    'recordType',
+    'recordId',
     'executionId',
     'goalId',
     'step',

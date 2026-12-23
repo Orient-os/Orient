@@ -25,6 +25,7 @@ const sourceFiles = new Map([
   'src/core/version.js',
   'src/core/config/owner-data-root.js',
   'src/infrastructure/backup/data-export-service.js',
+  'src/infrastructure/backup/sqlite-backup-store.js',
   'src/infrastructure/backup/maintenance-lock.js',
   'src/infrastructure/backup/restore-platform-guard.js',
   'package.json'
@@ -55,7 +56,7 @@ test('rejects unsupported persistence before touching the caller working directo
   const result = spawnSync(process.execPath, [createCliSnapshot(t), 'export', path.join(cwd, 'out.orient')], {
     cwd,
     encoding: 'utf8',
-    env: { ...process.env, ORIENT_PERSISTENCE: 'sqlite' }
+    env: { ...process.env, ORIENT_PERSISTENCE: 'postgres' }
   });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /BACKUP_STORAGE_ENGINE_UNSUPPORTED/);
@@ -92,6 +93,7 @@ test('real export child process never loads app.js or server.js and releases its
   copy('src/core/config/owner-data-root.js', 'src/core/config/owner-data-root.js');
   copy('src/infrastructure/backup/restore-platform-guard.js', 'src/infrastructure/backup/restore-platform-guard.js');
   copy('src/infrastructure/backup/data-export-service.js', 'src/infrastructure/backup/data-export-service.js');
+  copy('src/infrastructure/backup/sqlite-backup-store.js', 'src/infrastructure/backup/sqlite-backup-store.js');
   copy('src/infrastructure/backup/maintenance-lock.js', 'src/infrastructure/backup/maintenance-lock.js');
   copy('package.json', 'package.json');
   fs.writeFileSync(path.join(root, 'app.js'), 'throw new Error("app.js must never load");');
@@ -363,6 +365,7 @@ test('a pending deletion blocks all four maintenance mutations before opening a 
   fs.writeFileSync(path.join(agent, 'deletion-journal.json'), '{}');
   for (const args of [
     ['restore', 'backup.orient'],
+    ['restore', 'recover-orphan-temp', '--confirm-recovery', 'RECOVER-ORIENT-RESTORE-ORPHAN', '--reason', 'fixture'],
     ['export', 'backup.orient'],
     ['reassign', 'executions', '/tmp/fixture.json', 'id', 'tenant', '--confirm', 'REASSIGN:id:tenant', '--reason', 'fixture'],
     ['memory-journal', 'recover', '--confirm-recovery', 'RECOVER-ORIENT-MEMORY-JOURNAL', '--reason', 'fixture']
@@ -389,4 +392,131 @@ test('Windows and macOS deletion errors explain the Linux-only boundary', t => {
     const result = spawnSync(process.execPath, ['-e', script, cli, platform], { encoding: 'utf8' });
     assert.match(result.stderr, /DATA_DELETE_PLATFORM_UNSUPPORTED.*Linux.*Windows.*macOS/);
   }
+});
+
+function createFullCliRepo(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-cli-full-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.cpSync(path.join(repoRoot, 'src'), path.join(root, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'bin'), { recursive: true });
+  fs.copyFileSync(path.join(repoRoot, 'bin', 'orient-data.js'),
+    path.join(root, 'bin', 'orient-data.js'));
+  fs.copyFileSync(path.join(repoRoot, 'package.json'), path.join(root, 'package.json'));
+  return root;
+}
+
+test('orphan restore recovery command requires explicit confirmation and reason', () => {
+  const { parseArgs } = require('../../bin/orient-data');
+  assert.deepEqual(parseArgs([
+    'restore', 'recover-orphan-temp', '--confirm-recovery', 'RECOVER-ORIENT-RESTORE-ORPHAN',
+    '--reason', 'documented crash recovery'
+  ]), {
+    command: 'restore-orphan-recover',
+    confirmation: 'RECOVER-ORIENT-RESTORE-ORPHAN',
+    reason: 'documented crash recovery'
+  });
+  assert.throws(() => parseArgs(['restore', 'recover-orphan-temp']), { code: 'BACKUP_USAGE' });
+  assert.throws(() => parseArgs([
+    'restore', 'recover-orphan-temp', '--confirm-recovery', 'RECOVER-ORIENT-RESTORE-ORPHAN'
+  ]), { code: 'BACKUP_USAGE' });
+  assert.throws(() => parseArgs([
+    'restore', 'recover-orphan-temp', '--confirm-recovery', 'RECOVER-ORIENT-RESTORE-ORPHAN',
+    '--reason', ' '
+  ]), { code: 'BACKUP_USAGE' });
+  assert.throws(() => parseArgs([
+    'restore', 'recover-orphan-temp', '--confirm-recovery', 'WRONG',
+    '--reason', 'documented crash recovery'
+  ]), { code: 'BACKUP_RESTORE_ORPHAN_CONFIRMATION_INVALID' });
+});
+
+test('orphan restore recovery CLI quarantines an unowned temp and releases its lock', t => {
+  if (process.platform !== 'linux') return t.skip('restore v1 supports native Linux only');
+  const root = createFullCliRepo(t);
+  const agent = path.join(root, 'data', 'agent');
+  fs.mkdirSync(agent, { recursive: true });
+  const temporary = path.join(agent,
+    '.restore-journal.9d9db5c2-b5c9-4e0e-a88d-5d2a4f4a4c01.1.tmp');
+  fs.writeFileSync(temporary, '{"partial":true}\n', { mode: 0o600 });
+  fs.chmodSync(temporary, 0o600);
+  const result = spawnSync(process.execPath, [
+    path.join(root, 'bin', 'orient-data.js'),
+    'restore', 'recover-orphan-temp',
+    '--confirm-recovery', 'RECOVER-ORIENT-RESTORE-ORPHAN',
+    '--reason', 'documented crash recovery'
+  ], {
+    cwd: root,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      ORIENT_DATA_DIR: '',
+      ORIENT_PERSISTENCE: 'json',
+      ORIENT_TENANT_ID: 'tenant-a'
+    }
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, '');
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.ok, true);
+  assert.equal(report.recoveredOrphanTemp, true);
+  assert.equal(report.restoreId, '9d9db5c2-b5c9-4e0e-a88d-5d2a4f4a4c01');
+  assert.equal(fs.existsSync(temporary), false);
+  assert.equal(fs.existsSync(report.quarantinedPath), true);
+  assert.equal(fs.existsSync(report.receiptPath), true);
+  assert.equal(fs.existsSync(path.join(agent, '.orient-maintenance.lock')), false);
+});
+
+test('SQLite export CLI accepts sqlite persistence and writes the four-payload archive', t => {
+  if (process.platform !== 'linux') return t.skip('export v1 supports native Linux only');
+  const root = createFullCliRepo(t);
+  const SqlitePersistence = require(path.join(repoRoot, 'src', 'infrastructure', 'persistence', 'sqlite', 'sqlite-persistence'));
+  const dataRoot = path.join(root, 'data');
+  const agent = path.join(dataRoot, 'agent');
+  const owner = path.join(root, '.orient-data');
+  fs.mkdirSync(dataRoot, { recursive: true });
+  fs.mkdirSync(owner, { recursive: true });
+  const databaseFile = path.join(agent, 'orient.db');
+  const persistence = new SqlitePersistence({ filePath: databaseFile });
+  try {
+    persistence.memory.insert({
+      id: 'cli-memory-1', tenantId: 'local', scope: 'personal',
+      type: 'fact', text: 'CLI SQLite memory'
+    });
+    persistence.memoryAudit.append({
+      tenantId: 'local', scope: 'personal', action: 'memory.created',
+      memoryId: 'cli-memory-1', occurredAt: '2026-11-29T10:00:01.000Z'
+    });
+  } finally {
+    persistence.close();
+  }
+  fs.chmodSync(databaseFile, 0o600);
+  const outputDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-cli-sqlite-out-'));
+  t.after(() => fs.rmSync(outputDirectory, { recursive: true, force: true }));
+  const archive = path.join(outputDirectory, 'sqlite-user-data.orient');
+  const result = spawnSync(process.execPath, [
+    path.join(root, 'bin', 'orient-data.js'), 'export', archive
+  ], {
+    cwd: root,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      ORIENT_PERSISTENCE: 'sqlite',
+      ORIENT_TENANT_ID: 'local',
+      ORIENT_DATA_DIR: owner
+    }
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.ok, true);
+  assert.equal(report.entries, 4);
+  assert.equal(report.destination, archive);
+  const bytes = fs.readFileSync(archive);
+  assert.equal(bytes.subarray(0, 9).toString('ascii'), 'ORIENTUE1');
+  const manifestLength = bytes.readUInt32BE(9);
+  const manifest = JSON.parse(bytes.subarray(13, 13 + manifestLength).toString('utf8'));
+  assert.deepEqual(manifest.entries.map(entry => entry.name), [
+    'memories.json', 'memory-audit.json', 'owner-work-profile.json', 'owner-chat-conversation.json'
+  ]);
+  assert.equal(fs.existsSync(path.join(agent, '.orient-maintenance.lock')), false);
+  assert.equal(fs.existsSync(databaseFile + '-wal'), false);
+  assert.equal(fs.existsSync(databaseFile + '-shm'), false);
 });

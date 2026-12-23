@@ -10,6 +10,11 @@ const {
   readRegularFile, validateOwnedRecords, assertDataRootLayout
 } = require('./data-export-service');
 
+// node:sqlite emits an ExperimentalWarning; load it only for SQLite operations.
+function sqliteStore() {
+  return require('./sqlite-backup-store');
+}
+
 const SOURCE_BY_NAME = Object.freeze({
   'memories.json': { sourceId: 'memory.personal.v1', kind: 'memory', targetKey: 'memory' },
   'memory-audit.json': { sourceId: 'memory.audit.personal.v1', kind: 'audit', targetKey: 'audit' },
@@ -314,39 +319,97 @@ function exactJson(bytes, expected) {
   catch { return false; }
 }
 
-function targetPaths({ repoRoot, ownerDataRoot, dataFile, agentDataDirectory }) {
-  return {
-    memory: path.resolve(dataFile),
-    audit: path.join(path.resolve(agentDataDirectory), 'memory-audit.json'),
-    profile: path.join(path.resolve(ownerDataRoot), 'owner-work-profile.json'),
-    chat: path.join(path.resolve(ownerDataRoot), 'owner-chat-conversation.json')
-  };
+function normalizeStorageContext(context) {
+  if (!context || typeof context !== 'object') {
+    fail('BACKUP_DATA_ROOT_INVALID', 'A restore context is required');
+  }
+  const storageEngine = context.storageEngine || 'json';
+  if (!['json', 'sqlite'].includes(storageEngine)) {
+    fail('BACKUP_STORAGE_ENGINE_UNSUPPORTED',
+      'User Data Restore v1 supports JSON and SQLite only. Current engine is ' + storageEngine);
+  }
+  if (storageEngine === 'json') return { ...context, storageEngine: 'json', databaseFile: null };
+  if (typeof context.agentDataDirectory !== 'string' || !path.isAbsolute(context.agentDataDirectory)) {
+    fail('BACKUP_DATA_ROOT_INVALID', 'All restore roots and target paths must be absolute');
+  }
+  const rawDatabaseFile = context.databaseFile || path.join(context.agentDataDirectory, 'orient.db');
+  if (typeof rawDatabaseFile !== 'string' || !path.isAbsolute(rawDatabaseFile)) {
+    fail('BACKUP_DATA_ROOT_INVALID', 'The SQLite database path must be absolute');
+  }
+  return { ...context, storageEngine: 'sqlite', databaseFile: path.resolve(rawDatabaseFile) };
 }
 
-function inspectRestoreTargets({ repoRoot, ownerDataRoot, dataFile, agentDataDirectory, tenantId }) {
+function isSqliteTableTarget(context, key) {
+  return context.storageEngine === 'sqlite' && (key === 'memory' || key === 'audit');
+}
+
+function targetPaths(input) {
+  const context = normalizeStorageContext(input);
+  const paths = {
+    memory: path.resolve(context.dataFile),
+    audit: path.join(path.resolve(context.agentDataDirectory), 'memory-audit.json'),
+    profile: path.join(path.resolve(context.ownerDataRoot), 'owner-work-profile.json'),
+    chat: path.join(path.resolve(context.ownerDataRoot), 'owner-chat-conversation.json')
+  };
+  if (context.storageEngine === 'sqlite') {
+    paths.memory = context.databaseFile;
+    paths.audit = context.databaseFile;
+  }
+  return paths;
+}
+
+function readTargetState(context, targetOrKey) {
+  const normalized = normalizeStorageContext(context);
+  const key = typeof targetOrKey === 'string' ? targetOrKey : targetOrKey.key;
+  if (isSqliteTableTarget(normalized, key)) {
+    return sqliteStore().readSqliteTargetState({
+      databaseFile: normalized.databaseFile, tenantId: normalized.tenantId, key
+    });
+  }
+  const targetPath = typeof targetOrKey === 'string'
+    ? targetPaths(normalized)[key] : targetOrKey.path;
+  return readOptionalRegularFile(targetPath);
+}
+
+function inspectRestoreTargets({
+  repoRoot, ownerDataRoot, dataFile, agentDataDirectory, tenantId,
+  storageEngine = 'json', databaseFile
+}) {
+  const context = normalizeStorageContext({
+    repoRoot, ownerDataRoot, dataFile, agentDataDirectory, tenantId, storageEngine, databaseFile
+  });
   if (![repoRoot, ownerDataRoot, dataFile, agentDataDirectory].every(value =>
     typeof value === 'string' && path.isAbsolute(value))) {
     fail('BACKUP_DATA_ROOT_INVALID', 'All restore roots and target paths must be absolute');
   }
   assertDataRootLayout(repoRoot, ownerDataRoot);
-  const paths = targetPaths({ repoRoot, ownerDataRoot, dataFile, agentDataDirectory });
-  const memoryBytes = readOptionalRegularFile(paths.memory);
-  const auditBytes = readOptionalRegularFile(paths.audit);
-  const profileBytes = readOptionalRegularFile(paths.profile);
-  const chatBytes = readOptionalRegularFile(paths.chat);
-
-  if ((memoryBytes === null) !== (auditBytes === null)) {
-    fail('BACKUP_TARGET_NOT_EMPTY', 'Memory and audit destination files must both be absent or both exist as empty arrays');
-  }
-  if (memoryBytes !== null) {
-    const memories = parseArray(memoryBytes, 'destination memories.json');
-    const audit = parseArray(auditBytes, 'destination memory-audit.json');
-    validateOwnedRecords(memories, tenantId, 'destination memories.json');
-    validateOwnedRecords(audit, tenantId, 'destination memory-audit.json');
-    if (memories.length !== 0 || audit.length !== 0) {
-      fail('BACKUP_TARGET_NOT_EMPTY', 'Memory and audit destinations must both be empty before restore');
+  const paths = targetPaths(context);
+  let memoryBytes;
+  let auditBytes;
+  if (context.storageEngine === 'sqlite') {
+    const inspected = sqliteStore().inspectSqliteRestoreTarget({
+      databaseFile: context.databaseFile, tenantId
+    });
+    memoryBytes = inspected.snapshots.memory;
+    auditBytes = inspected.snapshots.audit;
+  } else {
+    memoryBytes = readOptionalRegularFile(paths.memory);
+    auditBytes = readOptionalRegularFile(paths.audit);
+    if ((memoryBytes === null) !== (auditBytes === null)) {
+      fail('BACKUP_TARGET_NOT_EMPTY', 'Memory and audit destination files must both be absent or both exist as empty arrays');
+    }
+    if (memoryBytes !== null) {
+      const memories = parseArray(memoryBytes, 'destination memories.json');
+      const audit = parseArray(auditBytes, 'destination memory-audit.json');
+      validateOwnedRecords(memories, tenantId, 'destination memories.json');
+      validateOwnedRecords(audit, tenantId, 'destination memory-audit.json');
+      if (memories.length !== 0 || audit.length !== 0) {
+        fail('BACKUP_TARGET_NOT_EMPTY', 'Memory and audit destinations must both be empty before restore');
+      }
     }
   }
+  const profileBytes = readOptionalRegularFile(paths.profile);
+  const chatBytes = readOptionalRegularFile(paths.chat);
   if (profileBytes !== null && !exactJson(profileBytes, DEFAULT_PROFILE)) {
     fail('BACKUP_TARGET_NOT_EMPTY', 'The owner work profile destination is not at its default state');
   }
@@ -516,7 +579,9 @@ function writeJournal(context, journal) {
   return next;
 }
 
-function validateJournal(journal, { repoRoot, ownerDataRoot, dataFile, agentDataDirectory, tenantId }) {
+function validateJournal(journal, inputContext) {
+  const context = normalizeStorageContext(inputContext);
+  const { repoRoot, ownerDataRoot, dataFile, agentDataDirectory, tenantId } = context;
   const version = journal && journal.version;
   const journalKeys = version === 1
     ? new Set(['version', 'restoreId', 'state', 'sequence', 'createdAt', 'archiveSha256', 'tenantId', 'targets', 'checksum'])
@@ -531,7 +596,7 @@ function validateJournal(journal, { repoRoot, ownerDataRoot, dataFile, agentData
       !Array.isArray(journal.targets) || journal.targets.length !== 4) {
     fail('BACKUP_RESTORE_JOURNAL_INVALID', 'Restore journal schema or checksum is invalid');
   }
-  const expectedPaths = targetPaths({ repoRoot, ownerDataRoot, dataFile, agentDataDirectory });
+  const expectedPaths = targetPaths(context);
   for (let index = 0; index < TARGET_ORDER.length; index += 1) {
     const target = journal.targets[index];
     const key = TARGET_ORDER[index];
@@ -627,7 +692,8 @@ function readJournal(context) {
   return validateJournal(journal, context);
 }
 
-function inspectRestoreJournal(context) {
+function inspectRestoreJournal(inputContext) {
+  const context = normalizeStorageContext(inputContext);
   const journal = readJournal(context);
   return {
     version: journal.version,
@@ -672,8 +738,8 @@ function makeTargets(parsed, inspected, restoreId) {
   });
 }
 
-function assertTargetUnchanged(target, beforeBytes, payloadBytes) {
-  const current = readOptionalRegularFile(target.path);
+function assertTargetUnchanged(context, target, beforeBytes, payloadBytes) {
+  const current = readTargetState(context, target);
   if (beforeBytes === null) {
     if (current !== null) fail('BACKUP_RESTORE_TARGET_CHANGED', 'A restore target appeared after preflight; refusing to overwrite it');
   } else if (!current || !current.equals(beforeBytes)) {
@@ -681,12 +747,13 @@ function assertTargetUnchanged(target, beforeBytes, payloadBytes) {
   }
 }
 
-function assertProgressMatchesTargets(context, journal, phase = journal.state) {
+function assertProgressMatchesTargets(inputContext, journal, phase = journal.state) {
+  const context = normalizeStorageContext(inputContext);
   if (journal.version === 1) return;
   const progressByKey = new Map(journal.progress.map(item => [item.key, item]));
   for (const target of journal.targets) {
     const progress = progressByKey.get(target.key);
-    const current = readOptionalRegularFile(target.path);
+    const current = readTargetState(context, target);
     const beforeMatches = target.existed
       ? current !== null && sha256(current).toString('hex') === target.beforeSha256
       : current === null;
@@ -709,7 +776,17 @@ function assertProgressMatchesTargets(context, journal, phase = journal.state) {
   }
 }
 
-function atomicTargetWrite(target, bytes, restoreId, sequence) {
+function atomicTargetWrite(context, target, bytes, restoreId, sequence) {
+  const normalized = normalizeStorageContext(context);
+  if (isSqliteTableTarget(normalized, target.key)) {
+    sqliteStore().writeSqliteTargetState({
+      databaseFile: normalized.databaseFile,
+      tenantId: normalized.tenantId,
+      key: target.key,
+      bytes
+    });
+    return;
+  }
   const directory = path.dirname(target.path);
   assertNoSymlinkPath(directory);
   const temporary = path.join(directory,
@@ -757,7 +834,8 @@ function cleanupTargetTemps(journal) {
     }
   }
 }
-function restoreBeforeImages(context, journal) {
+function restoreBeforeImages(inputContext, journal) {
+  const context = normalizeStorageContext(inputContext);
   cleanupTargetTemps(journal);
   const directory = stageDirectory(context.agentDataDirectory, journal.restoreId);
   for (const target of [...journal.targets].reverse()) {
@@ -766,7 +844,7 @@ function restoreBeforeImages(context, journal) {
     const before = target.existed
       ? readStageFile(path.join(directory, target.beforeFile), target.beforeSize, target.beforeSha256)
       : null;
-    const current = readOptionalRegularFile(target.path);
+    const current = readTargetState(context, target);
     if (before !== null && current !== null && current.equals(before)) continue;
     if (before === null && current === null) continue;
     if (target.existed && current === null) {
@@ -780,11 +858,11 @@ function restoreBeforeImages(context, journal) {
       fs.unlinkSync(target.path);
       syncDirectory(path.dirname(target.path));
     } else {
-      atomicTargetWrite(target, before, journal.restoreId, journal.sequence + 1);
+      atomicTargetWrite(context, target, before, journal.restoreId, journal.sequence + 1);
     }
   }
   for (const target of journal.targets) {
-    const current = readOptionalRegularFile(target.path);
+    const current = readTargetState(context, target);
     if (target.existed) {
       const before = readStageFile(path.join(directory, target.beforeFile), target.beforeSize, target.beforeSha256);
       if (!current || !current.equals(before)) fail('BACKUP_RESTORE_ROLLBACK_VERIFY_FAILED', 'A before-image could not be verified after rollback');
@@ -935,7 +1013,8 @@ function removeActiveJournal(context, restoreId) {
   syncDirectory(context.agentDataDirectory);
 }
 
-function verifyTargetsAgainstJournal(context, journal, expectedState) {
+function verifyTargetsAgainstJournal(inputContext, journal, expectedState) {
+  const context = normalizeStorageContext(inputContext);
   for (const target of journal.targets) {
     let expectedHash;
     let shouldExist;
@@ -948,7 +1027,7 @@ function verifyTargetsAgainstJournal(context, journal, expectedState) {
     } else {
       fail('BACKUP_RESTORE_STATE_INVALID', 'Unknown target verification state');
     }
-    const current = readOptionalRegularFile(target.path);
+    const current = readTargetState(context, target);
     if (!shouldExist) {
       if (current !== null) {
         fail('BACKUP_RESTORE_TARGET_STATE_MISMATCH',
@@ -963,8 +1042,9 @@ function verifyTargetsAgainstJournal(context, journal, expectedState) {
   }
 }
 
-function recoverRestoreJournal(context) {
+function recoverRestoreJournal(inputContext) {
   assertRestorePlatformSupported();
+  const context = normalizeStorageContext(inputContext);
   const journal = readJournal(context);
   const directory = stageDirectory(context.agentDataDirectory, journal.restoreId);
   const stageParent = stageRoot(context.agentDataDirectory);
@@ -1004,27 +1084,35 @@ function recoverRestoreJournal(context) {
   fail('BACKUP_RESTORE_JOURNAL_INVALID', 'Unknown restore journal state; startup remains blocked');
 }
 
-function buildContext({ repoRoot, ownerDataRoot, dataFile, agentDataDirectory, tenantId }) {
+function buildContext({
+  repoRoot, ownerDataRoot, dataFile, agentDataDirectory, tenantId,
+  storageEngine = 'json', databaseFile
+}) {
   if (![repoRoot, ownerDataRoot, dataFile, agentDataDirectory].every(value =>
     typeof value === 'string' && path.isAbsolute(value))) {
     fail('BACKUP_DATA_ROOT_INVALID', 'All restore roots and target paths must be absolute');
   }
   assertDataRootLayout(repoRoot, ownerDataRoot);
-  return {
+  return normalizeStorageContext({
     repoRoot: path.resolve(repoRoot),
     ownerDataRoot: path.resolve(ownerDataRoot),
     dataFile: path.resolve(dataFile),
     agentDataDirectory: path.resolve(agentDataDirectory),
-    tenantId
-  };
+    tenantId,
+    storageEngine,
+    databaseFile
+  });
 }
 
 function restoreArchive({
   repoRoot, ownerDataRoot, dataFile, agentDataDirectory, tenantId,
-  archivePath, password
+  archivePath, password, storageEngine = 'json', databaseFile
 }) {
   assertRestorePlatformSupported();
-  const context = buildContext({ repoRoot, ownerDataRoot, dataFile, agentDataDirectory, tenantId });
+  const context = buildContext({
+    repoRoot, ownerDataRoot, dataFile, agentDataDirectory, tenantId,
+    storageEngine, databaseFile
+  });
   const parsed = parseArchive(archivePath, tenantId);
   const inspected = inspectRestoreTargets({ ...context });
   const identity = verifyOwnerPasswordReadOnly({ ownerDataRoot, password });
@@ -1099,7 +1187,7 @@ function restoreArchive({
       const before = target.existed
         ? readStageFile(path.join(directory, target.beforeFile), target.beforeSize, target.beforeSha256)
         : null;
-      assertTargetUnchanged(target, before, payload);
+      assertTargetUnchanged(context, target, before, payload);
       const progressIndex = TARGET_ORDER.indexOf(target.key);
       if (journal.version === 2) {
         const startedSequence = journal.sequence + 1;
@@ -1109,8 +1197,8 @@ function restoreArchive({
         };
         journal = writeJournal(context, { ...journal, progress });
       }
-      atomicTargetWrite(target, payload, restoreId, journal.sequence + 1);
-      const written = readOptionalRegularFile(target.path);
+      atomicTargetWrite(context, target, payload, restoreId, journal.sequence + 1);
+      const written = readTargetState(context, target);
       if (!written || sha256(written).toString('hex') !== target.payloadSha256) {
         fail('BACKUP_RESTORE_APPLY_VERIFY_FAILED', 'A restored target did not match its staged payload');
       }

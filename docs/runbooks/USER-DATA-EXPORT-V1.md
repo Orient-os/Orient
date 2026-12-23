@@ -1,14 +1,15 @@
 # ORIENT User Data Export v1
 
-**Status:** Export v1 is released. Restore v1 is being implemented separately in draft PR #436 and is not released until that PR is approved, fully validated, and merged. This archive is not a full installation backup.
+**Status:** Export v1 is released. Same-engine SQLite export support (issue #426) is pending approval and merge; until then SQLite export is unreleased. Restore v1 is documented in `USER-DATA-RESTORE-V1.md`. This archive is not a full installation or database backup.
 
 ## Supported environment
 
 - Linux only.
-- JSON persistence only (ORIENT_PERSISTENCE unset or json).
+- JSON persistence (ORIENT_PERSISTENCE unset or json) or SQLite persistence (ORIENT_PERSISTENCE=sqlite). Same-engine only: JSON archives come from JSON data and SQLite archives come from the SQLite database. Cross-engine export/restore is not supported.
 - Local filesystem roots only. <repoRoot>/data and ORIENT_DATA_DIR (or <repoRoot>/.orient-data) must be separate, non-overlapping directories on the same filesystem.
 - The ORIENT Runtime, standalone website server, and every other ORIENT writer must be stopped. The shared process lock enforces this for ORIENT processes that use the supported entrypoints; it cannot stop an external program that ignores the lock.
-- SQLite and PostgreSQL are rejected before filesystem access. There is no fallback or partial database export.
+- SQLite export reads the configured SQLite database file (default `config.agentDataDirectory/orient.db`) read-only and requires: a regular single-link file owned by the current user with private 0600 mode, no symbolic links in the path, no unresolved `-wal`, `-shm`, or `-journal` sidecars, schema version 2, and no active restore or memory-transaction journal. The database file is not modified or included in the archive.
+- PostgreSQL is rejected before filesystem access. There is no fallback or partial database export.
 
 ## Commands
 
@@ -36,6 +37,8 @@ The allowlist is fixed and versioned:
 
 Memory and audit are a required pair. Missing source files, invalid JSON, unknown ownership, missing ownership fields, or a tenant/scope mismatch reject the whole export. No records are silently filtered, normalized, defaulted, or partially exported.
 
+For SQLite, `memories.json` and `memory-audit.json` are built only from the `memories` and `memory_audit` table rows after validating the explicit `tenant_id`, `scope`, and stored payload ownership for every row. Any row whose column or payload tenant/scope does not match the configured tenant and personal scope rejects the whole export; rows are never filtered. All other SQLite tables, including executions, events, idempotency, checkpoints, workflows, approvals, and the schema ledger, are excluded from the payloads.
+
 Chat taskId values are retained as opaque historical references. They are not used to recreate or retry tasks. Runtime executions and events are not included. Export reads owner chat/profile only from the exact current ORIENT_DATA_DIR (or repository-root .orient-data default); it does not search CWD or discover/migrate files left behind by a previous data-root setting. Deployments that changed ORIENT_DATA_DIR must first identify the authoritative old root and configure it explicitly. Legacy-root migration remains unverified and is not silently attempted.
 
 ## Explicit exclusions
@@ -48,7 +51,8 @@ The archive does not include:
 - access audit, Runtime executions/events/idempotency/checkpoints/workflows/approvals;
 - memory transaction journals, locks, temporary files, maintenance locks, recovery claims, or quarantine evidence;
 - Project Doctor receipts, Project Builder workspaces, repository code, or orient.log;
-- SQLite databases/sidecars or PostgreSQL data.
+- SQLite database file or sidecars; archives contain only the four logical personal-data payloads, not a database snapshot. Cross-engine archives are out of scope.
+- PostgreSQL data.
 
 The target device's owner identity, password, sessions, and lockout key are not part of this personal-data archive. The owner identity bootstrap guide's full-identity recovery section is a separate future contract; it does not apply to this archive.
 
@@ -92,10 +96,12 @@ The lock protects cooperating ORIENT processes only; it is not an OS-wide lock a
 
 ## Refusal conditions
 
-Export refuses when the persistence engine/platform is unsupported, the configured owner data path is relative, the two data roots overlap or cross filesystems, the lock is occupied/stale/unverified, a memory transaction journal or write artifact remains, a source is missing/unsafe/oversized, ownership is not explicit, the schema is invalid, or a destination already exists.
+Export refuses when the persistence engine/platform is unsupported (including PostgreSQL), the configured owner data path is relative, the two data roots overlap or cross filesystems, the lock is occupied/stale/unverified, a memory transaction journal or write artifact remains, a source is missing/unsafe/oversized, ownership is not explicit, the schema is invalid, a SQLite database file is missing/unsafe/has unresolved sidecars or an unexpected schema, or a destination already exists.
+
+For SQLite, export also refuses if a restore journal or memory-transaction journal exists, so recovery must complete before exporting. Export never mutates the SQLite database to make it readable.
 
 Export never runs application bootstrap, never imports app.js or server.js, never constructs repositories, and never performs memory migration or transaction recovery.
 
 ## Restore boundary
 
-There is no restore command in this release. Do not manually unpack an archive over a live ORIENT data directory. Staged, journaled, owner-authenticated restore is a separate B2 deliverable.
+Restore is a separate command described in `USER-DATA-RESTORE-V1.md`. Do not manually unpack an archive over a live ORIENT data directory. Same-engine restore is supported for JSON and SQLite; cross-engine restore remains out of scope.

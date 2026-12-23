@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const MemoryTransactionCoordinator = require('../memory/memory-transaction-coordinator');
+const { inspectOrphanRestoreTemps } = require('./restore-orphan-temp');
 
 const MAX_JOURNAL_BYTES = MemoryTransactionCoordinator.MAX_JOURNAL_BYTES;
 
@@ -185,6 +186,7 @@ function inspectRecoveryJournals({ repoRoot, config, ownerDataRoot }) {
     ? inspectJournalFile(restoreJournalPath, restoreSnapshot)
     : { present: false, path: restoreJournalPath };
   const memory = readJournalMetadata(memoryJournalPath, memorySnapshot);
+  const orphanTemps = inspectOrphanRestoreTemps(config.agentDataDirectory);
   if (restorePresent && memoryPresent) {
     return {
       status: 'conflict',
@@ -195,18 +197,21 @@ function inspectRecoveryJournals({ repoRoot, config, ownerDataRoot }) {
           size: restoreSnapshot.size, mode: restoreSnapshot.mode & 0o7777 },
         memory
       },
+      orphanTemps,
       diagnostics: details
     };
   }
   return {
     status: restore.present ? 'restore-recovery-required' :
-      memory.present ? 'memory-recovery-required' : 'clear',
+      memory.present ? 'memory-recovery-required' :
+      orphanTemps.present ? 'restore-orphan-temp-recovery-required' : 'clear',
     conflict: false,
     paths,
     journals: {
       restore: restore.present ? { present: true, size: restore.stat.size, mode: restore.stat.mode & 0o7777 } : { present: false },
       memory
     },
+    orphanTemps,
     diagnostics: details
   };
 }
@@ -251,15 +256,33 @@ function runStartupRecoveryGate({
     : { present: false, path: memoryJournalPath };
 
   if (persistenceMode === 'sqlite') {
+    let restoredRecovery = false;
     if (restoreJournal.present) {
-      fail('BACKUP_STORAGE_ENGINE_UNSUPPORTED',
-        'A JSON restore journal cannot be recovered by the SQLite storage engine. No adapter was created.\n' + details);
+      const { recoverRestoreJournal } = require('./data-restore-service');
+      recoverRestoreJournal({
+        repoRoot,
+        ownerDataRoot,
+        dataFile: config.dataFile,
+        agentDataDirectory: config.agentDataDirectory,
+        tenantId: config.defaultTenantId,
+        storageEngine: 'sqlite',
+        databaseFile: config.databaseFile || path.join(config.agentDataDirectory, 'orient.db')
+      });
+      const remainingRestore = inspectJournalFile(restoreJournalPath);
+      if (remainingRestore.present) {
+        fail('BACKUP_RESTORE_RECOVERY_REQUIRED',
+          'Restore recovery did not remove the active SQLite restore journal; startup remains blocked.\n' + details);
+      }
+      restoredRecovery = true;
     }
     if (memoryJournal.present) {
       fail('BACKUP_SQLITE_JSON_JOURNAL_UNEXPECTED',
         'A JSON memory transaction journal exists while SQLite is selected. It was preserved and no JSON recovery was attempted.\n' + details);
     }
-    return { recovered: false, journal: null };
+    rejectOrphanJournalTemps(config.agentDataDirectory);
+    return restoredRecovery
+      ? { recovered: true, journal: 'restore-journal.json' }
+      : { recovered: false, journal: null };
   }
 
   if (persistenceMode !== 'json') {

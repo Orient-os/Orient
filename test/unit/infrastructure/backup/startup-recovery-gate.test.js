@@ -64,11 +64,11 @@ test('rejects a restore journal alone without deleting or modifying it', t => {
   assert.deepEqual(fs.readFileSync(state.restoreJournal), before);
 });
 
-test('rejects a restore journal under SQLite before any JSON recovery and preserves it', t => {
+test('rejects a corrupt restore journal under SQLite without deleting or modifying it', t => {
   const state = setup(t);
   fs.writeFileSync(state.restoreJournal, '{restore journal bytes}', { mode: 0o600 });
   const before = fs.readFileSync(state.restoreJournal);
-  assert.throws(() => run(state, 'sqlite'), { code: 'BACKUP_STORAGE_ENGINE_UNSUPPORTED' });
+  assert.throws(() => run(state, 'sqlite'), { code: 'BACKUP_RESTORE_JOURNAL_INVALID' });
   assert.deepEqual(fs.readFileSync(state.restoreJournal), before);
 });
 

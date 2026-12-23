@@ -243,8 +243,15 @@ function assertArchiveDestination({ repoRoot, ownerDataRoot, destination }) {
   return { target, parent };
 }
 
-function makeArchive({ repoRoot, ownerDataRoot, tenantId, appVersion, destination }) {
+function makeArchive({
+  repoRoot, ownerDataRoot, tenantId, appVersion, destination,
+  storageEngine = 'json', databaseFile
+}) {
   if (process.platform !== 'linux') fail('BACKUP_PLATFORM_UNSUPPORTED', 'User Data Export v1 is supported on Linux only');
+  if (!['json', 'sqlite'].includes(storageEngine)) {
+    fail('BACKUP_STORAGE_ENGINE_UNSUPPORTED',
+      'User Data Export v1 supports JSON and SQLite only. Current engine is ' + storageEngine);
+  }
   if (!path.isAbsolute(repoRoot) || !path.isAbsolute(ownerDataRoot)) {
     fail('BACKUP_DATA_ROOT_INVALID', 'Repository and owner data roots must be absolute paths');
   }
@@ -260,38 +267,62 @@ function makeArchive({ repoRoot, ownerDataRoot, tenantId, appVersion, destinatio
   assertSameFilesystem([dataRoot, ownerDataRoot]);
   const destinationInfo = assertArchiveDestination({ repoRoot, ownerDataRoot, destination });
 
-  const memoryPath = path.join(dataRoot, 'memories.json');
-  const auditPath = path.join(dataRoot, 'agent', 'memory-audit.json');
-  const journalPath = path.join(dataRoot, 'agent', 'memory-transaction-journal.json');
-  const agentDirectory = path.dirname(journalPath);
-  const memoryArtifacts = [
-    journalPath, journalPath + '.lock', journalPath + '.lock.recovery',
-    memoryPath + '.lock', memoryPath + '.init-lock'
-  ];
-  if (memoryArtifacts.some(pathEntryExists)) {
-    fail('MEMORY_RECOVERY_REQUIRED', 'A memory transaction journal or memory write lock exists; run normal ORIENT recovery, stop ORIENT, then retry');
-  }
-  const agentNames = fs.readdirSync(agentDirectory);
-  if (agentNames.some(name => name.startsWith('memory-transaction-journal.json.txn.'))) {
-    fail('MEMORY_RECOVERY_REQUIRED', 'A memory transaction temporary artifact exists; run normal ORIENT recovery, stop ORIENT, then retry');
-  }
-  const auditName = path.basename(auditPath);
-  const memoryName = path.basename(memoryPath);
-  if (agentNames.some(name => name === auditName + '.lock' ||
-      name.startsWith(auditName + '.') && name.endsWith('.tmp') ||
-      name.startsWith(auditName + '.txn.')) ||
-      fs.readdirSync(dataRoot).some(name =>
-        name.startsWith(memoryName + '.init.') || name.startsWith(memoryName + '.tmp.') ||
-        name.startsWith(memoryName + '.txn.'))) {
-    fail('BACKUP_SOURCE_BUSY', 'A memory or audit write lock/temporary file exists; stop and recover ORIENT before export');
-  }
+  const agentDirectory = path.join(dataRoot, 'agent');
+  let memoryBytes;
+  let auditBytes;
+  if (storageEngine === 'sqlite') {
+    if (pathEntryExists(path.join(agentDirectory, 'restore-journal.json'))) {
+      fail('BACKUP_RESTORE_RECOVERY_REQUIRED',
+        'A restore recovery journal exists; complete restore recovery before export');
+    }
+    if (pathEntryExists(path.join(agentDirectory, 'memory-transaction-journal.json'))) {
+      fail('BACKUP_SQLITE_JSON_JOURNAL_UNEXPECTED',
+        'A JSON memory transaction journal exists while SQLite is selected; recover it before export');
+    }
+    // Load node:sqlite only when SQLite export is actually selected.
+    const sqliteStore = require('./sqlite-backup-store');
+    const sqlitePath = sqliteStore.resolveDatabaseFile({
+      databaseFile, agentDataDirectory: agentDirectory
+    });
+    const sources = sqliteStore.readSqliteExportSources({
+      databaseFile: sqlitePath, tenantId,
+      maxEntryBytes: MAX_ENTRY_BYTES, maxTotalBytes: MAX_TOTAL_BYTES
+    });
+    memoryBytes = sources.memoryBytes;
+    auditBytes = sources.auditBytes;
+  } else {
+    const memoryPath = path.join(dataRoot, 'memories.json');
+    const auditPath = path.join(agentDirectory, 'memory-audit.json');
+    const journalPath = path.join(agentDirectory, 'memory-transaction-journal.json');
+    const memoryArtifacts = [
+      journalPath, journalPath + '.lock', journalPath + '.lock.recovery',
+      memoryPath + '.lock', memoryPath + '.init-lock'
+    ];
+    if (memoryArtifacts.some(pathEntryExists)) {
+      fail('MEMORY_RECOVERY_REQUIRED', 'A memory transaction journal or memory write lock exists; run normal ORIENT recovery, stop ORIENT, then retry');
+    }
+    const agentNames = fs.readdirSync(agentDirectory);
+    if (agentNames.some(name => name.startsWith('memory-transaction-journal.json.txn.'))) {
+      fail('MEMORY_RECOVERY_REQUIRED', 'A memory transaction temporary artifact exists; run normal ORIENT recovery, stop ORIENT, then retry');
+    }
+    const auditName = path.basename(auditPath);
+    const memoryName = path.basename(memoryPath);
+    if (agentNames.some(name => name === auditName + '.lock' ||
+        name.startsWith(auditName + '.') && name.endsWith('.tmp') ||
+        name.startsWith(auditName + '.txn.')) ||
+        fs.readdirSync(dataRoot).some(name =>
+          name.startsWith(memoryName + '.init.') || name.startsWith(memoryName + '.tmp.') ||
+          name.startsWith(memoryName + '.txn.'))) {
+      fail('BACKUP_SOURCE_BUSY', 'A memory or audit write lock/temporary file exists; stop and recover ORIENT before export');
+    }
 
-  const memoryBytes = readRegularFile(memoryPath);
-  const auditBytes = readRegularFile(auditPath);
-  const memories = parseJsonArray(memoryBytes, 'memories.json');
-  const audit = parseJsonArray(auditBytes, 'memory-audit.json');
-  validateOwnedRecords(memories, tenantId, 'memories.json');
-  validateOwnedRecords(audit, tenantId, 'memory-audit.json');
+    memoryBytes = readRegularFile(memoryPath);
+    auditBytes = readRegularFile(auditPath);
+    const memories = parseJsonArray(memoryBytes, 'memories.json');
+    const audit = parseJsonArray(auditBytes, 'memory-audit.json');
+    validateOwnedRecords(memories, tenantId, 'memories.json');
+    validateOwnedRecords(audit, tenantId, 'memory-audit.json');
+  }
 
   const profilePath = path.join(ownerDataRoot, 'owner-work-profile.json');
   const chatPath = path.join(ownerDataRoot, 'owner-chat-conversation.json');

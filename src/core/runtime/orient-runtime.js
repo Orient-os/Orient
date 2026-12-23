@@ -1,4 +1,5 @@
 const version = require('../version');
+const AppError = require('../errors/AppError');
 const PersistenceCapabilityError = require('../persistence/contracts/persistence-capability-errors');
 const { PERSISTENCE_CONTRACT_VERSION, CORE_GUARANTEES } = require('../persistence/contracts/persistence-capability.constants');
 const { isTrustedPersistenceContract } = require('../persistence/contracts/persistence-capability-validator');
@@ -25,6 +26,7 @@ const AgentExecutionCoordinator = require('./agent-execution-coordinator');
 const ExecutionRecoveryCoordinator = require('./execution-recovery-coordinator');
 const RequestExecutionCoordinator = require('./request-execution-coordinator');
 const RuntimeInfrastructureCoordinator = require('./runtime-infrastructure-coordinator');
+const { runApprovedApprovalResumes, isRecoveryBlocked } = require('./approved-approval-recovery');
 
 function assertConcretePersistenceContract(persistence, capabilities, phase) {
   if (!persistence || typeof persistence.health !== 'function') return;
@@ -49,6 +51,8 @@ function assertConcretePersistenceContract(persistence, capabilities, phase) {
     });
   }
 }
+
+const projectAuditProjection = require('./project-audit-summary');
 
 class OrientRuntime {
   #credentialVault = null;
@@ -162,6 +166,10 @@ class OrientRuntime {
     this.startFailure = null;
     this.shutdownPromise = null;
     this.persistenceCapabilities = persistenceCapabilities;
+    this.approvalRecoveryEnabled = !persistenceCapabilities || (
+      persistenceCapabilities.capabilities?.['approval.durable']?.enabled === true &&
+      persistenceCapabilities.capabilities?.['execution.resumeLease']?.enabled === true
+    );
 
     this.tenantId = tenantId || 'local';
     this.userId = userId || 'local';
@@ -259,7 +267,8 @@ class OrientRuntime {
     this.agentExecutionCoordinator = new AgentExecutionCoordinator({
       agentOrchestrator: this.agentOrchestrator,
       agentLoop: this.agentLoop,
-      checkpoint: (context, mode, reason, persistencePrincipal) => this.checkpoint(context, mode, reason, persistencePrincipal),
+      checkpoint: (context, mode, reason, persistencePrincipal, approvalConsumption) =>
+        this.checkpoint(context, mode, reason, persistencePrincipal, approvalConsumption),
       planExecutionGate: this.planExecutionGate,
       validateReplannedPlan: (nextPlan, previousFingerprint) => this.validateReplannedPlan(nextPlan, previousFingerprint)
     });
@@ -333,6 +342,10 @@ class OrientRuntime {
 
         phase = 'infrastructure';
         const result = await this.infrastructureCoordinator.start();
+        if (this.lifecycleState !== 'STOPPING') {
+          phase = 'approval-recovery';
+          await runApprovedApprovalResumes(this);
+        }
         if (this.lifecycleState === 'STOPPING') {
           throw Object.assign(new Error('Runtime startup completed after shutdown began'), {
             code: 'RUNTIME_STOPPING',
@@ -374,8 +387,8 @@ class OrientRuntime {
     return this.persistenceCoordinator.persistExecution(context, mode, persistencePrincipal);
   }
 
-  async checkpoint(context, mode = 'update', reason = 'runtime_checkpoint', persistencePrincipal = null) {
-    return this.persistenceCoordinator.checkpoint(context, mode, reason, persistencePrincipal);
+  async checkpoint(context, mode = 'update', reason = 'runtime_checkpoint', persistencePrincipal = null, approvalConsumption = null) {
+    return this.persistenceCoordinator.checkpoint(context, mode, reason, persistencePrincipal, approvalConsumption);
   }
 
   planFingerprint(plan) {
@@ -512,6 +525,17 @@ class OrientRuntime {
   async resume(executionId, options = {}, ownerSessionContext = null, persistencePrincipal = null) {
     this.assertReady('resume');
     this.requirePersistenceCapability('execution.resumeLease');
+    if (persistencePrincipal) {
+      const execution = await this.persistence?.executions?.findById?.(executionId, {
+        tenantId: this.tenantId, persistencePrincipal
+      });
+      const workflow = await this.workflowExecutionCoordinator.findApprovalBlockedWorkflow(executionId, persistencePrincipal);
+      if (isRecoveryBlocked(execution) || isRecoveryBlocked(workflow)) {
+        throw Object.assign(new Error('Execution is durably blocked from approval recovery'), {
+          code: 'APPROVAL_RECOVERY_BLOCKED'
+        });
+      }
+    }
     try {
       const result = await this.requestExecutionCoordinator.resume(executionId, {
         ...options,
@@ -681,6 +705,17 @@ class OrientRuntime {
     };
   }
 
+  async getDecisionForExecution({ approvalId, executionId, persistencePrincipal }) {
+    this.assertReady('getDecisionForExecution');
+    this.requirePersistenceCapability('approval.durable');
+    if (!this.approvalService?.getDecisionForExecution) {
+      throw new AppError('Durable approval service is required', 503, 'APPROVAL_SERVICE_REQUIRED');
+    }
+    return this.approvalService.getDecisionForExecution({
+      approvalId, executionId, tenantId: this.tenantId, persistencePrincipal
+    });
+  }
+
   async decideApproval(options = {}) {
     this.assertReady('decideApproval');
     this.requirePersistenceCapability('approval.durable');
@@ -759,7 +794,7 @@ class OrientRuntime {
     return events.slice(-boundedLimit);
   }
 
-  async getExecutionStatus(executionId, { persistencePrincipal = null } = {}) {
+  async getExecutionStatus(executionId, { persistencePrincipal = null, includeProjectAuditSummary = false } = {}) {
     if (!this.persistence?.executions?.findById) {
       throw Object.assign(new Error('Durable execution storage is required for status'), {
         code: 'EXECUTION_STORAGE_REQUIRED'
@@ -783,7 +818,10 @@ class OrientRuntime {
       });
     }
 
+    const auditProjection = includeProjectAuditSummary && persistencePrincipal
+      ? projectAuditProjection(execution) : null;
     return {
+      ...(auditProjection || {}),
       executionId: execution.executionId,
       requestId: execution.requestId,
       goalId: execution.goalId,

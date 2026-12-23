@@ -1,6 +1,7 @@
 'use strict';
 
 const AppError = require('../errors/AppError');
+const logger = require('../logging/logger');
 
 const issuedPrincipals = new WeakSet();
 
@@ -115,7 +116,21 @@ function resolveRecordUserId(record, paths = [['userId'], ['metadata', 'userId']
 
 function assertRecordBelongsToPrincipal(record, persistencePrincipal, options = {}) {
   const principal = assertUserPersistencePrincipal(persistencePrincipal);
-  const userId = resolveRecordUserId(record, options.paths);
+  let userId;
+  try {
+    userId = resolveRecordUserId(record, options.paths);
+  } catch (error) {
+    if (error.code === 'PERSISTENCE_IDENTITY_CONFLICT' && options.skipConflictingIdentity && !options.forWrite) {
+      const recordType = options.recordType;
+      const id = recordType === 'execution' ? record.executionId ?? record.id : record.id;
+      const recordId = typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id) ? id : null;
+      const diagnostic = { recordType, recordId, code: error.code };
+      logger.warn('Excluded record with conflicting persistence identity', diagnostic);
+      options.onIdentityConflict?.(diagnostic);
+      return false;
+    }
+    throw error;
+  }
   if (!userId) {
     if (options.allowUnowned === true) return null;
     if (options.forWrite === true) {

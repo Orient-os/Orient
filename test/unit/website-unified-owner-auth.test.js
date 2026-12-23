@@ -95,5 +95,5 @@ test('the common sign-in endpoint authenticates the canonical owner email and ke
 
   const legacyOwnerPage = await fetch(base + '/dashboard.html', { headers: { cookie: rotatedCookie }, redirect: 'manual' });
   assert.equal(legacyOwnerPage.status, 200);
-  assert.match(await legacyOwnerPage.text(), /لوحة تحكم المالك/);
+  assert.match(await legacyOwnerPage.text(), /لوحة تحكم الإدارة/);
 });

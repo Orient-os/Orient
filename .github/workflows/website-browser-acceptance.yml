@@ -77,7 +77,7 @@ jobs:
           fi
 
           export ORIENT_BASE_URL="http://127.0.0.1:8080"
-          node --test --test-timeout=60000 test/browser/owner-dashboard.browser.test.js test/browser/website-brand.browser.test.js
+          node --test --test-concurrency=1 --test-timeout=60000 test/browser/website-owner-screenshots.browser.test.js test/browser/owner-dashboard.browser.test.js test/browser/website-brand.browser.test.js
 
       - name: Publish mobile website brand screenshots
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

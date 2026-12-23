@@ -54,7 +54,7 @@ function terminalConflict(currentStatus, requestedStatus) {
 }
 
 class ExecutionRepository {
-  constructor(filePath, { lockTimeoutMs = 30_000 } = {}) {
+  constructor(filePath, { lockTimeoutMs = 30_000, onIdentityConflict = null } = {}) {
     if (!filePath) {
       throw new TypeError('filePath is required');
     }
@@ -63,6 +63,7 @@ class ExecutionRepository {
     }
 
     this.lockTimeoutMs = lockTimeoutMs;
+    this.onIdentityConflict = onIdentityConflict;
     this.filePath = filePath;
     this.lockPath = `${filePath}.lock`;
     this.ensureStorage();
@@ -294,11 +295,15 @@ class ExecutionRepository {
     assertUserPersistencePrincipal(principal);
     return this.readRaw()
       .filter(execution => {
-        const owner = assertRecordBelongsToPrincipal(execution, principal, { allowUnowned: includeUnowned });
+        if (execution.tenantId && execution.metadata?.tenantId && execution.tenantId !== execution.metadata.tenantId) return false;
+        const owner = assertRecordBelongsToPrincipal(execution, principal, {
+          allowUnowned: includeUnowned, skipConflictingIdentity: !includeUnowned,
+          recordType: 'execution', onIdentityConflict: this.onIdentityConflict
+        });
         return owner === principal.userId || (includeUnowned && owner === null);
       })
       .map(execution => this.normalize(execution))
-      .filter(execution => !tenantId || execution.metadata?.tenantId === tenantId || (tenantId === 'local' && !execution.metadata?.tenantId));
+      .filter(execution => !tenantId || (execution.tenantId ?? 'local') === tenantId);
   }
 
   findById(executionId, options = {}) {

@@ -18,83 +18,127 @@
 > **Project status:** Pre-release · Active engineering · Local-first.
 >
 > ORIENT is not a hosted SaaS, a production-ready enterprise service, or a finished cross-device personal assistant. The repository describes the implementation that exists today; passing tests prove only the scenarios they exercise.
+>
+> **Public landing page:** [ORIENT on GitHub Pages](https://orient-os.github.io/Orient). Open the local app to use the Runtime.
+>
+> **Workbench preview:** [15-second recording](website-public/assets/workbench-recording.mp4) · [Workbench audit screenshot](website-public/assets/workbench-audit.webp)
+>
+> ![ORIENT Workbench audit preview](website-public/assets/workbench-audit.webp)
 
-## What ORIENT is
+## Quick start
 
-ORIENT is a local-first personal AI runtime and set of clients. Its central design rule is that clients do not independently execute privileged work: planning, capability checks, authorization, approvals, tool execution, persistence, events, and recovery are coordinated through one canonical Runtime.
+### Requirements
 
-The repository currently contains:
+- Node.js **>=22**
+- npm
+- PostgreSQL for the full test suite or when using PostgreSQL persistence
+- Ollama only if you choose the optional local model provider
 
-- A Node.js Runtime with agent orchestration, planning, tool registration, capability governance, authorization, approvals, execution state, and recovery coordination.
-- A local HTTP application with a bilingual public landing page, authentication/account pages, owner console, chat, task workbench, memory interface, and execution dashboard.
-- JSON, SQLite, and PostgreSQL persistence adapters, with optional persistence capabilities validated against adapter contracts.
-- A command-line client for owner-authenticated task operations.
-- An Android companion application for connecting to the ORIENT service running on the **same Android device**, submitting tasks, viewing task/execution data, and using limited local phone tools.
-- Automated unit, architecture, integration, browser, Android, static-safety, CodeQL, and secret-scanning workflows.
+### Install and check syntax
 
-## Current implementation at a glance
+~~~bash
+git clone https://github.com/Orient-os/Orient.git
+cd Orient
+npm ci
+npm run check:syntax
+~~~
 
-| Area | Present in the repository | Important boundary |
+Before running the full `npm test` suite, follow [Tests and CI](#tests-and-ci) to set up PostgreSQL, Playwright and Chromium, the local test server, and the Linux sandbox.
+
+### First local run
+
+The first owner setup requires a unique bootstrap password of at least 16 characters. Keep it private and do not commit it. First startup rejects the old 10-digit bootstrap password. Update deployment scripts to generate a non-common secret of at least 16 characters. New owner passwords must be at least 16 characters. New user passwords must be at least 15 characters. Both must pass the bundled common-password list. Spaces and pasted input are accepted, and the policy is applied on creation and change. Existing passwords remain valid for sign-in.
+
+Linux, macOS, or Termux:
+
+~~~bash
+export ORIENT_OWNER_BOOTSTRAP_PASSWORD='replace-with-a-unique-local-password'
+npm start
+~~~
+
+Windows PowerShell:
+
+~~~powershell
+$env:ORIENT_OWNER_BOOTSTRAP_PASSWORD = 'replace-with-a-unique-local-password'
+npm start
+~~~
+
+Open these addresses in the same browser:
+
+- Local app landing page: http://127.0.0.1:8080/
+- Owner sign-in: http://127.0.0.1:8080/auth?mode=owner
+- Owner console: http://127.0.0.1:8080/owner
+- Dashboard: http://127.0.0.1:8080/dashboard
+- Task workbench: http://127.0.0.1:8080/workbench
+- Owner chat: http://127.0.0.1:8080/chat
+- Memory: http://127.0.0.1:8080/memory
+
+Sign in as the owner and complete the mandatory first-run password rotation before using owner Runtime operations. The owner password is not generated or logged automatically.
+
+For isolated website-only testing, **npm run start:website-standalone** starts **server.js** without the canonical Runtime task routes. It is not the integrated application.
+
+### Configuration
+
+Common configuration variables read by the current code include:
+
+| Variable | Purpose | Default / behavior |
 |---|---|---|
-| Runtime and agents | Canonical runtime, agent registry/orchestrator, planning, validation, execution coordination, observation, recovery | A component existing in source does not prove every end-to-end workflow |
-| Tool governance | Capability registry/policy, authorization checks, risk-aware approval service | High-risk actions remain subject to runtime authorization and owner approval |
-| Project audit and changes | Project discovery, read-only audit, change proposals, bounded workspace operations, verification and operation receipts | Writes are separate from audit/proposal and require the applicable policy/approval gates |
-| Memory | Memory services, access policy, audit records, JSON/SQLite/PostgreSQL-backed paths | Retrieval quality, deletion, corruption recovery, and every lifecycle case are not all proven end to end |
-| Web interfaces | Landing page, auth/account, owner console, chat, workbench, memory, dashboard | Local development interface; not a public hosted deployment |
-| Persistence | JSON default; SQLite and PostgreSQL adapters | Optional guarantees are opt-in and adapter/profile-specific |
-| Model planning | Deterministic default planner; optional local Ollama provider and model router | Ollama availability and model quality depend on the local installation |
-| Android | Kotlin/Jetpack Compose companion, owner session, task operations, local contact lookup and dialer handoff | Not a background phone agent; no automatic call detection or call recording |
-| Operations | CLI, CI workflows, integration evidence, local runbooks | No supported non-developer installer, backup/restore workflow, or production deployment lifecycle yet |
+| PORT | HTTP port | 8080 |
+| HOST | HTTP bind host | 127.0.0.1; only loopback hosts are accepted |
+| ORIENT_PERSISTENCE | Persistence adapter | json |
+| ORIENT_PERSISTENCE_PROFILE | Persistence profile | local, or postgres when PostgreSQL mode is selected |
+| ORIENT_PERSISTENCE_CAPABILITIES | Required optional persistence capabilities | Empty; optional capabilities remain disabled |
+| ORIENT_DATABASE_URL | PostgreSQL connection URL | Required for PostgreSQL mode; DATABASE_URL is accepted as fallback |
+| ORIENT_DATABASE_POOL_MAX | PostgreSQL pool maximum | 10 |
+| ORIENT_MODEL_PROVIDER | Model provider | none |
+| ORIENT_OLLAMA_BASE_URL | Local Ollama endpoint | http://127.0.0.1:11434 |
+| ORIENT_OLLAMA_MODEL | Ollama model name | llama3.2:3b |
+| ORIENT_OLLAMA_TIMEOUT_MS | Ollama request timeout | 60000 |
+| ORIENT_OWNER_BOOTSTRAP_PASSWORD | First-run owner bootstrap secret | Required only when initializing a new owner identity; minimum 16 characters |
 
-Product intent and staged goals are described in [the product contract](docs/product/ORIENT-PRODUCT-CONTRACT.md). Treat roadmap documents as direction, not evidence that a capability has shipped; verify current behavior against implementation and tests.
+Additional runtime limits and persistence tuning options are defined in [src/core/config/index.js](src/core/config/index.js). Never commit secrets or real database credentials.
+
+## Overview
+
+ORIENT is a local-first personal AI Runtime and Personal OS project, currently in pre-release development.
+
+- **Landing-page preview:** illustrative/sample content only; it does not start a Runtime server or load an AI model.
+- **Runtime:** runs locally on the user's own device; the public landing page does not host or start it.
+- **Local app:** provides owner, chat, workbench, execution dashboard, memory, and account interfaces when the Runtime is started locally.
+- **Governance:** authorization and owner approval remain enforced by the Runtime, not by hiding browser controls.
+- **Models:** deterministic planning is available without a paid model API; local Ollama is optional.
+- **Status:** active engineering, not a hosted SaaS or production-ready enterprise service.
+
+See the [product contract](docs/product/ORIENT-PRODUCT-CONTRACT.md), [architecture documentation](docs/architecture/), and [security threat model](docs/security/THREAT-MODEL.md) for design details and current boundaries.
 
 ## Architecture
 
-The main application composition is in **app.js**. The major responsibilities are separated as follows:
-
-1. **Interfaces** accept local HTTP, browser, and CLI requests.
-2. **Application services** coordinate memory, planning, and agent/task use cases.
-3. **Canonical Runtime** coordinates request execution, agent invocation, workflow execution, persistence, shutdown, and recovery.
-4. **Governance services** validate plans, resolve registered tools/capabilities, enforce policy and authorization, and validate owner approvals.
-5. **Infrastructure adapters** provide persistence, model-provider access, local workspace operations, and event storage.
-6. **Clients** display server-owned state; they do not become a second privileged execution engine.
-
-A typical governed task follows this path:
-
-~~~text
-Client → HTTP/CLI adapter → Runtime → plan validation
-       → capability/policy authorization → approval when required
-       → tool execution → persisted state/events → observed result
-~~~
-
-An HTTP success response means the request was accepted or a response was returned; it does not by itself prove that a downstream action completed successfully.
-
-### Project audit and changes
-
-The Project Builder path includes project discovery, audit results, proposal generation/validation, implementation planning, build-policy gates, workspace modification, command execution, verification, and operation receipts. Read-only audit and proposal are distinct from execution. Project-controlled commands are not automatically trusted, and test execution is not silently enabled by a proposed write.
-
-On supported Linux CI hosts, workspace command execution is tested with OS isolation and resource controls (Bubblewrap, AppArmor, and systemd/cgroup controls). These checks do not establish protection against kernel escapes or prove equivalent OS isolation on every developer device.
+Detailed architecture, governance boundaries, and project-change controls are maintained in the [architecture documentation](docs/architecture/), [product contract](docs/product/ORIENT-PRODUCT-CONTRACT.md), and [threat model](docs/security/THREAT-MODEL.md). The README intentionally keeps this overview short; consult those documents and the implementation for exact contracts.
 
 ## Web application
 
-Start the integrated local application with **npm start** or **npm run start:web**. The default listener is **127.0.0.1:8080**.
+The public landing page is published at [https://orient-os.github.io/Orient](https://orient-os.github.io/Orient) through GitHub Pages. Its preview uses sample content.
+
+The Runtime-backed web application is a separate local service. Start it on the user's device with the Quick start instructions above; its default listener is **127.0.0.1:8080**.
+
+Phase A browser pairing requires a project-owned HTTPS domain and an already-running local Runtime configured with that exact origin. The shared `github.io` domain is rejected by the Runtime. Phase A covers pairing, connection status, and session revocation. Use the local app for chat, tasks, approvals, and memory. See the [browser pairing guide](https://github.com/Orient-os/Orient/blob/main/docs/architecture/BROWSER-RUNTIME-PAIRING-PHASE-A.md) for setup and browser requirements.
 
 | Path | Purpose | Access boundary |
 |---|---|---|
-| / | English/Arabic public landing page with RTL support | Public local page |
-| /auth | Sign-in and account registration | Public entry point |
+| / | Local app landing page served from `website/index.html` | Public entry point on the local service |
+| /auth | Sign-in and account registration | Public entry point on the local service |
 | /account | Account and required first-run password-change flow | Authenticated account flow |
-| /owner | Owner console | Owner session required |
+| /owner | Owner console, owner metrics, action audit, provider settings and approvals | Owner session required |
 | /chat | Owner chat interface backed by the Runtime | Owner session required |
 | /workbench | Task workbench backed by the versioned Runtime task API | Owner session required |
-| /dashboard | Execution dashboard, history, event stream, approvals, cancellation and resume controls | Local HTTP interface; consequential actions are still checked by Runtime policy |
+| /dashboard | Execution dashboard: execution history, events, approvals, cancellation and resume | Separate from owner metrics; Runtime policy still governs consequential actions |
 | /memory | Local memory interface | Served by the local application |
 
-The landing page source is [website/index.html](website/index.html). Its shared brand mark is [website/assets/orient-logo.svg](website/assets/orient-logo.svg). The website source supports English and Arabic presentation; no public deployment URL is claimed.
+The published landing page is built from [website-public/](website-public/) by [website-public/build.cjs](website-public/build.cjs). The [Public Pages workflow](.github/workflows/public-pages.yml) builds, verifies, and deploys the static artifact.
 
-The dashboard reads tenant-scoped execution summaries and events, uses a bounded Server-Sent Events replay window, and exposes explicit approval and cooperative cancellation actions. It has a CSS fallback when WebGL is unavailable. See [the dashboard and control-plane contract](docs/operations/DASHBOARD-CONTROL-PLANE.md).
+### Owner metrics are not the execution dashboard
 
-The workbench submits tasks through the canonical Runtime API. Selecting a preset only fills the form; it does not submit or execute a task. Read-only audit, proposal-only analysis, and owner-approved project changes are separate paths. See [the task workbench guide](docs/operations/TASK-WORKBENCH.md).
+The owner metrics panel is part of **/owner**, not **/dashboard**. It reports aggregate account counts from the account registry, authentication success/failure counts from the authentication activity log, and server errors as a separate count. Each metric has its own stated time window. It does not read executions, tasks, memory, or user devices, and it does not expose account names, email addresses, or account-level details. See [PR #470](https://github.com/Orient-os/Orient/pull/470).
 
 ## Runtime and HTTP task interface
 
@@ -113,6 +157,8 @@ The current HTTP surface includes:
 The owner console also provides owner-scoped chat, profile, audit, approval, execution resume, and cancellation operations. Authentication and authorization are enforced at the server/runtime boundary; hiding a browser control is not an authorization mechanism.
 
 API details and limits can evolve with the implementation. Use the route handlers and tests as the source of truth for exact request/response schemas.
+
+A successful HTTP response means the request was accepted or a response was returned; it does not by itself prove that a downstream action completed successfully. Project audit and proposal are separate from writes: project-controlled commands remain untrusted, and a proposed write does not silently enable test execution. On supported Linux CI hosts, workspace commands are tested with Bubblewrap, AppArmor, and systemd/cgroup controls; this does not prove protection against kernel escapes or equivalent isolation on every developer device.
 
 ## Persistence
 
@@ -150,78 +196,6 @@ An optional local Ollama provider is available in the code. Its default configur
 
 The Ollama adapter rejects non-loopback base URLs. Install and run Ollama separately if you choose to use it; it is not an npm dependency and is not bundled with ORIENT. Model output remains untrusted input and is subject to Runtime plan validation and tool authorization.
 
-## Quick start
-
-### Requirements
-
-- Node.js **>=22**
-- npm
-- PostgreSQL only if you choose PostgreSQL persistence
-- Ollama only if you choose the optional local model provider
-
-### Install and test
-
-~~~bash
-git clone https://github.com/Orient-os/Orient.git
-cd Orient
-npm ci
-npm test
-npm run check:syntax
-~~~
-
-### First local run
-
-The first owner setup requires a unique bootstrap password of at least 15 characters. Keep it private and do not commit it. First startup rejects the old 10-digit bootstrap password. Update deployment scripts to generate a non-common secret of at least 15 characters. New owner and user passwords must be at least 15 characters and must pass the bundled common-password list. Spaces and pasted input are accepted, and the policy is applied on creation and change. Existing passwords remain valid for sign-in.
-
-Linux, macOS, or Termux:
-
-~~~bash
-export ORIENT_OWNER_BOOTSTRAP_PASSWORD='replace-with-a-unique-local-password'
-npm start
-~~~
-
-Windows PowerShell:
-
-~~~powershell
-$env:ORIENT_OWNER_BOOTSTRAP_PASSWORD = 'replace-with-a-unique-local-password'
-npm start
-~~~
-
-Open these addresses in the same browser:
-
-- Landing page: http://127.0.0.1:8080/
-- Owner sign-in: http://127.0.0.1:8080/auth?mode=owner
-- Owner console: http://127.0.0.1:8080/owner
-- Dashboard: http://127.0.0.1:8080/dashboard
-- Task workbench: http://127.0.0.1:8080/workbench
-- Owner chat: http://127.0.0.1:8080/chat
-- Memory: http://127.0.0.1:8080/memory
-
-Sign in as the owner and complete the mandatory first-run password rotation before using owner Runtime operations. The owner password is not generated or logged automatically.
-
-For isolated website-only testing, **npm run start:website-standalone** starts **server.js** without the canonical Runtime task routes. It is not the integrated application.
-
-### Configuration
-
-Common configuration variables read by the current code include:
-
-| Variable | Purpose | Default / behavior |
-|---|---|---|
-| PORT | HTTP port | 8080 |
-| HOST | HTTP bind host | 127.0.0.1; only loopback hosts are accepted |
-| ORIENT_PERSISTENCE | Persistence adapter | json |
-| ORIENT_PERSISTENCE_PROFILE | Persistence profile | local, or postgres when PostgreSQL mode is selected |
-| ORIENT_PERSISTENCE_CAPABILITIES | Required optional persistence capabilities | Empty; optional capabilities remain disabled |
-| ORIENT_DATABASE_URL | PostgreSQL connection URL | Required for PostgreSQL mode; DATABASE_URL is accepted as fallback |
-| ORIENT_DATABASE_POOL_MAX | PostgreSQL pool maximum | 10 |
-| ORIENT_MODEL_PROVIDER | Model provider | none |
-| ORIENT_OLLAMA_BASE_URL | Local Ollama endpoint | http://127.0.0.1:11434 |
-| ORIENT_OLLAMA_MODEL | Ollama model name | llama3.2:3b |
-| ORIENT_OLLAMA_TIMEOUT_MS | Ollama request timeout | 60000 |
-| ORIENT_OWNER_BOOTSTRAP_PASSWORD | First-run owner bootstrap secret | Required only when initializing a new owner identity; minimum 15 characters |
-
-Additional runtime limits and persistence tuning options are defined in [src/core/config/index.js](src/core/config/index.js). Never commit secrets or real database credentials.
-
 ## CLI
 
 The **orient** CLI is a thin authenticated client of the existing Runtime API; it is not a second task engine. The [agent action audit guide](docs/security/AGENT-ACTION-AUDIT.md) describes owner access, verification, export and retention.
@@ -231,8 +205,17 @@ npm run orient -- --help
 npm run orient -- login
 npm run orient -- tasks list
 npm run orient -- task show TASK_ID
-npm run orient -- task create "Prepare a plan for my next workday"
+npm run orient -- task create "audit this project"
 npm run orient -- logout
+~~~
+
+For the append-only agent action ledger, use **orient-action-audit** to verify, export, or create/verify an external checkpoint. The ledger records action metadata and outcomes, not raw task or file contents. See the [agent action audit guide](docs/security/AGENT-ACTION-AUDIT.md) and [PR #481](https://github.com/Orient-os/Orient/pull/481).
+
+~~~bash
+npm run --silent orient-action-audit -- verify
+npm run --silent orient-action-audit -- export > /protected/archive/agent-actions.jsonl
+npm run --silent orient-action-audit -- checkpoint > /protected/archive/agent-actions-checkpoint.json
+npm run --silent orient-action-audit -- verify --checkpoint /protected/archive/agent-actions-checkpoint.json
 ~~~
 
 The CLI uses **ORIENT_URL** to select the server origin (default **http://127.0.0.1:8080**). It stores an expiring owner session and CSRF token in **~/.orient/cli-session.json** with restrictive file permissions. Treat this file as a credential. Remote origins require HTTPS; plain HTTP is accepted only for loopback development.
@@ -287,18 +270,19 @@ The current implementation and test evidence should be evaluated capability by c
 
 ## Tests and CI
 
-Run the local Node checks:
+The full `npm test` suite runs unit, integration, and browser tests. It needs the environment configured by the **Full Repository Test Suite** job in [Strict CI](.github/workflows/strict-ci.yml). That job uses Node 24 on Ubuntu 24.04 with PostgreSQL 17.
 
-~~~bash
-npm ci
-npm test
-npm run check:syntax
-~~~
+1. Run `npm ci`, then install the pinned browser dependencies with `npm install --no-save --package-lock=false --ignore-scripts --no-audit --no-fund playwright@1.55.0` and `npx playwright install --with-deps chromium`.
+2. Start PostgreSQL and export `DATABASE_URL` pointing to a disposable test database. The integration tests write to it even when the Runtime test server uses JSON. The separate role-provisioning checks also require `ORIENT_RUN_ROLE_PROVISIONING_INTEGRATION=1`; follow the dedicated CI job for those checks.
+3. Set up Bubblewrap (`bwrap`), the AppArmor profile, and a working systemd user session with cgroup v2 CPU, memory, and PID controllers. Strict CI shows the package installation, profile configuration, and quota check used by the sandbox tests.
+4. Start `node app.js` with `HOST=127.0.0.1`, `PORT=8080`, and `ORIENT_PERSISTENCE=json`. Export `ORIENT_DATA_DIR` pointing to a fresh temporary directory and `ORIENT_OWNER_BOOTSTRAP_PASSWORD` containing a newly generated test password of at least 15 characters. The browser test rotates that password, so use a fresh test server and data directory for each run.
+5. Confirm that `http://127.0.0.1:8080/auth` responds successfully. From a shell with the same test environment, including the bootstrap password and data directory, run `ORIENT_BASE_URL=http://127.0.0.1:8080 npm test`. Stop the test server and remove its temporary data directory afterward.
 
 The repository's GitHub workflows currently include:
 
 - **Strict CI:** Node 22/24 unit and architecture tests, static safety checks, PostgreSQL integration, full repository suite, and Android unit tests/debug APK.
-- **Website Browser Acceptance:** Chromium checks for owner first-run/authentication flows and English/Arabic mobile website branding.
+- **Website Browser Acceptance:** runs Playwright/Chromium checks for owner first-run/authentication flows and English/Arabic mobile website branding.
+- **Public Pages:** builds the public site from `website-public/`, checks links, localization, and public-only output, and publishes the verified artifact from `main`.
 - **CodeQL:** static code analysis.
 - **Secret Scanning:** Gitleaks-based secret detection.
 - **SonarCloud PR diagnostics:** pull-request diagnostic reporting.
@@ -318,9 +302,10 @@ CI results are tied to the exact commit SHA. A green run on an earlier commit do
 | src/domain/ | Domain model and business rules |
 | src/infrastructure/persistence/ | JSON, SQLite, PostgreSQL adapters and contracts |
 | src/infrastructure/model/ | Model-provider implementations |
-| src/interfaces/http/ | Runtime HTTP server, routes, dashboard, chat and workbench interfaces |
+| src/interfaces/http/ | Runtime HTTP server, routes, dashboard, chat, workbench, and memory interface at `/memory` |
 | bin/orient.js | Runtime CLI |
-| website/ | Public landing page, account pages, assets and shared brand mark |
+| website/ | Local web app pages and assets, including `website/index.html` served at `/` |
+| website-public/ | GitHub Pages source, build script, and public assets |
 | android/ | Kotlin/Compose Android companion |
 | test/unit/ | Unit and architecture tests |
 | test/integration/ | Runtime, persistence, HTTP, authorization, recovery and Project Builder proofs |
@@ -342,6 +327,14 @@ CI results are tied to the exact commit SHA. A green run on an earlier commit do
 - [Security policy](SECURITY.md)
 - [Contribution guide](CONTRIBUTING.md)
 - [Engineering constitution](AGENT.md)
+
+## User data deletion
+
+ORIENT has an owner-approved user-data deletion path with interruption recovery and explicit resume/abort handling. Apply, resume, and abort are **Linux-only**. The operation performs **logical deletion**, not secure media erasure; backups, replication archives, external systems, user-created workspace files, and residual storage blocks are outside its verified scope. Review the [user data deletion guide](docs/security/USER-DATA-DELETION.md) and [PR #484](https://github.com/Orient-os/Orient/pull/484) before use. The guide's remaining reclamation and scope limitations still apply.
+
+## Contact
+
+Use [GitHub Issues](https://github.com/Orient-os/Orient/issues) for public project questions and bug reports. Follow [SECURITY.md](SECURITY.md) to report a vulnerability privately.
 
 ## Contributing
 

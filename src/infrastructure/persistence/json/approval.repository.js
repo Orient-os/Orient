@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { assertConsumableStepApproval } = require('../approval-step-start');
 const {
   assertUserPersistencePrincipal,
   assertRecordBelongsToPrincipal,
@@ -294,6 +295,21 @@ class ApprovalRepository {
       };
       this.write(records);
       return true;
+    });
+  }
+
+  consumeForStepStart(snapshot, { tenantId, persistencePrincipal, approvalConsumption }) {
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    return this.withLock(() => {
+      const records = this.read();
+      const record = records[approvalConsumption.approvalId];
+      const usedAt = assertConsumableStepApproval(record, snapshot, tenantId, approvalConsumption);
+      assertRecordBelongsToPrincipal(record, principal, { forWrite: true });
+      if (!matchesTenant(record, tenantId)) {
+        throw Object.assign(new Error('Approval tenant mismatch'), { code: 'APPROVAL_TENANT_MISMATCH' });
+      }
+      records[record.approvalId] = { ...record, used: true, usedAt };
+      this.write(records);
     });
   }
 

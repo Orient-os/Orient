@@ -175,7 +175,17 @@ runStartupRecoveryGate({
 // configured SQLite mode is the actual source of memory and audit data.
 // Persistence adapter was initialized before memory service composition.
 // Initialize the configured adapter before composing memory services.
-const persistenceRuntime = createPersistence(config);
+const actionAudit = new ActionAuditLedger(ActionAuditLedger.runtimeFile({
+  projectRoot: __dirname,
+  ownerDataRoot: websiteDataDir
+}));
+const persistenceRuntime = createPersistence(config, {
+  onIdentityConflict(diagnostic) {
+    void actionAudit.record({ type: 'persistence.identity-conflict', ...diagnostic }).catch(() => {
+      logger.error('Persistence identity conflict audit failed', { code: 'ACTION_AUDIT_UNAVAILABLE' });
+    });
+  }
+});
 const persistence = persistenceRuntime.adapter;
 
 const sqliteMemoryEnabled = config.persistenceMode === 'sqlite' &&
@@ -271,10 +281,6 @@ const memoryService =
     transactionCoordinator: memoryTransactionCoordinator
   });
 
-const actionAudit = new ActionAuditLedger(ActionAuditLedger.runtimeFile({
-  projectRoot: __dirname,
-  ownerDataRoot: websiteDataDir
-}));
 async function revokePairedAccount(role, userId) {
   if (!browserRuntimeGateway?.revokeAccount(config.defaultTenantId, role, userId)) return;
   try {
@@ -594,6 +600,7 @@ const server =
     browserRuntimeGateway,
     browserRuntimeVersion: config.version,
     userSessionResolver: website.resolveUserSession,
+    callerScopedTaskReads: ['json', 'sqlite'].includes(config.persistenceMode),
     tenantId: config.defaultTenantId,
     ownerId: 'owner',
     unsandboxedExecution

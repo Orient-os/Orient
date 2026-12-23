@@ -8,7 +8,7 @@ const isSameOrigin = require('./same-origin');
 const recordAuthenticationActivity = require('./record-authentication-activity');
 const { createAccessAuditEvent } = require('../../core/security/access-audit-event');
 const { createPersistencePrincipal } = require('../../core/security/persistence-principal');
-const { PASSWORD_POLICY_MESSAGE } = require('../../core/security/password-policy');
+const { OWNER_PASSWORD_POLICY_MESSAGE } = require('../../core/security/password-policy');
 const { validateBrowserRuntimeRequest, validateLocalRuntimeRequest } = require('./browser-runtime-origin-policy');
 
 const BROWSER_RUNTIME_PREFLIGHTS = new Map([
@@ -109,7 +109,7 @@ function projectOwnerMetrics(snapshot) {
  return{apiVersion:1,generatedAt,windows,summary};
 }
 
-function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAudit = null, activityAudit = null, ownerAuth = null, ownerMetrics = null, ownerProfile = null, providerRoutes = null, ownerChatStore = null, ownerChatHistoryResolver = null, websiteHandler = null, userSessionResolver = null, browserRuntimeGateway = null, browserRuntimeVersion = 'unknown', unsandboxedExecution = false, tenantId = 'local', ownerId = 'owner' }) {
+function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAudit = null, activityAudit = null, ownerAuth = null, ownerMetrics = null, ownerProfile = null, providerRoutes = null, ownerChatStore = null, ownerChatHistoryResolver = null, websiteHandler = null, userSessionResolver = null, callerScopedTaskReads = false, browserRuntimeGateway = null, browserRuntimeVersion = 'unknown', unsandboxedExecution = false, tenantId = 'local', ownerId = 'owner' }) {
   return http.createServer(async (req, res) => {
     const requestStartedAt = Date.now();
     const requestId = randomUUID();
@@ -486,8 +486,7 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
         : null;
       // Issue persistence identity from trusted server configuration and
       // authenticated server-side sessions only. Client body/query/header identity
-      // fields are never read. User principals are context-only for now: the
-      // operational Runtime gate below continues to require an owner session.
+      // fields are never read. Only scoped v1 task reads accept user sessions.
       const ownerPersistencePrincipal = ownerSession
         ? createPersistencePrincipal({
             tenantId, userId: ownerId, role: 'owner', sessionId: ownerSession.sessionId
@@ -627,7 +626,7 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
           if (!result.ok) {
             const status = result.code === 'OWNER_AUTH_REQUIRED' ? 401 :
               ['OWNER_PASSWORD_POLICY_REJECTED', 'OWNER_PASSWORD_CONFIRMATION_MISMATCH', 'OWNER_PASSWORD_REUSE_REJECTED'].includes(result.code) ? 400 : 500;
-            sendJson(res, status, { ok: false, code: result.code, message: result.code === 'OWNER_PASSWORD_POLICY_REJECTED' ? PASSWORD_POLICY_MESSAGE : 'تعذر تغيير كلمة المرور.' });
+            sendJson(res, status, { ok: false, code: result.code, message: result.code === 'OWNER_PASSWORD_POLICY_REJECTED' ? OWNER_PASSWORD_POLICY_MESSAGE : 'تعذر تغيير كلمة المرور.' });
             return;
           }
           const secure = req.socket?.encrypted ? '; Secure' : '';
@@ -900,6 +899,16 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
         }
 
         const approvalDecisionMatch = requestUrl.pathname.match(/^\/owner\/approvals\/([A-Za-z0-9_-]{1,100})\/decision$/);
+        if (req.method === 'GET' && approvalDecisionMatch) {
+          if (!agentRoutes || typeof agentRoutes.getApprovalDecision !== 'function') {
+            sendJson(res, 503, { ok: false, code: 'APPROVAL_DECISION_UNAVAILABLE', message: 'قراءة قرار الموافقة غير متاحة حاليًا.' });
+            return;
+          }
+          await agentRoutes.getApprovalDecision(req, res, approvalDecisionMatch[1],
+            requestUrl.searchParams.get('executionId'), ownerPersistencePrincipal);
+          return;
+        }
+
         if (req.method === 'POST' && approvalDecisionMatch) {
           if (!isSameOrigin(req) || !ownerAuth.verifyCsrf(ownerSession, req.headers['x-orient-csrf'])) {
             authenticationOutcome = 'csrf_rejected';
@@ -996,6 +1005,25 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
         return;
       }
 
+      const v1TaskPrefix = '/api/v1/tasks/';
+      const v1TaskId = requestUrl.pathname.startsWith(v1TaskPrefix)
+        ? requestUrl.pathname.slice(v1TaskPrefix.length)
+        : '';
+      const v1TaskMatch = v1TaskId && /^[A-Za-z0-9_-]{1,200}$/.test(v1TaskId)
+        ? [requestUrl.pathname, v1TaskId]
+        : null;
+      const v1TaskEventsSuffix = '/events';
+      const v1TaskEventsId = v1TaskId.endsWith(v1TaskEventsSuffix)
+        ? v1TaskId.slice(0, -v1TaskEventsSuffix.length)
+        : '';
+      const v1TaskEventsMatch = v1TaskEventsId && /^[A-Za-z0-9_-]{1,200}$/.test(v1TaskEventsId)
+        ? v1TaskEventsId
+        : null;
+      const isTaskList = req.method === 'GET' && requestUrl.pathname === '/api/v1/tasks';
+      const isTaskRead = req.method === 'GET' && (isTaskList || v1TaskMatch || v1TaskEventsMatch);
+      const callerTaskPrincipal = callerScopedTaskReads && isTaskRead ? userPersistencePrincipal : null;
+      const taskReadPrincipal = ownerPersistencePrincipal || callerTaskPrincipal;
+
       // In the production composition, the owner session protects every operational
       // page and API. The standalone server tests may omit ownerAuth deliberately.
       if (ownerAuth) {
@@ -1003,14 +1031,14 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
           sendJson(res, 503, { ok: false, code: 'OWNER_AUTH_NOT_CONFIGURED', message: 'لم يتم إعداد مصادقة المالك.' });
           return;
         }
-        if (!ownerSession) {
+        if (!ownerSession && !callerTaskPrincipal) {
           authenticationOutcome = 'unauthenticated';
           sendJson(res, 401, { ok: false, code: 'OWNER_AUTH_REQUIRED', message: 'يلزم تسجيل دخول المالك.' }, {
             'Set-Cookie': 'orient_owner_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0' + (req.socket?.encrypted ? '; Secure' : '')
           });
           return;
         }
-        if (typeof ownerAuth.status === 'function' && ownerAuth.status().passwordChangeRequired) {
+        if (ownerSession && typeof ownerAuth.status === 'function' && ownerAuth.status().passwordChangeRequired) {
           authenticationOutcome = 'owner_password_change_required';
           sendJson(res, 403, { ok: false, code: 'OWNER_PASSWORD_CHANGE_REQUIRED', message: 'يجب تغيير كلمة مرور المالك قبل تنفيذ أي عملية.' });
           return;
@@ -1053,34 +1081,18 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
         return;
       }
 
-      // Unified v1 task reads deliberately reuse the existing AgentService/runtime
-      // and sit after the shared owner-session and origin protections above.
-      if (req.method === 'GET' && requestUrl.pathname === '/api/v1/tasks') {
-        await agentRoutes.tasks(req, res, ownerPersistencePrincipal);
+      if (isTaskList) {
+        await agentRoutes.tasks(req, res, taskReadPrincipal);
         return;
       }
 
-      const v1TaskPrefix = '/api/v1/tasks/';
-      const v1TaskId = requestUrl.pathname.startsWith(v1TaskPrefix)
-        ? requestUrl.pathname.slice(v1TaskPrefix.length)
-        : '';
-      const v1TaskMatch = v1TaskId && /^[A-Za-z0-9_-]{1,200}$/.test(v1TaskId)
-        ? [requestUrl.pathname, v1TaskId]
-        : null;
-      const v1TaskEventsSuffix = '/events';
-      const v1TaskEventsId = v1TaskId.endsWith(v1TaskEventsSuffix)
-        ? v1TaskId.slice(0, -v1TaskEventsSuffix.length)
-        : '';
-      const v1TaskEventsMatch = v1TaskEventsId && /^[A-Za-z0-9_-]{1,200}$/.test(v1TaskEventsId)
-        ? v1TaskEventsId
-        : null;
       if (req.method === 'GET' && v1TaskEventsMatch) {
-        await agentRoutes.taskEvents(req, res, v1TaskEventsMatch, ownerPersistencePrincipal);
+        await agentRoutes.taskEvents(req, res, v1TaskEventsMatch, taskReadPrincipal);
         return;
       }
 
       if (req.method === 'GET' && v1TaskMatch) {
-        await agentRoutes.task(req, res, v1TaskMatch[1], ownerPersistencePrincipal);
+        await agentRoutes.task(req, res, v1TaskMatch[1], taskReadPrincipal);
         return;
       }
 
@@ -1272,6 +1284,16 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
           code: error.code,
           statusCode: error.statusCode
         });
+      }
+
+      if (req.method === 'POST' && requestUrl.pathname === '/api/v1/tasks' &&
+          error instanceof AppError && error.statusCode === 422 && error.code === 'TASK_GOAL_UNSUPPORTED') {
+        sendJson(res, 422, {
+          ok: false,
+          code: 'TASK_GOAL_UNSUPPORTED',
+          message: 'No available tool can handle this task with the current settings. Try “audit this project” for a read-only project check.'
+        }, { 'X-ORIENT-API-Version': 'v1' });
+        return;
       }
 
       const statusCode =

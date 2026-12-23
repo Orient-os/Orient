@@ -5,6 +5,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright');
+const verifyWorkbenchSubmission = require('../helpers/workbench-submit-acceptance');
+const verifyWorkbenchAudit = require('../helpers/workbench-audit-acceptance');
 
 const baseUrl = process.env.ORIENT_BASE_URL || 'http://127.0.0.1:8080';
 const bootstrapPassword = process.env.ORIENT_OWNER_BOOTSTRAP_PASSWORD;
@@ -41,10 +43,55 @@ test('real Chromium owner first-run flow, dashboard runtime failure state, and p
   await ownerPage.locator('#advancedDashboard').click();
   await ownerPage.waitForURL('**/dashboard.html');
 
-  await ownerPage.getByRole('heading', { name: 'لوحة تحكم المالك' }).waitFor();
+  await ownerPage.getByRole('heading', { name: 'لوحة تحكم الإدارة' }).waitFor();
   await ownerPage.getByRole('heading', { name: 'اتصال محرك ORIENT' }).waitFor();
 
+  const approvalRequestOrder = [];
+  let rejectDecision = true;
+  await ownerPage.route('**/owner/approvals?*', route => route.fulfill({ json: { approvals: [{
+    approvalId: 'approval-browser-recovery',
+    executionId: 'execution-browser-recovery',
+    tool: 'project.execute_change',
+    summary: { kind: 'file_change', changeCount: 1, changes: [{
+      action: 'create', path: 'approved.txt', proposedContent: 'approved',
+      contentBytes: 8, proposedContentSha256: 'a'.repeat(64), contentHashValid: true
+    }] }
+  }] } }));
+  await ownerPage.route('**/owner/approvals/approval-browser-recovery/decision', async route => {
+    approvalRequestOrder.push('decision');
+    assert.deepEqual(route.request().postDataJSON(), {
+      executionId: 'execution-browser-recovery', decision: 'approved'
+    });
+    await route.fulfill(rejectDecision
+      ? { status: 409, json: { message: 'Decision rejected for test' } }
+      : { status: 409, json: { code: 'APPROVAL_DECISION_CONFLICT' } });
+  });
+  await ownerPage.route('**/owner/approvals/approval-browser-recovery/decision?*', async route => {
+    approvalRequestOrder.push('read');
+    assert.equal(route.request().method(), 'GET');
+    assert.equal(new URL(route.request().url()).searchParams.get('executionId'), 'execution-browser-recovery');
+    await route.fulfill({ json: { decision: 'approved' } });
+  });
+  await ownerPage.route('**/owner/executions/execution-browser-recovery/resume', async route => {
+    approvalRequestOrder.push('resume');
+    assert.deepEqual(route.request().postDataJSON(), { approval: { approvalId: 'approval-browser-recovery' } });
+    await route.fulfill({ json: { status: 'completed' } });
+  });
+  ownerPage.once('dialog', dialog => dialog.accept());
+
   const ownerDashboardResponse = await ownerPage.goto(baseUrl + '/owner');
+  const approve = ownerPage.locator('#approval-items').getByRole('button', { name: 'موافقة واستئناف' });
+  await approve.click();
+  await ownerPage.getByText('Decision rejected for test', { exact: true }).waitFor();
+  assert.deepEqual(approvalRequestOrder, ['decision']);
+  rejectDecision = false;
+  ownerPage.once('dialog', dialog => dialog.accept());
+  await Promise.all([
+    ownerPage.waitForResponse(response => response.url().endsWith('/execution-browser-recovery/resume')),
+    approve.click()
+  ]);
+  assert.deepEqual(approvalRequestOrder, ['decision', 'decision', 'read', 'resume']);
+
   assert.match(ownerDashboardResponse.headers()['content-security-policy'] || '', /img-src 'self'/);
   await ownerPage.getByRole('heading', { name: 'سجل أفعال الوكيل' }).waitFor();
   await ownerPage.waitForFunction(() => {
@@ -100,6 +147,9 @@ test('real Chromium owner first-run flow, dashboard runtime failure state, and p
   assert.match(await ownerPage.locator('#runtime-status').innerText(), /متصل/);
   assert.match(await ownerPage.locator('#runtime-detail').innerText(), /إجمالي المهام المسجل فعليًا: 0/);
 
+
+  await verifyWorkbenchSubmission(t, ownerContext, baseUrl);
+  await verifyWorkbenchAudit(t, ownerContext, baseUrl);
 
   // Exercise the real owner chat UI with deterministic API fixtures. The
   // final answer contains HTML-looking text and must remain plain text in the DOM.

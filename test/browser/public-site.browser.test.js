@@ -147,7 +147,7 @@ test('public documents render without JavaScript and all local links resolve und
     assert.equal(tab.url(), base + 'ar/install/');
     const installCopy = await tab.locator('main').innerText();
     assert.match(installCopy, /Node\.js 22/);
-    assert.match(installCopy, /15 حرفًا/);
+    assert.match(installCopy, /16 حرفًا/);
     assert.doesNotMatch(installCopy, /10 أرقام/);
     assert.match(await tab.locator('pre').innerText(), /npm start/);
     for (const reportingPage of ['reports/', 'contact/', 'ar/reports/', 'ar/contact/']) {

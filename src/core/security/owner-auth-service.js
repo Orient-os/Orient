@@ -11,6 +11,7 @@ const {
 const { promisify } = require('node:util');
 const fs = require('node:fs');
 const path = require('node:path');
+const { MIN_OWNER_PASSWORD_LENGTH } = require('./password-policy');
 
 const scryptAsync = promisify(scrypt);
 const KEY_LENGTH = 64;
@@ -36,9 +37,9 @@ class OwnerAuthService {
     stateFile = null,
     now = () => Date.now()
   } = {}) {
-    if (password && (typeof password !== 'string' || password.length < 16)) {
+    if (password && (typeof password !== 'string' || Array.from(password).length < MIN_OWNER_PASSWORD_LENGTH)) {
       throw Object.assign(
-        new Error('ORIENT_OWNER_PASSWORD must be at least 16 characters'),
+        new Error(`ORIENT_OWNER_PASSWORD must be at least ${MIN_OWNER_PASSWORD_LENGTH} characters`),
         { code: 'OWNER_PASSWORD_TOO_WEAK' }
       );
     }

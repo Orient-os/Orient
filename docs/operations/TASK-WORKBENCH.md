@@ -16,7 +16,7 @@ npm test
 npm run check:syntax
 ```
 
-On a first run, configure `ORIENT_OWNER_BOOTSTRAP_PASSWORD` with a unique password of at least 15 characters. `ORIENT_OWNER_PASSWORD` is accepted as a compatibility alias. Keep the value local; never commit it or send it to anyone.
+On a first run, configure `ORIENT_OWNER_BOOTSTRAP_PASSWORD` with a unique password of at least 16 characters. `ORIENT_OWNER_PASSWORD` is accepted as a compatibility alias. Keep the value local; never commit it or send it to anyone.
 
 Linux / macOS / Termux shell:
 
@@ -52,6 +52,10 @@ Open `http://127.0.0.1:8080/owner`, sign in as Admin, and complete the mandatory
 - Task submission uses the canonical v1 API with an idempotency key. An uncertain network result must not create a second task when retried with the same key.
 - The page displays bounded task summaries and allowlisted events; it does not promise full model output.
 - Project audit and proposal tools are read-only. Project execution is a separate high-risk tool behind Runtime authorization and durable owner approval.
+- After a Runtime process restart, an approval waiting to be used is not an
+  instruction to resume automatically. Sign in again as the same owner and
+  explicitly resume the same execution. A matching, unexpired durable approval
+  can still be used; signing in alone does not execute it.
 - Test commands are disabled unless explicitly enabled by the outer project policy. A write must not silently grant itself permission to run project-controlled code.
 - Matching file contents alone are not proof that a particular operation applied them; recovery fails closed when a durable operation receipt is missing.
 - This is a local workbench, not a claim that a hosted public deployment is live. Passing CI does not prove real-browser/device compatibility or production readiness.

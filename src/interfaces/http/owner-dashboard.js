@@ -49,6 +49,7 @@
     if (!response.ok) {
       const error = new Error(payload.message || 'تعذر إكمال الطلب');
       error.status = response.status;
+      error.code = payload.code;
       throw error;
     }
     return payload;
@@ -95,6 +96,7 @@
       'action.failed': 'فشل الإجراء', 'action.denied': 'رُفض الإجراء',
       'data.deletion.started': 'بدأ حذف البيانات', 'data.deletion.completed': 'اكتمل حذف البيانات',
       'data.deletion.aborted': 'أُلغي حذف البيانات المعلّق',
+      'persistence.identity-conflict': 'استُبعد سجل بسبب تعارض الهوية',
       'approval.requested': 'طُلبت الموافقة', 'approval.granted': 'تمت الموافقة',
       'approval.denied': 'رُفضت الموافقة', 'approval.expired': 'انتهت الموافقة'
     };
@@ -102,8 +104,11 @@
       const { events } = await request('/owner/action-audit');
       for (const event of events) {
         const row = document.createElement('tr');
+        const identityConflict = event.type === 'persistence.identity-conflict';
+        const recordType = { execution: 'تنفيذ', event: 'حدث' }[event.recordType];
         row.append(textCell(event.sequence), textCell(event.timestamp),
-          textCell(labels[event.type]), textCell(event.tool), textCell(event.step));
+          textCell(labels[event.type]), textCell(identityConflict ? recordType : event.tool),
+          textCell(identityConflict ? event.recordId : event.step));
         rows.append(row);
       }
       status.textContent = events.length ? '' : 'لا توجد أفعال مسجلة بعد.';
@@ -251,11 +256,24 @@
           cancel.disabled = true;
           approvalStatus.textContent = 'جارٍ إرسال الموافقة…';
           try {
+            const { approvalId, executionId } = approval;
+            if (!approvalId || !executionId) throw new Error('بيانات الموافقة أو التنفيذ غير مكتملة.');
+            const decisionPath = '/owner/approvals/' + encodeURIComponent(approvalId) + '/decision';
+            try {
+              await request(decisionPath, {
+                method: 'POST', body: JSON.stringify({ executionId, decision: 'approved' })
+              });
+            } catch (error) {
+              if (error.status !== 409 || error.code !== 'APPROVAL_DECISION_CONFLICT') throw error;
+              const recorded = await request(decisionPath + '?executionId=' + encodeURIComponent(executionId), { method: 'GET' });
+              if (recorded.decision === 'rejected') throw new Error('رُفضت الموافقة سابقًا. لم يتم إرسال الاستئناف.');
+              if (recorded.decision !== 'approved') throw error;
+            }
             const response = await request(
-              '/owner/executions/' + encodeURIComponent(String(approval.executionId)) + '/resume',
-              { method: 'POST', body: JSON.stringify({ approval: { approvalId: approval.approvalId } }) }
+              '/owner/executions/' + encodeURIComponent(executionId) + '/resume',
+              { method: 'POST', body: JSON.stringify({ approval: { approvalId } }) }
             );
-            approvalStatus.textContent = 'تم إرسال الموافقة. حالة Runtime: ' + String(response.status || 'تمت معالجة الطلب');
+            approvalStatus.textContent = 'تم حفظ الموافقة وإرسال الاستئناف. حالة Runtime: ' + String(response.status || 'تمت معالجة الطلب');
             await Promise.all([loadApprovals(), loadAudit(), loadActionAudit()]);
           } catch (error) {
             approvalStatus.textContent = error.message;

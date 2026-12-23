@@ -1,14 +1,16 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { Pool } = require('pg');
-const { PostgresPersistence, PostgresOwnerChatConversationRepository, PostgresOwnerWorkProfileRepository } = require('../../src/infrastructure/persistence/postgres/postgres-persistence');
 const { randomUUID } = require('node:crypto');
+const {
+  PostgresPersistence, PostgresOwnerChatConversationRepository, PostgresOwnerWorkProfileRepository
+} = require('../../src/infrastructure/persistence/postgres/postgres-persistence');
 const { createPersistencePrincipal } = require('../../src/infrastructure/persistence/postgres/persistence-principal');
 const { createWorkerPersistencePrincipal } = require('../../src/core/security/worker-persistence-principal');
 const DurableMissionEventSink = require('../../src/core/workflow/durable-mission-event-sink');
 const MissionEventRecovery = require('../../src/core/workflow/mission-event-recovery');
 const WorkflowDefinition = require('../../src/core/workflow/workflow-definition');
 const WorkflowInstance = require('../../src/core/workflow/workflow-instance');
+const { createPostgresTestContext, runPostgresCleanup } = require('../helpers/postgres-test-context');
 
 function makeOwnerPrincipal(tenantId, ownerId) {
   return createPersistencePrincipal({ tenantId, ownerId, sessionId: 'session-' + randomUUID() });
@@ -24,8 +26,14 @@ const AuthorizationService = require('../../src/core/agent/authorization/authori
 const CapabilityMapper = require('../../src/core/agent/capability/capability-mapper');
 const PolicyEngine = require('../../src/core/agent/policy/policy-engine');
 
-const pool = new Pool({ connectionString: process.env.DATABASE_URL });
-const persistence = new PostgresPersistence({ pool });
+let context;
+let pool;
+let persistence;
+
+test.before(async () => {
+  context = await createPostgresTestContext({ prefix: 'orient_persistence' });
+  ({ pool, persistence } = context);
+});
 
 test('PostgreSQL initializes versioned schema idempotently on a real server', async () => {
   await persistence.initialize();
@@ -113,9 +121,11 @@ test('PostgreSQL v9 upgrades populated v8 owner tables without losing rows and i
     assert.deepEqual(isolated.rows.map(row => row.tenant_id), ['local', 'tenant-b']);
     assert.equal(isolated.rows[1].content, 'other tenant row');
   } finally {
-    await client.query('RESET search_path').catch(() => {});
-    await client.query('DROP SCHEMA IF EXISTS ' + quotedSchema + ' CASCADE').catch(() => {});
-    client.release();
+    await runPostgresCleanup([
+      ['reset migration fixture search path', () => client.query('RESET search_path')],
+      ['drop migration fixture schema', () => client.query('DROP SCHEMA IF EXISTS ' + quotedSchema + ' CASCADE')],
+      ['release migration fixture client', () => client.release()]
+    ]);
   }
 });
 
@@ -877,7 +887,41 @@ test('PostgreSQL quota admission is atomic across concurrent reservations', asyn
   await persistence.tenantQuotas.releaseWorkflow({ tenantId: 'tenant-quota', workflowId: winner.workflowId });
 });
 
-test.after(async () => { await pool.end(); });
+test('PostgreSQL rolls back approval consumption with a failed step-start checkpoint', async () => {
+  const tenantId = 'tenant-approval-window';
+  const userId = 'owner-window';
+  const options = { tenantId, persistencePrincipal: makeOwnerPrincipal(tenantId, userId) };
+  const execution = { executionId: randomUUID(), tenantId, userId, status: 'running' };
+  await persistence.executions.insert(execution, options);
+  const step = { step: 1, tool: 'danger.write', planRevision: 1, operationId: randomUUID() };
+  const approvals = new ApprovalService({ repository: persistence.approvals, tenantId });
+  const approval = await approvals.issue({
+    ...options, ...step, executionId: execution.executionId, capability: 'workspace.write'
+  });
+  await persistence.approvals.recordDecision(approval.approvalId, {
+    status: 'approved', actorId: userId, decidedAt: new Date().toISOString()
+  }, tenantId, () => Date.now(), options.persistencePrincipal);
+  const snapshot = { ...execution, steps: [{ ...step, status: 'running' }] };
+  const commitOptions = { ...options, approvalConsumption: { ...step, approvalId: approval.approvalId } };
+
+  const save = persistence.checkpoints.save;
+  persistence.checkpoints.save = async function (...args) {
+    await save.apply(this, args);
+    throw new Error('failed after checkpoint write');
+  };
+  try {
+    await assert.rejects(async () => persistence.commitApprovalStepStart(snapshot, commitOptions), /failed after checkpoint write/);
+  } finally {
+    persistence.checkpoints.save = save;
+  }
+  assert.equal((await persistence.approvals.findById(approval.approvalId, options)).used, false);
+  assert.equal(await persistence.checkpoints.findLatest(execution.executionId, options), null);
+  await persistence.commitApprovalStepStart(snapshot, commitOptions);
+  assert.equal((await persistence.approvals.findById(approval.approvalId, options)).used, true);
+  assert.equal((await persistence.checkpoints.findLatest(execution.executionId, options)).snapshot.steps[0].operationId, step.operationId);
+});
+
+test.after(async () => { await context?.close(); });
 
 test('PostgreSQL worker lease cannot resurrect a durably cancelled workflow', async () => {
   const workflowId = 'cancel-lease-' + Date.now();

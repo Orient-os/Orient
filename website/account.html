@@ -1,26 +1,118 @@
 <!doctype html>
-<html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#080b12"><title>ORIENT — مساحة العمل</title>
-<style>
-:root{color-scheme:dark;--bg:#080b12;--panel:#101722;--ink:#f3f6fb;--muted:#9caabd;--line:#253344;--mint:#83f2d0;--danger:#ff9b9b}*{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 80% 0%,#183d4930,transparent 40%),var(--bg);color:var(--ink);font:16px/1.7 system-ui,sans-serif;padding:24px}.shell{width:min(100%,900px);margin:auto}.brand{display:flex;align-items:center;justify-content:center;gap:12px;font-weight:850;letter-spacing:.14em;margin-bottom:22px}.brand-logo{width:34px;height:34px;display:block;flex:none;border-radius:10px}.panel{border:1px solid #ffffff1a;background:var(--panel);border-radius:18px;padding:clamp(20px,4vw,32px);margin:16px 0}.eyebrow{font-size:11px;letter-spacing:.12em;color:var(--mint);font-weight:800}.panel h1{font-size:30px;margin:8px 0}.muted{color:var(--muted)}.profile{display:flex;align-items:center;gap:15px;padding:16px;border:1px solid var(--line);border-radius:12px;margin:22px 0}.avatar{display:grid;place-items:center;width:48px;height:48px;border-radius:14px;background:#83f2d01a;color:var(--mint);font-size:22px}.name{font-weight:800}.role{font-size:13px;color:var(--muted)}label{display:block;font-size:13px;margin:14px 0 6px}input{width:100%;background:#080d15;border:1px solid var(--line);border-radius:9px;padding:12px;color:var(--ink);font:inherit}input:focus{outline:2px solid #83f2d044;border-color:var(--mint)}.actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:22px}.btn{display:inline-block;text-align:center;text-decoration:none;border:1px solid var(--line);border-radius:9px;padding:11px 15px;background:#0a111a;color:var(--ink);font:inherit;cursor:pointer}.primary{background:var(--mint);color:#07120f;border-color:var(--mint);font-weight:800}.btn:disabled{opacity:.6;cursor:wait}.note{font-size:12px;color:var(--muted);margin-top:14px}.owner-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin:18px 0}.owner-tile{border:1px solid var(--line);border-radius:12px;padding:16px;background:#0b121c}.owner-tile strong{display:block;color:var(--mint);font-size:22px}.user-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid #ffffff12}.danger{color:var(--danger)}[hidden]{display:none!important}
-</style></head><body><main class="shell"><div class="brand"><img class="brand-logo" src="/assets/orient-logo.svg" alt="" aria-hidden="true"><span>ORIENT</span></div>
-<section class="panel"><div class="eyebrow">YOUR ORIENT WORKSPACE · مساحة ORIENT</div><h1>أهلًا بك في ORIENT</h1><p class="muted">مساحة عملك الشخصية، وتظهر قدرات الإدارة الإضافية تلقائيًا لحساب المالك.</p>
-<div class="profile"><div class="avatar">◈</div><div><div class="name" id="username">جارٍ تحميل الحساب…</div><div class="role" id="roleLabel">مساحة المستخدم</div></div></div>
-<form id="userPasswordForm"><h2>تغيير كلمة المرور</h2><label for="currentPassword">كلمة المرور الحالية</label><input id="currentPassword" type="password" autocomplete="current-password" maxlength="1024" required><label for="newPassword">كلمة المرور الجديدة</label><input id="newPassword" type="password" autocomplete="new-password" maxlength="1024" required><label for="confirmPassword">تأكيد كلمة المرور الجديدة</label><input id="confirmPassword" type="password" autocomplete="new-password" maxlength="1024" required><button class="btn primary" type="submit">تحديث كلمة المرور</button><p class="note" id="userPasswordStatus" role="status"></p></form>
-<div class="actions"><a class="btn" href="/">العودة إلى ORIENT</a><button class="btn" id="logout" type="button">تسجيل الخروج</button></div><p class="note" id="status" role="status"></p></section>
-<section class="panel" id="ownerPanel" hidden><div class="eyebrow">OWNER CAPABILITIES · قدرات المالك</div><h2>مركز تحكم المالك</h2><p><a class="btn" id="advancedDashboard" href="/dashboard.html" hidden>فتح أدوات الإدارة المتقدمة</a></p><p class="muted">هذه إضافة إدارية داخل مساحة ORIENT نفسها، وتُحمّل بياناتها من واجهات محمية على الخادم.</p>
-<div class="owner-grid"><div class="owner-tile">الحسابات المسجلة<strong id="ownerUserCount">—</strong></div><div class="owner-tile">حالة الهوية<strong>موثقة</strong></div></div>
-<div id="ownerUsers" aria-live="polite"><p class="muted">جارٍ تحميل الحسابات…</p></div>
-<form id="ownerPasswordForm" hidden><h3>إعداد كلمة مرور المالك</h3><p class="muted" id="ownerPasswordIntro">يجب تغيير كلمة المرور المؤقتة قبل استخدام صلاحيات الإدارة.</p><label for="ownerNewPassword">كلمة المرور الجديدة</label><input id="ownerNewPassword" type="password" autocomplete="new-password" maxlength="1024" required><label for="ownerConfirmPassword">تأكيد كلمة المرور</label><input id="ownerConfirmPassword" type="password" autocomplete="new-password" maxlength="1024" required><button class="btn primary" type="submit">حفظ كلمة المرور والمتابعة</button><p class="note" id="ownerPasswordStatus" role="status"></p></form>
-</section></main>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#eef2f9">
+<meta name="description" content="ORIENT — مساحة العمل الشخصية وإدارة الحساب.">
+<title>ORIENT — مساحة العمل</title>
+<link rel="icon" type="image/svg+xml" href="/assets/orient-logo.svg">
+<link rel="stylesheet" href="/assets/orient-ui.css?v=4">
+</head>
+<body class="o-page o-auth-page">
+<main class="o-account-stage">
+  <div class="o-account-shell">
+    <header class="o-account-top">
+      <a class="o-brand" href="/" aria-label="ORIENT"><img class="brand-logo" src="/assets/orient-logo.svg" alt="" aria-hidden="true"><span>ORIENT<small>YOUR WORKSPACE</small></span></a>
+      <button class="o-btn o-btn-ghost" id="logout" type="button">تسجيل الخروج</button>
+    </header>
+
+    <section class="o-ring-panel">
+      <div class="o-account-card-head">
+        <div class="o-eyebrow">YOUR ORIENT WORKSPACE · مساحة ORIENT</div>
+        <h1>أهلًا بك في ORIENT</h1>
+        <p>مساحة عملك الشخصية، وتظهر قدرات الإدارة الإضافية تلقائيًا لحساب المخوَّل.</p>
+      </div>
+      <div class="o-profile"><div class="o-avatar">◈</div><div><div class="o-name" id="username">جارٍ تحميل الحساب…</div><div class="o-role" id="roleLabel">مساحة المستخدم</div></div></div>
+
+      <form id="userPasswordForm">
+        <h2>تغيير كلمة المرور</h2>
+        <div class="o-field">
+          <label for="currentPassword">كلمة المرور الحالية</label>
+          <div class="o-input-wrap">
+            <input class="o-input has-toggle" id="currentPassword" type="password" autocomplete="current-password" maxlength="1024" required>
+            <button class="o-toggle" type="button" data-password-toggle="currentPassword" aria-label="إظهار كلمة المرور" title="إظهار كلمة المرور">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="o-field">
+          <label for="newPassword">كلمة المرور الجديدة</label>
+          <div class="o-input-wrap">
+            <input class="o-input has-toggle" id="newPassword" type="password" autocomplete="new-password" minlength="{{MIN_PASSWORD_LENGTH}}" maxlength="1024" required>
+            <button class="o-toggle" type="button" data-password-toggle="newPassword" aria-label="إظهار كلمة المرور" title="إظهار كلمة المرور">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="o-field">
+          <label for="confirmPassword">تأكيد كلمة المرور الجديدة</label>
+          <div class="o-input-wrap">
+            <input class="o-input has-toggle" id="confirmPassword" type="password" autocomplete="new-password" minlength="{{MIN_PASSWORD_LENGTH}}" maxlength="1024" required>
+            <button class="o-toggle" type="button" data-password-toggle="confirmPassword" aria-label="إظهار كلمة المرور" title="إظهار كلمة المرور">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
+            </button>
+          </div>
+        </div>
+        <button class="o-btn o-btn-primary" type="submit" style="margin-top:18px">تحديث كلمة المرور</button>
+        <p class="o-note" id="userPasswordStatus" role="status"></p>
+      </form>
+
+      <hr class="o-divider">
+      <div class="o-actions" style="margin-top:0"><a class="o-btn o-btn-ghost" href="/">العودة إلى ORIENT</a></div>
+      <p class="o-note" id="status" role="status"></p>
+    </section>
+
+    <section class="o-ring-panel" id="ownerPanel" hidden>
+      <div class="o-otp-frame" id="ownerVerifyFrame" hidden>ADMIN VERIFICATION<small>ORIENT · تحقق الإدارة</small></div>
+      <div class="o-otp-tiles" id="ownerVerifyTiles" hidden aria-hidden="true"><span class="o-otp-tile"></span><span class="o-otp-tile"></span><span class="o-otp-tile"></span><span class="o-otp-tile"></span></div>
+      <div class="o-account-card-head">
+        <div class="o-eyebrow">ADMIN CAPABILITIES · قدرات الإدارة</div>
+        <h2 style="margin:6px 0 8px">مركز التحكم</h2>
+      </div>
+      <p><a class="o-btn o-btn-primary" id="advancedDashboard" href="/dashboard.html" hidden>فتح أدوات الإدارة المتقدمة</a></p>
+      <p class="o-muted">هذه إضافة إدارية داخل مساحة ORIENT نفسها، وتُحمّل بياناتها من واجهات محمية على الخادم.</p>
+      <div class="o-grid"><div class="o-tile">الحسابات المسجلة<strong id="ownerUserCount">—</strong></div><div class="o-tile">حالة الهوية<strong style="font-size:18px">موثقة</strong></div></div>
+      <div id="ownerUsers" aria-live="polite"><p class="o-muted">جارٍ تحميل الحسابات…</p></div>
+      <form id="ownerPasswordForm" hidden>
+        <h3>إعداد كلمة المرور</h3>
+        <p class="o-muted" id="ownerPasswordIntro">يجب تغيير كلمة المرور المؤقتة قبل استخدام صلاحيات الإدارة.</p>
+        <div class="o-field">
+          <label for="ownerNewPassword">كلمة المرور الجديدة</label>
+          <div class="o-input-wrap">
+            <input class="o-input has-toggle" id="ownerNewPassword" type="password" autocomplete="new-password" minlength="{{MIN_OWNER_PASSWORD_LENGTH}}" maxlength="1024" required>
+            <button class="o-toggle" type="button" data-password-toggle="ownerNewPassword" aria-label="إظهار كلمة المرور" title="إظهار كلمة المرور">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="o-field">
+          <label for="ownerConfirmPassword">تأكيد كلمة المرور</label>
+          <div class="o-input-wrap">
+            <input class="o-input has-toggle" id="ownerConfirmPassword" type="password" autocomplete="new-password" minlength="{{MIN_OWNER_PASSWORD_LENGTH}}" maxlength="1024" required>
+            <button class="o-toggle" type="button" data-password-toggle="ownerConfirmPassword" aria-label="إظهار كلمة المرور" title="إظهار كلمة المرور">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6-6.5-10-6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
+            </button>
+          </div>
+        </div>
+        <button class="o-btn o-btn-primary" type="submit" style="margin-top:18px">حفظ كلمة المرور والمتابعة</button>
+        <p class="o-note" id="ownerPasswordStatus" role="status"></p>
+      </form>
+    </section>
+  </div>
+</main>
 <script>
 (async()=>{const $=id=>document.getElementById(id);let role='user',csrfToken='';
 function say(id,message){$(id).textContent=message}
-function addUserRow(user){const row=document.createElement('div');row.className='user-row';const info=document.createElement('div');const name=document.createElement('strong');name.textContent=user.username;const meta=document.createElement('div');meta.className='note';meta.textContent=(user.disabled?'موقوف':'نشط')+' · '+new Date(user.createdAt).toLocaleDateString('ar-EG');info.append(name,meta);const button=document.createElement('button');button.className='btn';button.type='button';button.textContent=user.disabled?'إعادة التفعيل':'إيقاف الحساب';button.addEventListener('click',async()=>{button.disabled=true;try{const response=await fetch('/api/owner/users/'+encodeURIComponent(user.id)+'/status',{method:'POST',headers:{'Content-Type':'application/json','x-orient-csrf':csrfToken},credentials:'same-origin',cache:'no-store',body:JSON.stringify({disabled:!user.disabled})});const data=await response.json().catch(()=>({}));if(!response.ok)throw Error(data.error||'تعذر تحديث الحساب');await loadOwnerUsers()}catch(error){say('status',error.message)}finally{button.disabled=false}});row.append(info,button);return row}
-async function loadOwnerUsers(){const response=await fetch('/api/owner/users',{credentials:'same-origin',cache:'no-store'});const data=await response.json().catch(()=>({}));if(!response.ok)throw Error(data.error||'تعذر تحميل الحسابات');$('ownerUserCount').textContent=String(data.count);$('ownerUsers').replaceChildren();if(!data.users.length){const empty=document.createElement('p');empty.className='muted';empty.textContent='لا توجد حسابات مستخدمين بعد.';$('ownerUsers').append(empty);return}for(const user of data.users)$('ownerUsers').append(addUserRow(user))}
-const response=await fetch('/api/auth/me',{credentials:'same-origin',cache:'no-store'});if(!response.ok){location.replace('/auth');return}const data=await response.json();role=data.role;$('username').textContent=data.email||data.username;$('roleLabel').textContent=role==='owner'?'المالك · مساحة المستخدم + قدرات الإدارة':'مستخدم ORIENT · صلاحيات عادية';
-if(role==='owner'){$('ownerPanel').hidden=false;$('userPasswordForm').hidden=true;const meResponse=await fetch('/api/owner/me',{credentials:'same-origin',cache:'no-store'});if(!meResponse.ok)throw Error('تعذر التحقق من جلسة المالك');const me=await meResponse.json();csrfToken=me.csrfToken||'';if(me.passwordChangeRequired){$('ownerPasswordForm').hidden=false;$('ownerUsers').hidden=true;$('ownerPasswordIntro').textContent='هذه أول مرة تدخل فيها. أنشئ كلمة مرور قوية جديدة قبل فتح قدرات المالك.'}else{$('advancedDashboard').hidden=false;await loadOwnerUsers()}}
-$('userPasswordForm').addEventListener('submit',async e=>{e.preventDefault();const button=e.submitter;button.disabled=true;try{const password=$('newPassword').value,confirmPassword=$('confirmPassword').value;if(password!==confirmPassword)throw Error('كلمتا المرور غير متطابقتين.');const r=await fetch('/api/auth/password',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify({currentPassword:$('currentPassword').value,password,confirmPassword})});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||'تعذر تحديث كلمة المرور.');$('userPasswordForm').reset();say('userPasswordStatus','تم تحديث كلمة المرور وتجديد الجلسة.')}catch(error){say('userPasswordStatus',error.message)}finally{button.disabled=false}});
-$('ownerPasswordForm').addEventListener('submit',async e=>{e.preventDefault();const button=e.submitter;button.disabled=true;try{const password=$('ownerNewPassword').value,confirmPassword=$('ownerConfirmPassword').value;if(password!==confirmPassword)throw Error('كلمتا المرور غير متطابقتين.');const r=await fetch('/api/owner/password',{method:'POST',headers:{'Content-Type':'application/json','x-orient-csrf':csrfToken},credentials:'same-origin',body:JSON.stringify({password,confirmPassword})});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||'تعذر تغيير كلمة المرور.');csrfToken=d.csrfToken||'';$('ownerPasswordForm').hidden=true;$('ownerUsers').hidden=false;$('advancedDashboard').hidden=false;say('ownerPasswordStatus','تم تحديث كلمة المرور.');await loadOwnerUsers()}catch(error){say('ownerPasswordStatus',error.message)}finally{button.disabled=false}});
+function addUserRow(user){const row=document.createElement('div');row.className='o-user-row';const info=document.createElement('div');const name=document.createElement('strong');name.textContent=user.username;const meta=document.createElement('div');meta.className='o-note';meta.textContent=(user.disabled?'موقوف':'نشط')+' · '+new Date(user.createdAt).toLocaleDateString('ar-EG');info.append(name,meta);const button=document.createElement('button');button.className='o-btn';button.type='button';button.textContent=user.disabled?'إعادة التفعيل':'إيقاف الحساب';button.addEventListener('click',async()=>{button.disabled=true;try{const response=await fetch('/api/owner/users/'+encodeURIComponent(user.id)+'/status',{method:'POST',headers:{'Content-Type':'application/json','x-orient-csrf':csrfToken},credentials:'same-origin',cache:'no-store',body:JSON.stringify({disabled:!user.disabled})});const data=await response.json().catch(()=>({}));if(!response.ok)throw Error(data.error||'تعذر تحديث الحساب');await loadOwnerUsers()}catch(error){say('status',error.message)}finally{button.disabled=false}});row.append(info,button);return row}
+async function loadOwnerUsers(){const response=await fetch('/api/owner/users',{credentials:'same-origin',cache:'no-store'});const data=await response.json().catch(()=>({}));if(!response.ok)throw Error(data.error||'تعذر تحميل الحسابات');$('ownerUserCount').textContent=String(data.count);$('ownerUsers').replaceChildren();if(!data.users.length){const empty=document.createElement('p');empty.className='o-muted';empty.textContent='لا توجد حسابات مستخدمين بعد.';$('ownerUsers').append(empty);return}for(const user of data.users)$('ownerUsers').append(addUserRow(user))}
+const response=await fetch('/api/auth/me',{credentials:'same-origin',cache:'no-store'});if(!response.ok){location.replace('/auth');return}const data=await response.json();role=data.role;$('username').textContent=data.email||data.username;$('roleLabel').textContent=role==='owner'?'الإدارة · مساحة المستخدم + قدرات الإدارة':'مستخدم ORIENT · صلاحيات عادية';
+if(role==='owner'){$('ownerPanel').hidden=false;$('userPasswordForm').hidden=true;const meResponse=await fetch('/api/owner/me',{credentials:'same-origin',cache:'no-store'});if(!meResponse.ok)throw Error('تعذر التحقق من جلسة الإدارة');const me=await meResponse.json();csrfToken=me.csrfToken||'';if(me.passwordChangeRequired){document.body.classList.add('o-otp-page');$('ownerVerifyFrame').hidden=false;$('ownerVerifyTiles').hidden=false;$('ownerPasswordForm').hidden=false;$('ownerUsers').hidden=true;$('ownerPasswordIntro').textContent='هذه أول مرة تدخل فيها. أنشئ كلمة مرور قوية جديدة قبل فتح قدرات الإدارة.'}else{$('advancedDashboard').hidden=false;await loadOwnerUsers()}}
+$('userPasswordForm').addEventListener('submit',async e=>{e.preventDefault();const button=e.submitter;button.disabled=true;try{const password=$('newPassword').value,confirmPassword=$('confirmPassword').value,minLength=$('newPassword').minLength;if(Array.from(password).length<minLength)throw Error('كلمة المرور الجديدة يجب ألا تقل عن '+minLength+' حرفًا.');if(password!==confirmPassword)throw Error('كلمتا المرور غير متطابقتين.');const r=await fetch('/api/auth/password',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify({currentPassword:$('currentPassword').value,password,confirmPassword})});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||'تعذر تحديث كلمة المرور.');$('userPasswordForm').reset();say('userPasswordStatus','تم تحديث كلمة المرور وتجديد الجلسة.')}catch(error){say('userPasswordStatus',error.message)}finally{button.disabled=false}});
+$('ownerPasswordForm').addEventListener('submit',async e=>{e.preventDefault();const button=e.submitter;button.disabled=true;try{const password=$('ownerNewPassword').value,confirmPassword=$('ownerConfirmPassword').value,minLength=$('ownerNewPassword').minLength;if(Array.from(password).length<minLength)throw Error('كلمة المرور الجديدة يجب ألا تقل عن '+minLength+' حرفًا.');if(password!==confirmPassword)throw Error('كلمتا المرور غير متطابقتين.');const r=await fetch('/api/owner/password',{method:'POST',headers:{'Content-Type':'application/json','x-orient-csrf':csrfToken},credentials:'same-origin',body:JSON.stringify({password,confirmPassword})});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||'تعذر تغيير كلمة المرور.');csrfToken=d.csrfToken||'';$('ownerPasswordForm').hidden=true;$('ownerUsers').hidden=false;$('advancedDashboard').hidden=false;say('ownerPasswordStatus','تم تحديث كلمة المرور.');await loadOwnerUsers()}catch(error){say('ownerPasswordStatus',error.message)}finally{button.disabled=false}});
 $('logout').addEventListener('click',async()=>{const endpoint=role==='owner'?'/api/owner/logout':'/api/auth/logout';const headers={'Content-Type':'application/json'};if(role==='owner')headers['x-orient-csrf']=csrfToken;try{await fetch(endpoint,{method:'POST',headers,credentials:'same-origin',body:'{}'})}finally{location.replace('/')}});
+document.querySelectorAll('[data-password-toggle]').forEach(btn=>{btn.addEventListener('click',()=>{const input=$(btn.dataset.passwordToggle);if(!input)return;const show=input.type==='password';input.type=show?'text':'password';btn.classList.toggle('is-visible',show);btn.setAttribute('aria-label',show?'إخفاء كلمة المرور':'إظهار كلمة المرور');btn.setAttribute('title',show?'إخفاء كلمة المرور':'إظهار كلمة المرور')})});
 })().catch(error=>{document.getElementById('status').textContent=error.message||'تعذر تحميل مساحة ORIENT.'});
-</script></body></html>
+</script>
+</body>
+</html>

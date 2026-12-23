@@ -350,3 +350,39 @@ test('POST v1 task creation requires the owner session and same-origin request',
   assert.equal((await authorized.json()).task.id, 'exec-created');
   assert.equal(created, 1);
 });
+
+test('POST v1 tasks returns a safe JSON error for an unsupported goal', async t => {
+  const AppError = require('../../../../src/core/errors/AppError');
+  const server = createServer({
+    memoryRoutes: { home() {}, add() {}, delete() {} },
+    agentRoutes: createAgentRoutes({
+      async createTask({ goal }) {
+        assert.equal(goal, 'Prepare a plan for my next workday');
+        throw new AppError('private diagnostic', 422, 'TASK_GOAL_UNSUPPORTED');
+      }
+    }),
+    ownerAuth: {
+      enabled: true,
+      authenticate: token => token === 'valid-session'
+        ? { sessionId: 'session-1', csrfToken: 'csrf-1', expiresAt: Date.now() + 60_000 }
+        : null,
+      verifyCsrf: (session, token) => session.csrfToken === token
+    }
+  });
+  t.after(() => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const response = await fetch(origin + '/api/v1/tasks', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin, Cookie: 'orient_owner_session=valid-session', 'x-orient-csrf': 'csrf-1' },
+    body: JSON.stringify({ goal: 'Prepare a plan for my next workday', idempotencyKey: 'unsupported-goal-1' })
+  });
+  assert.equal(response.status, 422);
+  assert.match(response.headers.get('content-type'), /^application\/json/);
+  const body = await response.json();
+  assert.equal(body.code, 'TASK_GOAL_UNSUPPORTED');
+  assert.equal(body.ok, false);
+  assert.ok(body.message.trim());
+  assert.doesNotMatch(body.message, /private diagnostic/);
+});

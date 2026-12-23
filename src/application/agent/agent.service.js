@@ -8,6 +8,10 @@ const {
   validateFinalAnswerText
 } = require('./final-answer-common');
 
+function unsupportedGoalError() {
+  return new AppError('No available tool can handle this task with the current settings.', 422, 'TASK_GOAL_UNSUPPORTED');
+}
+
 function isApprovalPendingExecution(execution) {
   const pendingSteps = execution?.metadata?.pendingStepInputs;
   if (!pendingSteps || typeof pendingSteps !== 'object' || Array.isArray(pendingSteps)) return false;
@@ -81,6 +85,16 @@ async function completeTaskFromExecution(service, repository, key, executionId, 
   const execution = await service.findTaskExecutionRecord(executionId, { tenantId, persistencePrincipal });
   assertTaskExecutionIdentity(execution, executionId, tenantId, persistencePrincipal);
   const executionStatus = String(execution?.status || '').toLowerCase();
+  const errors = execution.agentState?.errors;
+  if (executionStatus === 'failed' && execution.currentStep === 0 && Array.isArray(errors) &&
+      errors.at(-1)?.code === 'TASK_GOAL_UNSUPPORTED') {
+    const rejection = unsupportedGoalError();
+    await repository.fail(key, { code: rejection.code, message: rejection.message }, {
+      tenantId,
+      ...(persistencePrincipal ? { persistencePrincipal } : {})
+    });
+    throw rejection;
+  }
   // The durable execution state wins over the transient APPROVAL_REQUIRED
   // signal: approval may be resolved (or the execution cancelled/failed)
   // before the task-creation response is committed.
@@ -192,6 +206,10 @@ class AgentService {
       };
       return { executionId: replayExecutionId, replayed: true, run };
     }
+    if (!begun.created && begun.record?.status === 'failed' &&
+        begun.record.error?.code === 'TASK_GOAL_UNSUPPORTED') {
+      throw unsupportedGoalError();
+    }
     if (!begun.created && begun.record?.status !== 'running') {
       throw new AppError('سجل منع التكرار وصل إلى حالة نهائية ولا يمكن إعادة تشغيله', 409, 'IDEMPOTENCY_KEY_CONFLICT');
     }
@@ -250,7 +268,8 @@ class AgentService {
               }
               result = { execution: { executionId: approvalExecutionId }, awaitingApproval: true };
             } else {
-              if (error?.executionAdmission === 'rejected') {
+              if (error?.executionAdmission === 'rejected' ||
+                  (error instanceof AppError && error.statusCode === 422 && error.code === 'TASK_GOAL_UNSUPPORTED')) {
                 try {
                   await repository.fail(begun.key, {
                     code: error?.code || 'TASK_CREATION_REJECTED',
@@ -722,6 +741,10 @@ class AgentService {
 
   listPendingApprovals(options = {}) {
     return this.runtime.listPendingApprovals(options);
+  }
+
+  getDecisionForExecution(options) {
+    return this.runtime.getDecisionForExecution(options);
   }
 
   decideApproval(options = {}) {

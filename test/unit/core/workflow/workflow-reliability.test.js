@@ -316,9 +316,10 @@ test('JSON execution, event, idempotency and checkpoint reads enforce tenant sco
   assert.ok(executions.findById('exec-tenant-a', scopeA));
   assert.equal(executions.findById('exec-tenant-a', scopeB), null);
 
-  const events = new EventRepository(path.join(dir, 'events.json'));
+  const events = new EventRepository(path.join(dir, 'events.json'), { executionRepository: executions });
   events.append({ id: 'event-a', type: 'test', executionId: 'exec-tenant-a', data: { tenantId: 'tenant-a', userId: 'user-a' } }, scopeA);
-  assert.equal(events.findByExecutionId('exec-tenant-a', scopeB).length, 0);
+  assert.deepEqual(events.findByExecutionId('exec-tenant-a', scopeA).map(event => event.id), ['event-a']);
+  assert.throws(() => events.findByExecutionId('exec-tenant-a', scopeB), { code: 'EXECUTION_NOT_FOUND' });
 
   const idempotency = new IdempotencyRepository(path.join(dir, 'idempotency.json'));
   idempotency.begin({ executionId: 'exec-tenant-a', step: 0, tool: 'test', tenantId: 'tenant-a' });

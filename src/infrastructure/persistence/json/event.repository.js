@@ -28,12 +28,38 @@ function validatePrivateEventFile(stats) {
   if (!stats.isFile() || stats.nlink !== 1n) {
     fail('Event storage must be a single-link regular file', 'EVENT_STORAGE_CORRUPT');
   }
+  validatePrivateEventFileOwnership(stats);
+}
+
+function validatePrivateEventFileOwnership(stats) {
   if (process.platform !== 'win32' && typeof process.getuid === 'function') {
     if (stats.uid !== BigInt(process.getuid())) {
       fail('Event storage file must be owned by the application user', 'EVENT_STORAGE_FILE_OWNER_INVALID');
     }
     if ((stats.mode & 0o7777n) !== BigInt(PRIVATE_FILE_MODE)) {
       fail('Event storage file must have private mode 0600', 'EVENT_STORAGE_FILE_PERMISSIONS_INVALID');
+    }
+  }
+}
+
+// A cooperating writer can atomically replace the path between open and
+// fstat. Never read the detached inode; close it and validate one fresh
+// descriptor. Other validation failures, including hardlinks, remain fatal.
+function openPrivateEventFile(filePath) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const descriptor = fs.openSync(filePath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    let accepted = false;
+    try {
+      const stats = fs.fstatSync(descriptor, { bigint: true });
+      if (attempt === 0 && stats.isFile() && stats.nlink === 0n) {
+        validatePrivateEventFileOwnership(stats);
+        continue;
+      }
+      validatePrivateEventFile(stats);
+      accepted = true;
+      return { descriptor, stats };
+    } finally {
+      if (!accepted) fs.closeSync(descriptor);
     }
   }
 }
@@ -49,7 +75,7 @@ function readBoundedFile(fd, maxBytes) {
 }
 
 class EventRepository {
-  constructor(filePath, { lockTimeoutMs = 30000 } = {}) {
+  constructor(filePath, { lockTimeoutMs = 30000, onIdentityConflict = null, executionRepository = null } = {}) {
     if (!filePath) {
       throw new TypeError('filePath is required');
     }
@@ -58,6 +84,8 @@ class EventRepository {
     }
 
     this.lockTimeoutMs = lockTimeoutMs;
+    this.onIdentityConflict = onIdentityConflict;
+    this.executionRepository = executionRepository;
     this.directory = path.resolve(path.dirname(filePath));
     this.filePath = path.join(this.directory, path.basename(filePath));
     this.lockPath = this.filePath + '.lock';
@@ -98,8 +126,7 @@ class EventRepository {
 
     let descriptor;
     try {
-      descriptor = fs.openSync(this.filePath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-      validatePrivateEventFile(fs.fstatSync(descriptor, { bigint: true }));
+      ({ descriptor } = openPrivateEventFile(this.filePath));
     } catch (error) {
       if (error.code === 'ELOOP') {
         fail('Event storage must not be a symbolic link', 'EVENT_STORAGE_CORRUPT');
@@ -115,9 +142,9 @@ class EventRepository {
   read() {
     let descriptor;
     try {
-      descriptor = fs.openSync(this.filePath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-      const stats = fs.fstatSync(descriptor, { bigint: true });
-      validatePrivateEventFile(stats);
+      const opened = openPrivateEventFile(this.filePath);
+      descriptor = opened.descriptor;
+      const { stats } = opened;
       if (stats.size > MAX_EVENT_FILE_BYTES) fail('Event storage exceeds its maximum permitted size', 'EVENT_STORAGE_TOO_LARGE');
       const raw = readBoundedFile(descriptor, MAX_EVENT_FILE_BYTES);
       if (!raw.trim()) return [];
@@ -314,14 +341,36 @@ class EventRepository {
     assertUserPersistencePrincipal(principal);
     return this.read()
       .filter(event => {
-        const owner = this.recordScope(event, principal, { allowUnowned: includeUnowned });
+        const owner = this.recordScope(event, principal, {
+          allowUnowned: includeUnowned, skipConflictingIdentity: !includeUnowned,
+          recordType: 'event', onIdentityConflict: this.onIdentityConflict
+        });
         return owner === principal.userId || (includeUnowned && owner === null);
       })
-      .filter(event => !tenantId || event.data?.tenantId === tenantId || (tenantId === 'local' && !event.data?.tenantId));
+      .filter(event => this.belongsToTenant(event, tenantId));
   }
 
   findByExecutionId(executionId, options = {}) {
     if (!executionId) return [];
+    if (options.persistencePrincipal) {
+      const principal = assertPrincipalTenant(options.persistencePrincipal, options.tenantId);
+      assertUserPersistencePrincipal(principal);
+      let execution;
+      try {
+        execution = this.executionRepository?.findAuthorizedEventExecution(executionId, {
+          tenantId: principal.tenantId, persistencePrincipal: principal
+        });
+      } catch {
+        // A missing, unreadable or corrupt execution store cannot prove ownership.
+        throw Object.assign(new Error('Execution not found'), { code: 'EXECUTION_NOT_FOUND' });
+      }
+      if (!execution || execution.executionId !== executionId) {
+        throw Object.assign(new Error('Execution not found'), { code: 'EXECUTION_NOT_FOUND' });
+      }
+      // The authenticated tenant must also bound the events, including when the
+      // caller omits the redundant tenant option.
+      options = { ...options, tenantId: principal.tenantId };
+    }
     return this.findAll(options).filter(event => event.executionId === executionId);
   }
 

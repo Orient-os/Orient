@@ -144,6 +144,26 @@ test('two independent processes serialize first-time schema migration', async ()
   }
 });
 
+test('WAL initialization retries an immediate SQLite BUSY and restores the connection timeout', t => {
+  withDirectory(directory => {
+    const prepare = DatabaseSync.prototype.prepare;
+    let walAttempts = 0;
+    t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
+      if (sql === 'PRAGMA journal_mode=WAL' && ++walAttempts === 1) {
+        const busy = Object.assign(new Error('database is locked'), { code: 'ERR_SQLITE_ERROR', errcode: 5 });
+        return { get() { throw busy; } };
+      }
+      return prepare.call(this, sql);
+    });
+    const db = new SqliteDatabase(path.join(directory, 'wal-retry.db'));
+    try {
+      assert.equal(walAttempts, 2);
+      assert.equal(db.query('PRAGMA journal_mode')[0].journal_mode, 'wal');
+      assert.equal(db.query('PRAGMA busy_timeout')[0].timeout, 5000);
+    } finally { db.close(); }
+  });
+});
+
 test('close is idempotent and operations reject after close', () => {
   const db = new SqliteDatabase(':memory:');
   assert.equal(db.query('SELECT 1 AS value')[0].value, 1);

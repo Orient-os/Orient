@@ -61,7 +61,7 @@ test('owner console requires an owner session and is served with restrictive sec
     assert.equal(response.status, 200);
     assert.match(response.headers.get('cache-control'), /no-store/);
     assert.match(response.headers.get('content-security-policy'), /frame-ancestors 'none'/);
-    assert.match(await response.text(), /لوحة تحكم المالك/);
+    assert.match(await response.text(), /لوحة تحكم الإدارة/);
   });
 });
 

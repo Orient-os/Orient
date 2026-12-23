@@ -9,6 +9,7 @@ const EventRepository = require('./json/event.repository');
 const CheckpointRepository = require('./json/checkpoint.repository');
 const IdempotencyRepository = require('./json/idempotency.repository');
 const ApprovalRepository = require('./json/approval.repository');
+const { assertStepStartPrincipal } = require('./approval-step-start');
 
 const MAX_AGGREGATE_JOURNAL_BYTES = 128 * 1024 * 1024;
 const AGGREGATE_JOURNAL_FILE = 'execution-aggregate-journal.json';
@@ -19,7 +20,9 @@ const AGGREGATE_TEMP_PREFIXES = Object.freeze([
   'events.json.tmp.',
   'events.json.restore.',
   'checkpoints.json.tmp.',
-  'checkpoints.json.restore.'
+  'checkpoints.json.restore.',
+  'approvals.json.tmp.',
+  'approvals.json.restore.'
 ]);
 
 function syncDirectory(directory) {
@@ -46,7 +49,7 @@ function readOnlyNoFollowFlags() {
 }
 
 class JsonPersistence {
-  constructor({ dataDirectory, rootDir } = {}) {
+  constructor({ dataDirectory, rootDir, onIdentityConflict } = {}) {
     this.dataDirectory = path.resolve(
       dataDirectory ||
       rootDir ||
@@ -57,11 +60,11 @@ class JsonPersistence {
     fs.mkdirSync(this.dataDirectory, { recursive: true });
 
     this.executions = new ExecutionRepository(
-      path.join(this.dataDirectory, 'executions.json')
+      path.join(this.dataDirectory, 'executions.json'), { onIdentityConflict }
     );
 
     this.events = new EventRepository(
-      path.join(this.dataDirectory, 'events.json')
+      path.join(this.dataDirectory, 'events.json'), { onIdentityConflict, executionRepository: this.executions }
     );
 
     this.checkpoints = new CheckpointRepository(
@@ -105,16 +108,20 @@ class JsonPersistence {
     this.executions.lockPath = this.aggregateLockPath;
     this.events.lockPath = this.aggregateLockPath;
     this.checkpoints.lockPath = this.aggregateLockPath;
+    this.approvals.lockPath = this.aggregateLockPath;
     this.executions.withLock = withAggregateLock;
     this.events.withLock = withAggregateLock;
     this.checkpoints.withLock = withAggregateLock;
+    this.approvals.withLock = withAggregateLock;
 
     const executionReadRaw = this.executions.readRaw.bind(this.executions);
     const eventRead = this.events.read.bind(this.events);
     const checkpointRead = this.checkpoints.read.bind(this.checkpoints);
+    const approvalRead = this.approvals.read.bind(this.approvals);
     this.executions.readRaw = (...args) => withAggregateLock(() => executionReadRaw(...args));
     this.events.read = (...args) => withAggregateLock(() => eventRead(...args));
     this.checkpoints.read = (...args) => withAggregateLock(() => checkpointRead(...args));
+    this.approvals.read = (...args) => withAggregateLock(() => approvalRead(...args));
 
     // Recover and clean up before the adapter can be observed as ready.
     withAggregateLock(() => {
@@ -151,8 +158,14 @@ class JsonPersistence {
     }
   }
 
-  captureAggregateBeforeImages() {
-    const beforeImages = this.aggregateFiles.map(({ name, repository }) => {
+  aggregateJournalFiles(version) {
+    return version === 2
+      ? [...this.aggregateFiles, { name: 'approvals.json', repository: this.approvals }]
+      : this.aggregateFiles;
+  }
+
+  captureAggregateBeforeImages(version = 1) {
+    const beforeImages = this.aggregateJournalFiles(version).map(({ name, repository }) => {
       const bytes = this.readAggregateBeforeImage(repository, name);
       return {
         name,
@@ -164,7 +177,7 @@ class JsonPersistence {
     });
 
     const journal = {
-      version: 1,
+      version,
       state: 'prepared',
       transactionId: crypto.randomUUID(),
       createdAt: new Date().toISOString(),
@@ -202,16 +215,17 @@ class JsonPersistence {
   }
 
   validateAggregateJournal(journal) {
-    if (!journal || journal.version !== 1 ||
+    if (!journal || ![1, 2].includes(journal.version) ||
         !['prepared', 'committed'].includes(journal.state) ||
         !Array.isArray(journal.beforeImages) ||
-        journal.beforeImages.length !== this.aggregateFiles.length) {
+        journal.beforeImages.length !== this.aggregateJournalFiles(journal.version).length) {
       throw aggregateError('Execution aggregate journal is invalid',
         'JSON_AGGREGATE_JOURNAL_CORRUPT');
     }
 
-    for (let index = 0; index < this.aggregateFiles.length; index += 1) {
-      const expected = this.aggregateFiles[index].name;
+    const files = this.aggregateJournalFiles(journal.version);
+    for (let index = 0; index < files.length; index += 1) {
+      const expected = files[index].name;
       const image = journal.beforeImages[index];
       if (!image || image.name !== expected || typeof image.exists !== 'boolean') {
         throw aggregateError('Execution aggregate journal file list is invalid',
@@ -238,8 +252,9 @@ class JsonPersistence {
   }
 
   restoreAggregateBeforeImages(journal) {
-    for (let index = 0; index < this.aggregateFiles.length; index += 1) {
-      const { repository } = this.aggregateFiles[index];
+    const files = this.aggregateJournalFiles(journal.version);
+    for (let index = 0; index < files.length; index += 1) {
+      const { repository } = files[index];
       const image = journal.beforeImages[index];
       if (!image.exists) {
         try { fs.unlinkSync(repository.filePath); }
@@ -413,26 +428,48 @@ class JsonPersistence {
       throw new TypeError('execution, events, and checkpoint are required for aggregate commit');
     }
 
-    return this.executions.withLock(() => {
-      const journal = this.captureAggregateBeforeImages();
-      this.writeAggregateJournal(journal);
+    return this.withAggregateJournal(1, () => {
+      const snapshot = executionMode === 'insert'
+        ? this.executions.insert(execution, options)
+        : this.executions.update(execution.executionId, execution, options);
+      if (!snapshot) throw aggregateError('Execution aggregate target does not exist', 'EXECUTION_NOT_FOUND');
+      const persistedEvents = this.events.appendMany(events, options);
+      return { snapshot, events: persistedEvents, checkpoint: this.checkpoints.save(checkpoint, options) };
+    });
+  }
 
-      let executionResult;
-      let eventsResult;
-      let checkpointResult;
+  commitApprovalStepStart(snapshot, options) {
+    assertStepStartPrincipal(snapshot, options);
+    return this.withAggregateJournal(2, () => {
+      if (!this.executions.findById(snapshot.executionId, options)) {
+        throw aggregateError('Execution aggregate target does not exist', 'EXECUTION_NOT_FOUND');
+      }
+      this.approvals.consumeForStepStart(snapshot, options);
+      return this.checkpoints.save(snapshot, options);
+    });
+  }
+
+  withAggregateJournal(version, work) {
+    return this.executions.withLock(() => {
+      const journal = this.captureAggregateBeforeImages(version);
+      this.writeAggregateJournal(journal);
+      let result;
       try {
-        executionResult = executionMode === 'insert'
-          ? this.executions.insert(execution, options)
-          : this.executions.update(execution.executionId, execution, options);
-        if (!executionResult) {
-          throw aggregateError('Execution aggregate target does not exist',
-            'EXECUTION_NOT_FOUND');
-        }
-        eventsResult = this.events.appendMany(events, options);
-        checkpointResult = this.checkpoints.save(checkpoint, options);
+        result = work();
         this.writeAggregateJournal({ ...journal, state: 'committed' });
       } catch (error) {
-        const committedMarker = this.readAggregateJournalState() === 'committed';
+        let committedMarker;
+        try {
+          const state = this.readAggregateJournalState();
+          if (version === 2 && !state) {
+            throw aggregateError('Approval checkpoint journal state cannot be confirmed', 'JSON_AGGREGATE_RECOVERY_FAILED');
+          }
+          committedMarker = state === 'committed';
+        } catch (recoveryError) {
+          error.recoveryRequired = true;
+          error.rollbackError = recoveryError;
+          throw error;
+        }
         if (!committedMarker) {
           try {
             this.restoreAggregateBeforeImages(journal);
@@ -444,13 +481,8 @@ class JsonPersistence {
           throw error;
         }
       }
-
       try { this.removeAggregateJournal(); } catch {}
-      return {
-        snapshot: executionResult,
-        events: eventsResult,
-        checkpoint: checkpointResult
-      };
+      return result;
     });
   }
 

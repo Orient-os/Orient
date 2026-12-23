@@ -1,5 +1,7 @@
 'use strict';
 
+const AppError = require('../errors/AppError');
+
 class AgentExecutionCoordinator {
   constructor({ agentOrchestrator, agentLoop, checkpoint, planExecutionGate, maxReplans = 3, validateReplannedPlan }) {
     if (!agentOrchestrator) throw new TypeError('agentOrchestrator is required');
@@ -77,6 +79,12 @@ class AgentExecutionCoordinator {
 
       currentPlan = gateResult.plan;
       currentValidation = gateResult.validation;
+      if (!resumed && currentPlan.steps.length === 0) {
+        if (currentRevision === 1 && currentPlan.intent === 'unknown' && !currentPlan.tool) {
+          throw new AppError('No available tool can handle this task with the current settings.', 422, 'TASK_GOAL_UNSUPPORTED');
+        }
+        throw new AppError('The planner returned no executable steps.', 500, 'EMPTY_EXECUTION_PLAN');
+      }
       context.record('plan.execution_gate.approved', {
         ...gateResult.receipt
       });
@@ -102,11 +110,12 @@ class AgentExecutionCoordinator {
           agentId: currentPlan.agentId || agentId || 'ORIENT_RUNTIME',
           isCancellationRequested,
           cancellationReason,
-          onCheckpoint: async ({ step, planRevision: checkpointPlanRevision, reason = resumed ? 'resume_step_completed' : 'step_completed' } = {}) => {
+          onCheckpoint: async ({ step, planRevision: checkpointPlanRevision, approvalConsumption, reason = resumed ? 'resume_step_completed' : 'step_completed' } = {}) => {
             if (typeof renewResumeLease === 'function') await renewResumeLease();
             context.metadata.planRevision = checkpointPlanRevision;
             context.metadata.replans = currentReplans;
-            return this.checkpoint(context, 'update', reason + ':plan-' + checkpointPlanRevision + ':step-' + step, persistencePrincipal);
+            const checkpointReason = reason + ':plan-' + checkpointPlanRevision + ':step-' + step;
+            return this.checkpoint(context, 'update', checkpointReason, persistencePrincipal, approvalConsumption);
           }
         }
       });

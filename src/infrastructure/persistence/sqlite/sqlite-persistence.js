@@ -48,10 +48,15 @@ const { assertExecutionIdentityUnchanged, preserveExecutionIdentity } = require(
 const SqliteDatabase = require('./sqlite-database');
 const { SqliteWorkflowRepository, SqliteWorkflowLeaseRepository } = require('./workflow.repository');
 const { SqliteMemoryRepository, SqliteMemoryAuditRepository } = require('./memory.repository');
+const { assertStepStartPrincipal, assertConsumableStepApproval } = require('../approval-step-start');
+const { assertPrincipalTenant, assertRecordBelongsToPrincipal } = require('../../../core/security/persistence-principal');
 const SqliteMemoryTransactionCoordinator = require('./memory-transaction-coordinator');
 
 class SqliteExecutionRepository {
-  constructor(db) { this.db = db; }
+  constructor(db, onIdentityConflict = null) {
+    this.db = db;
+    this.onIdentityConflict = onIdentityConflict;
+  }
 
   normalize(execution) {
     const now = new Date().toISOString();
@@ -73,19 +78,39 @@ class SqliteExecutionRepository {
     };
   }
 
-  findById(executionId, { tenantId = null } = {}) {
+  findById(executionId, { tenantId = null, persistencePrincipal = null } = {}) {
+    const principal = persistencePrincipal ? assertPrincipalTenant(persistencePrincipal, tenantId) : null;
     const rows = this.db.query('SELECT payload FROM executions WHERE execution_id = ? LIMIT 1', [executionId]);
     if (!rows.length) return null;
     const item = JSON.parse(rows[0].payload);
+    if (principal) return this.matchesReadScope(item, principal) ? item : null;
     return tenantId && item.metadata?.tenantId !== tenantId && !(tenantId === 'local' && !item.metadata?.tenantId) ? null : item;
   }
 
-  findAll({ tenantId = null } = {}) {
-    return this.db.query('SELECT payload FROM executions ORDER BY updated_at DESC;').map(row => JSON.parse(row.payload)).filter(item => !tenantId || item.metadata?.tenantId === tenantId || (tenantId === 'local' && !item.metadata?.tenantId));
+  matchesReadScope(item, principal) {
+    if (item.tenantId && item.metadata?.tenantId && item.tenantId !== item.metadata.tenantId) return false;
+    return (item.tenantId ?? item.metadata?.tenantId ?? 'local') === principal.tenantId &&
+      assertRecordBelongsToPrincipal(item, principal, {
+        skipConflictingIdentity: true, recordType: 'execution', onIdentityConflict: this.onIdentityConflict
+      });
   }
-  findPage({ tenantId = null, limit = 50, offset = 0 } = {}) {
+
+  findAll({ tenantId = null, persistencePrincipal = null } = {}) {
+    const principal = persistencePrincipal ? assertPrincipalTenant(persistencePrincipal, tenantId) : null;
+    const items = this.db.query('SELECT payload FROM executions ORDER BY updated_at DESC, execution_id DESC')
+      .map(row => JSON.parse(row.payload));
+    return items.filter(item => principal ? this.matchesReadScope(item, principal)
+      : !tenantId || item.metadata?.tenantId === tenantId || (tenantId === 'local' && !item.metadata?.tenantId));
+  }
+
+  findPage({ tenantId = null, limit = 50, offset = 0, persistencePrincipal = null } = {}) {
     const boundedLimit = Number.isInteger(limit) ? Math.max(1, Math.min(limit, 100)) : 50;
     const boundedOffset = Number.isInteger(offset) ? Math.max(0, Math.min(offset, 10000)) : 0;
+    if (persistencePrincipal) {
+      const tasks = this.findAll({ tenantId, persistencePrincipal });
+      return { total: tasks.length, limit: boundedLimit, offset: boundedOffset,
+        executions: tasks.slice(boundedOffset, boundedOffset + boundedLimit) };
+    }
     let where = '';
     const params = [];
     if (tenantId) {
@@ -169,7 +194,11 @@ class SqliteExecutionRepository {
 }
 
 class SqliteEventRepository {
-  constructor(db) { this.db = db; }
+  constructor(db, onIdentityConflict = null, executionRepository) {
+    this.db = db;
+    this.onIdentityConflict = onIdentityConflict;
+    this.executionRepository = executionRepository;
+  }
   normalize(event, tenantId = null) {
     const effectiveTenant = event?.data?.tenantId || tenantId || 'local';
     if (tenantId && effectiveTenant !== tenantId) {
@@ -279,10 +308,33 @@ class SqliteEventRepository {
       : this.db.query('SELECT payload FROM events ORDER BY timestamp ASC,event_id ASC');
     return rows.map(row => JSON.parse(row.payload));
   }
-  findByExecutionId(id, { tenantId = null, limit = null } = {}) {
+  findByExecutionId(id, { tenantId = null, limit = null, persistencePrincipal = null } = {}) {
+    const principal = persistencePrincipal ? assertPrincipalTenant(persistencePrincipal, tenantId) : null;
+    const effectiveTenant = principal?.tenantId ?? tenantId;
     let where = ' WHERE execution_id = ?';
     const params = [id];
-    if (tenantId) { where += ' AND tenant_id = ?'; params.push(tenantId); }
+    if (effectiveTenant) { where += ' AND tenant_id = ?'; params.push(effectiveTenant); }
+    if (principal) {
+      // One read snapshot binds the event rows to their execution; a caller's
+      // event identity alone cannot authorize access to its execution.
+      const rows = this.db.query(
+        'SELECT e.payload AS event_payload, x.payload AS execution_payload FROM executions x ' +
+        'LEFT JOIN events e ON e.execution_id = x.execution_id AND e.tenant_id = ? ' +
+        'WHERE x.execution_id = ? ORDER BY e.timestamp ASC,e.event_id ASC',
+        [effectiveTenant, id]
+      );
+      if (!rows.length || !this.executionRepository?.matchesReadScope(JSON.parse(rows[0].execution_payload), principal)) {
+        throw Object.assign(new Error('Execution not found'), { code: 'EXECUTION_NOT_FOUND' });
+      }
+      const events = rows.filter(row => row.event_payload !== null)
+        .map(row => JSON.parse(row.event_payload))
+        .filter(event => (!event.data?.tenantId || event.data.tenantId === effectiveTenant) &&
+          assertRecordBelongsToPrincipal(event, principal, {
+            paths: [['data', 'userId'], ['userId'], ['data', 'metadata', 'userId']],
+            skipConflictingIdentity: true, recordType: 'event', onIdentityConflict: this.onIdentityConflict
+          }));
+      return Number.isInteger(limit) && limit > 0 ? events.slice(-Math.min(limit, 200)) : events;
+    }
     if (Number.isInteger(limit) && limit > 0) {
       const boundedLimit = Math.min(limit, 200);
       return this.db.query('SELECT payload FROM events' + where + ' ORDER BY timestamp DESC,event_id DESC LIMIT ?', [...params, boundedLimit])
@@ -559,14 +611,14 @@ class SqliteApprovalRepository {
 }
 
 class SqlitePersistence {
-  constructor({ filePath } = {}) {
+  constructor({ filePath, onIdentityConflict } = {}) {
     this.db = new SqliteDatabase(filePath);
     try {
       this.memoryTransactionCoordinator = new SqliteMemoryTransactionCoordinator(this.db);
       this.memory = new SqliteMemoryRepository(this.db);
       this.memoryAudit = new SqliteMemoryAuditRepository(this.db, this.memoryTransactionCoordinator);
-      this.executions = new SqliteExecutionRepository(this.db);
-      this.events = new SqliteEventRepository(this.db);
+      this.executions = new SqliteExecutionRepository(this.db, onIdentityConflict);
+      this.events = new SqliteEventRepository(this.db, onIdentityConflict, this.executions);
       this.idempotency = new SqliteIdempotencyRepository(this.db);
       this.checkpoints = new SqliteCheckpointRepository(this.db);
       this.approvals = new SqliteApprovalRepository(this.db);
@@ -614,6 +666,22 @@ class SqlitePersistence {
       events: eventsResult,
       checkpoint: checkpointResult
     };
+  }
+
+  commitApprovalStepStart(snapshot, options) {
+    const principal = assertStepStartPrincipal(snapshot, options);
+    const { tenantId, approvalConsumption } = options;
+    return this.db.transaction(() => {
+      const execution = this.executions.findById(snapshot.executionId, { tenantId });
+      if (!execution) throw Object.assign(new Error('Execution not found'), { code: 'EXECUTION_NOT_FOUND' });
+      assertRecordBelongsToPrincipal(execution, principal, { forWrite: true });
+      const approval = this.approvals.findById(approvalConsumption.approvalId, { tenantId });
+      const usedAt = assertConsumableStepApproval(approval, snapshot, tenantId, approvalConsumption);
+      if (!this.approvals.consume(approval.approvalId, usedAt, tenantId)) {
+        throw Object.assign(new Error('Approval could not be consumed'), { code: 'APPROVAL_CONSUME_FAILED' });
+      }
+      return this.checkpoints.save(snapshot, { ...options, withinTransaction: true });
+    });
   }
 
   health() {

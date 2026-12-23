@@ -180,6 +180,7 @@ async function openDashboard(responses) {
     fetch: async (url, options) => {
       requests.push({ url, options });
       const response = url === '/owner/session' ? { csrfToken: 'fixture-csrf' } : responses[url];
+      if (typeof response === 'function') return response();
       return { ok: true, json: async () => response || {} };
     }
   });
@@ -213,7 +214,10 @@ test('owner approvals preview the file and gate resume on hash validation while 
   const summary = {
     kind: 'file_change', changeCount: 1, changes: [change], reviewNotice: 'Concurrent write warning'
   };
+  let confirmDecision;
+  const decisionSaved = new Promise(resolve => { confirmDecision = resolve; });
   const { nodes, requests } = await openDashboard({
+    '/owner/approvals/approved-id/decision': () => decisionSaved,
     '/owner/approvals?limit=50': { approvals: [
       { executionId: 'valid', approvalId: 'approved-id', summary },
       { executionId: 'invalid', summary: { ...summary, changes: [{ ...change, contentHashValid: false }] } }
@@ -229,15 +233,74 @@ test('owner approvals preview the file and gate resume on hash validation while 
   const [blocked, cancel] = flatten(invalid).filter(node => node.tag === 'button');
   assert.equal(approve.disabled, false);
   assert.equal(blocked.disabled, true);
-  await approve.handlers.click();
+  const approval = approve.handlers.click();
+  assert.deepEqual(requests.filter(request => request.options.method === 'POST').map(request => request.url), [
+    '/owner/approvals/approved-id/decision'
+  ]);
+  confirmDecision({ ok: true, json: async () => ({ ok: true }) });
+  await approval;
   await cancel.handlers.click();
   const mutations = requests.filter(request => request.options.method === 'POST');
   assert.deepEqual(mutations.map(({ url, options }) => [
     url, options.headers['X-ORIENT-CSRF'], JSON.parse(options.body)
   ]), [
+    ['/owner/approvals/approved-id/decision', 'fixture-csrf', { executionId: 'valid', decision: 'approved' }],
     ['/owner/executions/valid/resume', 'fixture-csrf', { approval: { approvalId: 'approved-id' } }],
     ['/owner/executions/invalid/cancel', 'fixture-csrf', { reason: 'owner_rejected' }]
   ]);
+});
+
+async function clickConflictingApproval({ status = 409, code = 'APPROVAL_DECISION_CONFLICT', recorded }) {
+  const decisionPath = '/owner/approvals/prior-approval/decision';
+  const recordedPath = decisionPath + '?executionId=pending-write';
+  const resumePath = '/owner/executions/pending-write/resume';
+  const { nodes, requests } = await openDashboard({
+    '/owner/approvals?limit=50': { approvals: [{
+      approvalId: 'prior-approval', executionId: 'pending-write',
+      summary: { kind: 'file_change', changeCount: 1, changes: [{
+        action: 'create', path: 'reviewed.txt', proposedContent: 'reviewed',
+        proposedContentSha256: 'a'.repeat(64), contentHashValid: true
+      }] }
+    }] },
+    [decisionPath]: () => ({ ok: false, status, json: async () => ({ code, message: 'Decision write failed' }) }),
+    [recordedPath]: { decision: recorded }
+  });
+  const approve = nodes.get('approval-items').children[0].children
+    .flatMap(child => child.children).find(node => node.textContent === 'موافقة واستئناف');
+  assert.equal(approve.disabled, false);
+  await approve.handlers.click();
+  const calls = requests.filter(({ url }) => [decisionPath, recordedPath, resumePath].includes(url));
+  assert.deepEqual(JSON.parse(calls[0].options.body), { executionId: 'pending-write', decision: 'approved' });
+  assert.equal(calls[0].options.headers['X-ORIENT-CSRF'], 'fixture-csrf');
+  return { calls, decisionPath, recordedPath, resumePath, message: nodes.get('approval-status').textContent };
+}
+
+test('owner dashboard resumes an approved decision recorded by a previous session after a 409 conflict', async () => {
+  const { calls, decisionPath, recordedPath, resumePath } = await clickConflictingApproval({ recorded: 'approved' });
+  assert.deepEqual(calls.map(({ url, options }) => [options.method, url]), [
+    ['POST', decisionPath], ['GET', recordedPath], ['POST', resumePath]
+  ]);
+  assert.deepEqual(JSON.parse(calls[2].options.body), { approval: { approvalId: 'prior-approval' } });
+  assert.equal(calls[2].options.headers['X-ORIENT-CSRF'], 'fixture-csrf');
+});
+
+test('owner dashboard reports a previously rejected decision and never sends resume', async () => {
+  const { calls, decisionPath, recordedPath, message } = await clickConflictingApproval({ recorded: 'rejected' });
+  assert.deepEqual(calls.map(({ url, options }) => [options.method, url]), [
+    ['POST', decisionPath], ['GET', recordedPath]
+  ]);
+  assert.match(message, /رُفضت الموافقة سابقًا/);
+});
+
+test('owner dashboard stops after unrelated decision errors without reading or resuming', async () => {
+  for (const failure of [
+    { code: 'APPROVAL_EXECUTION_MISMATCH' },
+    { status: 503, code: 'APPROVAL_DECISION_UNAVAILABLE' }
+  ]) {
+    const { calls, decisionPath, message } = await clickConflictingApproval(failure);
+    assert.deepEqual(calls.map(({ url, options }) => [options.method, url]), [['POST', decisionPath]]);
+    assert.equal(message, 'Decision write failed');
+  }
 });
 
 test('the security center retains its authenticated session badge and Runtime shortcuts', () => {

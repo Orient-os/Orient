@@ -1,5 +1,7 @@
 'use strict';
 
+const { MIN_OWNER_PASSWORD_LENGTH } = require('../src/core/security/password-policy');
+
 const repository = 'https://github.com/Orient-os/Orient';
 const installCommands = [
   'git clone https://github.com/Orient-os/Orient.git',
@@ -65,7 +67,7 @@ const en = {
     title: 'Install ORIENT locally',
     description: 'Run the development version on your own machine with Node.js 22 or later and npm.',
     setup: 'Install and start',
-    instructions: 'In a Bash-compatible terminal, run the commands below. Choose a temporary password with at least 15 characters that is not commonly used. Check the owner bootstrap guide for the version you install. The email address is your local sign-in identifier.',
+    instructions: `In a Bash-compatible terminal, run the commands below. Choose a temporary password with at least ${MIN_OWNER_PASSWORD_LENGTH} characters that is not commonly used. Check the owner bootstrap guide for the version you install. The email address is your local sign-in identifier.`,
     connect: 'Open your local runtime',
     signIn: 'When the runtime is ready, open http://127.0.0.1:8080/auth?mode=owner on the same device. Sign in with the identifier you configured, then change the temporary password when prompted.',
     local: 'This is a local development version. Keep the listener on loopback and use sample data for your first run.',
@@ -141,7 +143,7 @@ const ar = {
     title: 'ثبّت ORIENT على جهازك',
     description: 'شغّل نسخة التطوير محليًا باستخدام Node.js 22 أو إصدار أحدث، مع npm.',
     setup: 'ثبّت وشغّل',
-    instructions: 'نفّذ الأوامر التالية في طرفية تدعم Bash. اختر كلمة مرور مؤقتة غير شائعة من 15 حرفًا على الأقل. راجع دليل إعداد المالك للإصدار الذي تثبّته. عنوان البريد يُستخدم معرّفًا لتسجيل الدخول المحلي.',
+    instructions: `نفّذ الأوامر التالية في طرفية تدعم Bash. اختر كلمة مرور مؤقتة غير شائعة من ${MIN_OWNER_PASSWORD_LENGTH} حرفًا على الأقل. راجع دليل إعداد المالك للإصدار الذي تثبّته. عنوان البريد يُستخدم معرّفًا لتسجيل الدخول المحلي.`,
     connect: 'افتح بيئة التشغيل المحلية',
     signIn: 'بعد بدء التطبيق، افتح http://127.0.0.1:8080/auth?mode=owner من الجهاز نفسه. سجّل الدخول بالمعرّف الذي أعددته وغيّر كلمة المرور المؤقتة عندما يطلب التطبيق ذلك.',
     local: 'هذه نسخة تطوير محلية. أبقِ الاتصال على عنوان الجهاز المحلي واستخدم بيانات تجريبية في أول تشغيل.',

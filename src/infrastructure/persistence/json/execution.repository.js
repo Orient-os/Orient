@@ -54,7 +54,7 @@ function terminalConflict(currentStatus, requestedStatus) {
 }
 
 class ExecutionRepository {
-  constructor(filePath, { lockTimeoutMs = 30_000 } = {}) {
+  constructor(filePath, { lockTimeoutMs = 30_000, onIdentityConflict = null } = {}) {
     if (!filePath) {
       throw new TypeError('filePath is required');
     }
@@ -63,6 +63,7 @@ class ExecutionRepository {
     }
 
     this.lockTimeoutMs = lockTimeoutMs;
+    this.onIdentityConflict = onIdentityConflict;
     this.filePath = filePath;
     this.lockPath = `${filePath}.lock`;
     this.ensureStorage();
@@ -289,16 +290,34 @@ class ExecutionRepository {
     }
   }
 
+  matchesReadUser(execution, principal, includeUnowned = false) {
+    if (execution.tenantId && execution.metadata?.tenantId && execution.tenantId !== execution.metadata.tenantId) return false;
+    const owner = assertRecordBelongsToPrincipal(execution, principal, {
+      allowUnowned: includeUnowned, skipConflictingIdentity: !includeUnowned,
+      recordType: 'execution', onIdentityConflict: this.onIdentityConflict
+    });
+    return owner === principal.userId || (includeUnowned && owner === null);
+  }
+
   findAll({ tenantId = null, persistencePrincipal, includeUnowned = false } = {}) {
     const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
     assertUserPersistencePrincipal(principal);
     return this.readRaw()
-      .filter(execution => {
-        const owner = assertRecordBelongsToPrincipal(execution, principal, { allowUnowned: includeUnowned });
-        return owner === principal.userId || (includeUnowned && owner === null);
-      })
+      .filter(execution => this.matchesReadUser(execution, principal, includeUnowned))
       .map(execution => this.normalize(execution))
-      .filter(execution => !tenantId || execution.metadata?.tenantId === tenantId || (tenantId === 'local' && !execution.metadata?.tenantId));
+      .filter(execution => !tenantId || (execution.tenantId ?? 'local') === tenantId);
+  }
+
+  // A direct event read needs an exact canonical execution and strict ownership.
+  // Inspect just the matching ID, not unrelated conflicting identities.
+  findAuthorizedEventExecution(executionId, { tenantId, persistencePrincipal } = {}) {
+    const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+    assertUserPersistencePrincipal(principal);
+    const matches = this.readRaw()
+      .filter(execution => (execution.executionId || execution.id) === executionId)
+      .filter(execution => (execution.tenantId ?? execution.metadata?.tenantId ?? 'local') === principal.tenantId)
+      .filter(execution => this.matchesReadUser(execution, principal));
+    return matches.length === 1 ? this.normalize(matches[0]) : null;
   }
 
   findById(executionId, options = {}) {

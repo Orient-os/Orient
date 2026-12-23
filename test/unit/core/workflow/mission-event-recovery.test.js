@@ -174,3 +174,20 @@ test('does not treat a missing snapshot and missing event history as a legacy wo
   );
   fs.rmSync(s.dir, { recursive: true, force: true });
 });
+
+test('mission recovery forwards the caller principal to the durable repair', async t => {
+  const s = stores();
+  t.after(() => fs.rmSync(s.dir, { recursive: true, force: true }));
+  const mission = await seed(s);
+  const principal = jsonPrincipal('local', 'tenant-a');
+  const repair = s.workflows.repair.bind(s.workflows);
+  let usedPrincipal;
+  s.workflows.repair = (instance, options) => {
+    usedPrincipal = options.persistencePrincipal;
+    return repair(instance, options);
+  };
+  const recovery = new MissionEventRecovery({ eventRepository: s.events, workflowRepository: s.workflows });
+  const result = await recovery.reconcile(mission.workflowId, 'tenant-a', { persistencePrincipal: principal });
+  assert.equal(result.status, 'REPAIRED');
+  assert.equal(usedPrincipal, principal);
+});

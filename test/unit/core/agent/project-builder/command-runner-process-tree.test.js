@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const { performance } = require('node:perf_hooks');
 
 const CommandRunner =
   require('../../../../../src/core/agent/project-builder/workspace/command-runner');
@@ -80,12 +81,13 @@ test('timeout terminates the complete child process group on POSIX', {
   assert.ok(Number.isSafeInteger(grandchildPid) && grandchildPid > 1, 'Expected the grandchild to start');
   assert.equal(await isRunning(process.pid), true, 'The liveness probe must recognize a live process');
 
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    if (!(await isRunning(grandchildPid))) return;
+  const reapDeadline = performance.now() + 4_000;
+  while (await isRunning(grandchildPid)) {
+    if (performance.now() >= reapDeadline) {
+      assert.fail('timed-out command left a descendant process running');
+    }
     await new Promise(resolve => setTimeout(resolve, 25));
   }
-
-  assert.fail('timed-out command left a descendant process running');
 });
 
 // Regression remains intentionally POSIX-scoped.

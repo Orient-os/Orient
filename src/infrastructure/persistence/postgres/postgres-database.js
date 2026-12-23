@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const { assertPersistencePrincipal } = require('./persistence-principal');
+const { assertMigrationDatabaseRole } = require('./assert-migration-database-role');
 const { assertWorkerPersistencePrincipal } = require('../../../core/security/worker-persistence-principal');
 
 const BASE_SCHEMA = `
@@ -213,9 +214,20 @@ class PostgresDatabase {
     this.pool=pool; this.schema=schema;
   }
   async initialize() {
+    return this.#applyMigrations();
+  }
+  async migrateWithProvisionedRole() {
+    return this.#applyMigrations({ useMigrationRole: true });
+  }
+  async #applyMigrations({ useMigrationRole = false } = {}) {
     const client=await this.pool.connect();
     try {
       await client.query('BEGIN');
+      if (useMigrationRole) {
+        await assertMigrationDatabaseRole(client);
+        await client.query('SET LOCAL ROLE orient_owner');
+        await client.query('SET LOCAL search_path TO public');
+      }
       await client.query('SELECT pg_advisory_xact_lock($1)',[1407827128]);
       await client.query(BASE_SCHEMA);
       const current=await client.query('SELECT COALESCE(MAX(version),0)::int AS version FROM schema_migrations');

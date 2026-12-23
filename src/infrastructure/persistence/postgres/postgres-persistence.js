@@ -1903,8 +1903,13 @@ class PostgresPersistence {
     }
   }
 
+  // Low-level legacy initializer retained for existing isolated-schema callers.
   initialize() {
     return this.db.initialize();
+  }
+
+  checkSchemaForRuntime() {
+    return this.db.checkSchemaForRuntime();
   }
 
   health() {

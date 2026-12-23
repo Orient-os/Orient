@@ -1,9 +1,9 @@
 # Explicit PostgreSQL schema migration
 
-This is an opt-in operations command for PostgreSQL 17 and the roles provisioned by
-`npm run db:roles`. Existing runtime startup still applies migrations as it did
-before. The command does not change runtime privileges or enable read-only
-startup; JSON and SQLite are unaffected.
+PostgreSQL 17 runtime startup requires a current migration ledger. Apply migrations
+explicitly with the migrator login provisioned by `npm run db:roles`. Runtime
+startup checks the ledger in a read-only transaction and never applies schema
+changes. JSON and SQLite are unaffected.
 
 1. Back up an existing database and rehearse on a disposable copy. Role
    provisioning can transfer existing ORIENT object ownership. Do not put the
@@ -17,11 +17,25 @@ startup; JSON and SQLite are unaffected.
    command uses the same advisory lock, schema and migration history as
    legacy startup, all in one transaction, and rolls back a failed migration.
 
-The restricted login is verified before the transaction uses the owner role.
-The temporary role and schema search path do not persist after the transaction.
-This phase does not change grants to the runtime login or select it as the
-startup default. A later permissions and startup cutover needs its own review
-and database smoke test.
+The restricted migration login is verified before its transaction uses the owner
+role. The temporary role and schema search path do not persist after the
+transaction. Runtime startup reads with its configured runtime connection and
+does not elevate to the owner role.
+
+At the end of the same migration transaction, including an already-current
+ledger, the verified migrator grants SELECT to `orient_runtime` on the explicit
+`RUNTIME_READ_TABLES` allowlist in `postgres-runtime-read-grants.js`. It contains
+the ledger, executions, events, idempotency, checkpoints, execution resume
+leases, workflows, workflow leases, workflow dispatch claims, approvals,
+worker nodes, tenant quota limits/reservations, owner chat messages and owner
+work profiles. Missing, wrong-kind, or wrongly owned listed relations fail the
+transaction with the relation name. No further provisioning run or manual
+GRANT is required. No default SELECT privileges are added; unrelated tables and
+views receive no grant. The migration adds no INSERT, UPDATE, DELETE, CREATE,
+ownership or sequence privilege and does not remove previously existing grants.
+A complete write/sequence grant inventory, runtime role enforcement, checks for
+pre-existing excessive privileges, and write-path verification remain separate
+prerequisites for production cutover.
 
 ## Read-only migration preflight
 
@@ -34,4 +48,9 @@ ledger automatically.
 
 A successful check proves that the saved migration versions match this ORIENT
 build. It is not a physical schema, data integrity, or runtime-permission
-audit. Runtime startup is unchanged; no database role cutover is performed.
+audit. Runtime startup uses the same ledger comparison under its own read-only
+transaction. Missing or pending migrations stop startup before listen with
+instructions to run `npm run db:migrate` using the migrator role. Ahead or
+invalid histories also stop without repairs. A missing runtime read permission
+stops startup with instructions to check the runtime login and re-run the
+explicit migration command. No database role cutover is performed.

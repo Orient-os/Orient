@@ -685,7 +685,13 @@ start().catch(async (error) => {
   const diagnostic = typeof error?.toDiagnostic === 'function'
     ? error.toDiagnostic()
     : { code: error?.code || 'STARTUP_FAILED', message: error?.message || String(error) };
-  logger.error('ORIENT startup failed', diagnostic);
+  const actionablePostgresSchemaFailure = diagnostic.code === 'PERSISTENCE_INITIALIZATION_FAILED' &&
+    diagnostic.adapter === 'postgres' &&
+    ['42501', 'PERSISTENCE_SCHEMA_NOT_INITIALIZED', 'PERSISTENCE_SCHEMA_BEHIND',
+      'PERSISTENCE_SCHEMA_AHEAD', 'PERSISTENCE_SCHEMA_HISTORY_INVALID'].includes(diagnostic.actual);
+  logger.error(actionablePostgresSchemaFailure
+    ? 'ORIENT startup failed: ' + diagnostic.message
+    : 'ORIENT startup failed', diagnostic);
   await cleanupStartupFailure({
     eventStoreSubscriber,
     runtime,

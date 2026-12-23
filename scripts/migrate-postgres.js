@@ -2,6 +2,7 @@
 
 const { Pool } = require('pg');
 const { PostgresDatabase } = require('../src/infrastructure/persistence/postgres/postgres-database');
+const { RUNTIME_READ_TABLES } = require('../src/infrastructure/persistence/postgres/postgres-runtime-read-grants');
 
 async function runPostgresSchemaCommand({ env = process.env, createPool = options => new Pool(options), checkOnly }) {
   const connectionString = env.ORIENT_MIGRATION_DATABASE_URL?.trim();
@@ -51,7 +52,12 @@ if (require.main === module) {
       PERSISTENCE_SCHEMA_HISTORY_INVALID: 'Have a database operator inspect the migration history before making changes.',
       PERSISTENCE_SCHEMA_COMMAND_INVALID: 'Use npm run db:migrate or npm run db:check.'
     }[code] || 'Check ORIENT_MIGRATION_DATABASE_URL and the provisioned migrator role.';
-    process.stderr.write('ORIENT PostgreSQL schema command failed (' + code + '). ' + nextStep + '\n');
+    const invalidReadTable = ['PERSISTENCE_RUNTIME_READ_TABLE_MISSING', 'PERSISTENCE_RUNTIME_READ_TABLE_INVALID'].includes(code) &&
+      RUNTIME_READ_TABLES.includes(error.table);
+    const detail = invalidReadTable
+      ? 'Required runtime read table: ' + error.table + '. Have a database operator inspect the schema; no grants or migrations committed.'
+      : nextStep;
+    process.stderr.write('ORIENT PostgreSQL schema command failed (' + code + '). ' + detail + '\n');
     process.exitCode = 1;
   });
 }

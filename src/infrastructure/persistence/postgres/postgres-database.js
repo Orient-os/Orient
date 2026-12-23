@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const { assertPersistencePrincipal } = require('./persistence-principal');
 const { assertMigrationDatabaseRole } = require('./assert-migration-database-role');
+const { grantRuntimeReadTables } = require('./postgres-runtime-read-grants');
 const { assertWorkerPersistencePrincipal } = require('../../../core/security/worker-persistence-principal');
 
 const SCHEMA_MIGRATION_LOCK = 1407827128;
@@ -222,29 +223,33 @@ class PostgresDatabase {
     return this.#applyMigrations({ useMigrationRole: true });
   }
   async checkSchemaWithProvisionedRole() {
-    return this.#schemaTransaction({ useMigrationRole: true, readOnly: true }, async client => {
-      const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
-      const exists = await client.query("SELECT to_regclass('public.schema_migrations') AS ledger");
-      if (!exists.rows[0]?.ledger) {
-        fail('PERSISTENCE_SCHEMA_NOT_INITIALIZED', 'The PostgreSQL migration ledger does not exist.');
-      }
-      const { rows } = await client.query('SELECT version FROM public.schema_migrations ORDER BY version');
-      if (rows.length === 0) {
-        fail('PERSISTENCE_SCHEMA_NOT_INITIALIZED', 'The PostgreSQL migration ledger is empty.');
-      }
-      const expected = MIGRATIONS.map(migration => migration.version);
-      const currentVersion = rows.at(-1).version;
-      if (currentVersion > expected.at(-1)) {
-        fail('PERSISTENCE_SCHEMA_AHEAD', 'The PostgreSQL migration ledger is newer than this ORIENT version.');
-      }
-      if (rows.some((row, index) => row.version !== expected[index])) {
-        fail('PERSISTENCE_SCHEMA_HISTORY_INVALID', 'The PostgreSQL migration ledger is not a known migration prefix.');
-      }
-      if (rows.length < expected.length) {
-        fail('PERSISTENCE_SCHEMA_BEHIND', 'The PostgreSQL migration ledger has pending migrations.');
-      }
-      return { currentVersion };
-    });
+    return this.#schemaTransaction({ useMigrationRole: true, readOnly: true }, client => this.#readMigrationLedger(client));
+  }
+  async checkSchemaForRuntime() {
+    return this.#schemaTransaction({ useMigrationRole: false, readOnly: true }, client => this.#readMigrationLedger(client));
+  }
+  async #readMigrationLedger(client) {
+    const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
+    const exists = await client.query("SELECT to_regclass('public.schema_migrations') AS ledger");
+    if (!exists.rows[0]?.ledger) {
+      fail('PERSISTENCE_SCHEMA_NOT_INITIALIZED', 'The PostgreSQL migration ledger does not exist.');
+    }
+    const { rows } = await client.query('SELECT version FROM public.schema_migrations ORDER BY version');
+    if (rows.length === 0) {
+      fail('PERSISTENCE_SCHEMA_NOT_INITIALIZED', 'The PostgreSQL migration ledger is empty.');
+    }
+    const expected = MIGRATIONS.map(migration => migration.version);
+    const currentVersion = rows.at(-1).version;
+    if (currentVersion > expected.at(-1)) {
+      fail('PERSISTENCE_SCHEMA_AHEAD', 'The PostgreSQL migration ledger is newer than this ORIENT version.');
+    }
+    if (rows.some((row, index) => row.version !== expected[index])) {
+      fail('PERSISTENCE_SCHEMA_HISTORY_INVALID', 'The PostgreSQL migration ledger is not a known migration prefix.');
+    }
+    if (rows.length < expected.length) {
+      fail('PERSISTENCE_SCHEMA_BEHIND', 'The PostgreSQL migration ledger has pending migrations.');
+    }
+    return { currentVersion };
   }
   async #schemaTransaction({ useMigrationRole, readOnly }, work) {
     const client = await this.pool.connect();
@@ -286,6 +291,7 @@ class PostgresDatabase {
           await client.query('INSERT INTO schema_migrations(version) VALUES($1)',[migration.version]);
         }
       }
+      if (useMigrationRole) await grantRuntimeReadTables(client);
     });
   }
   async query(text,values=[]){return this.pool.query(text,values);}

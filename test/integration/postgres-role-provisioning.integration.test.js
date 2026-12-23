@@ -3,12 +3,101 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const { setTimeout: delay } = require('node:timers/promises');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const net = require('node:net');
 const { Pool } = require('pg');
 const { MIGRATIONS } = require('../../src/infrastructure/persistence/postgres/postgres-database');
 const { migratePostgres, checkPostgresSchema } = require('../../scripts/migrate-postgres');
 const { provisionPostgresRoles } = require('../../scripts/provision-postgres-roles');
 
 const enabled = process.env.ORIENT_RUN_ROLE_PROVISIONING_INTEGRATION === '1';
+
+// Use the real application entry point and a disposable owner identity. No
+// administrative or migrator connection is passed to the child process.
+async function exerciseRuntimeStartup(databaseUrl, { expectedFailure = false, failureMessage = /npm run db:migrate with the migrator role/ } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-runtime-schema-test-'));
+  const listener = net.createServer();
+  let child;
+  let closed;
+  try {
+    listener.listen(0, '127.0.0.1');
+    await once(listener, 'listening');
+    const port = listener.address().port;
+    await new Promise(resolve => listener.close(resolve));
+    const origin = 'http://127.0.0.1:' + port;
+    const bootstrap = 'fixture-bootstrap-' + randomUUID();
+    const rotated = 'fixture-rotated-' + randomUUID();
+    const env = {
+      ...process.env, NODE_ENV: 'production', ORIENT_OWNER_BOOTSTRAP_PASSWORD: bootstrap,
+      ORIENT_OWNER_EMAIL: 'pg-fixture@orient.invalid', ORIENT_DATA_DIR: path.join(root, '.orient-data'),
+      ORIENT_ACTION_AUDIT_DIRECTORY: path.join(root, 'audit'), ORIENT_PERSISTENCE: 'postgres',
+      ORIENT_PERSISTENCE_PROFILE: 'local', ORIENT_PERSISTENCE_CAPABILITIES: '', ORIENT_TENANT_ID: 'local',
+      ORIENT_DATABASE_URL: databaseUrl, DATABASE_URL: '', ORIENT_MIGRATION_DATABASE_URL: '',
+      ORIENT_ADMIN_DATABASE_URL: '', ORIENT_MODEL_PROVIDER: 'none', ORIENT_ALLOW_UNSANDBOXED: '',
+      ORIENT_BROWSER_RUNTIME_ORIGIN: '', HOST: '127.0.0.1', PORT: String(port)
+    };
+    child = spawn(process.execPath, ['app.js'], {
+      cwd: path.resolve(__dirname, '../..'), env, stdio: ['ignore', 'pipe', 'pipe']
+    });
+    let output = '';
+    child.stdout.on('data', data => { output += data; });
+    child.stderr.on('data', data => { output += data; });
+    closed = once(child, 'close');
+    let exited = false;
+    closed.then(() => { exited = true; });
+    const post = (endpoint, body, headers = {}) => fetch(origin + endpoint, {
+      method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(body), signal: AbortSignal.timeout(2000)
+    });
+    let login;
+    const deadline = Date.now() + 10000;
+    while (!exited && Date.now() < deadline) {
+      try { login = await post('/api/owner/login', { username: 'Admin', password: bootstrap }); break; }
+      catch { await delay(80); }
+    }
+    if (expectedFailure) {
+      assert.equal(login, undefined, 'invalid ledger must not open the HTTP listener');
+      assert.equal(exited, true, 'startup must exit rather than hang');
+      assert.deepEqual(await closed, [1, null]);
+      assert.match(output, failureMessage);
+      assert.doesNotMatch(output, /ORIENT started/);
+    } else {
+      assert.ok(login, 'restricted runtime application must become ready');
+      assert.equal(login.status, 200);
+      const cookie = result => result.headers.get('set-cookie').split(';', 1)[0];
+      const token = (await login.json()).csrfToken;
+      const rotation = await post('/api/owner/password', { password: rotated, confirmPassword: rotated },
+        { Cookie: cookie(login), 'X-ORIENT-CSRF': token });
+      assert.equal(rotation.status, 200);
+      const response = await fetch(origin + '/api/v1/tasks', {
+        headers: { Cookie: cookie(rotation) }, signal: AbortSignal.timeout(3000)
+      });
+      assert.equal(response.status, 200);
+      assert.deepEqual((await response.json()).items, []);
+      child.kill('SIGTERM');
+      let shutdownTimer;
+      try {
+        const timeout = new Promise((_, reject) => {
+          shutdownTimer = setTimeout(() => reject(new Error('Runtime did not stop after SIGTERM')), 5000);
+        });
+        assert.deepEqual(await Promise.race([closed, timeout]), [0, null]);
+      } finally { clearTimeout(shutdownTimer); }
+    }
+  } finally {
+    if (listener.listening) await new Promise(resolve => listener.close(resolve));
+    if (child && child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGKILL');
+      await closed;
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
 
 test('PostgreSQL 17 provisions isolated ORIENT roles and transfers owned objects', { skip: !enabled }, async t => {
   const pool = new Pool({ connectionString: process.env.DATABASE_URL, application_name: 'orient-role-provisioning-integration-test' });
@@ -119,6 +208,121 @@ test('PostgreSQL 17 provisions isolated ORIENT roles and transfers owned objects
         await pool.query('DROP DATABASE ' + databaseName);
       }
     });
+    await t.test('restricted runtime starts only with a current ledger and cannot mutate schema or data', async () => {
+      const databaseName = 'orient_startup_' + randomUUID().replaceAll('-', '');
+      const target = new URL(process.env.DATABASE_URL);
+      target.pathname = '/' + databaseName;
+      await pool.query('CREATE DATABASE ' + databaseName);
+      const admin = new Pool({ connectionString: target.toString() });
+      const migratorPassword = 'migrator-fixture-' + randomUUID();
+      const runtimePassword = 'runtime-fixture-' + randomUUID();
+      try {
+        await provisionPostgresRoles({ pool: admin, migratorPassword, runtimePassword });
+        const migrator = new URL(target);
+        migrator.username = 'orient_migrator';
+        migrator.password = migratorPassword;
+        const runtime = new URL(target);
+        runtime.username = 'orient_runtime_login';
+        runtime.password = runtimePassword;
+        const migrationEnv = { ORIENT_MIGRATION_DATABASE_URL: migrator.toString() };
+        await exerciseRuntimeStartup(runtime.toString(), { expectedFailure: true });
+        assert.equal((await admin.query("SELECT to_regclass('public.schema_migrations') AS ledger")).rows[0].ledger, null);
+        await migratePostgres({ env: migrationEnv });
+        const tables = ['schema_migrations', 'executions', 'events', 'idempotency', 'checkpoints',
+          'execution_resume_leases', 'workflows', 'workflow_leases', 'workflow_dispatch_claims',
+          'approvals', 'worker_nodes', 'tenant_quota_limits', 'tenant_quota_reservations',
+          'owner_chat_messages', 'owner_work_profiles'];
+        // Only the actual provision + migrate commands grant runtime reads.
+        let runtimePool;
+        try {
+          runtimePool = new Pool({ connectionString: runtime.toString() });
+          const versions = (await runtimePool.query('SELECT version FROM public.schema_migrations ORDER BY version')).rows;
+          assert.deepEqual(versions.map(row => row.version), MIGRATIONS.map(m => m.version));
+          // Simulate a future owner-created relation in public outside the contract.
+          const ownerClient = await admin.connect();
+          try {
+            await ownerClient.query('BEGIN');
+            await ownerClient.query('SET LOCAL ROLE orient_owner');
+            await ownerClient.query('CREATE TABLE public.runtime_unlisted_fixture (payload text)');
+            await ownerClient.query('CREATE VIEW public.runtime_unlisted_view AS SELECT payload FROM public.runtime_unlisted_fixture');
+            await ownerClient.query('COMMIT');
+          } catch (error) {
+            await ownerClient.query('ROLLBACK');
+            throw error;
+          } finally { ownerClient.release(); }
+          for (const name of ['runtime_unlisted_fixture', 'runtime_unlisted_view']) {
+            await assert.rejects(runtimePool.query('SELECT * FROM public.' + name), { code: '42501' });
+          }
+        } finally { if (runtimePool) await runtimePool.end(); }
+        const catalogSql = `SELECT c.relname, c.relkind, c.relowner, c.relacl
+          FROM pg_class c WHERE c.relnamespace='public'::regnamespace ORDER BY c.relname,c.relkind`;
+        const ledgerSql = 'SELECT version, applied_at FROM public.schema_migrations ORDER BY version';
+        const catalogBefore = (await admin.query(catalogSql)).rows;
+        const ledgerBefore = (await admin.query(ledgerSql)).rows;
+        await exerciseRuntimeStartup(runtime.toString());
+        assert.deepEqual((await admin.query(catalogSql)).rows, catalogBefore);
+        assert.deepEqual((await admin.query(ledgerSql)).rows, ledgerBefore);
+        const privileges = (await admin.query(`SELECT c.relname,
+          has_table_privilege('orient_runtime_login', c.oid, 'SELECT') AS sel,
+          has_table_privilege('orient_runtime_login', c.oid, 'INSERT') AS ins,
+          has_table_privilege('orient_runtime_login', c.oid, 'UPDATE') AS upd,
+          has_table_privilege('orient_runtime_login', c.oid, 'DELETE') AS del
+          FROM pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relkind='r'`)).rows;
+        assert.deepEqual(privileges.map(row => row.relname).sort(), [...tables, 'runtime_unlisted_fixture'].sort());
+        for (const row of privileges) {
+          assert.deepEqual([row.sel, row.ins, row.upd, row.del], [tables.includes(row.relname), false, false, false], row.relname);
+        }
+        const flags = (await admin.query(`SELECT has_schema_privilege('orient_runtime_login', 'public', 'CREATE') AS can_create,
+          pg_has_role('orient_runtime_login', 'orient_owner', 'MEMBER') AS is_owner`)).rows[0];
+        assert.deepEqual(flags, { can_create: false, is_owner: false });
+        // A repeated command leaves catalog ACLs and ledger timestamps unchanged.
+        await migratePostgres({ env: migrationEnv });
+        assert.deepEqual((await admin.query(catalogSql)).rows, catalogBefore);
+        assert.deepEqual((await admin.query(ledgerSql)).rows, ledgerBefore);
+        const unrelated = new Pool({ connectionString: runtime.toString() });
+        try {
+          await assert.rejects(unrelated.query('SELECT * FROM public.runtime_unlisted_fixture'), { code: '42501' });
+          await assert.rejects(unrelated.query('SELECT * FROM public.runtime_unlisted_view'), { code: '42501' });
+        } finally { await unrelated.end(); }
+        // Simulate a missing permission in a disposable database; the product
+        // command, never the test, repairs it.
+        await admin.query('REVOKE SELECT ON public.schema_migrations FROM orient_runtime');
+        await exerciseRuntimeStartup(runtime.toString(), {
+          expectedFailure: true, failureMessage: /PostgreSQL runtime read permission is missing.*npm run db:migrate/
+        });
+        await migratePostgres({ env: migrationEnv });
+        assert.deepEqual((await admin.query(catalogSql)).rows, catalogBefore);
+        assert.deepEqual((await admin.query(ledgerSql)).rows, ledgerBefore);
+        await admin.query('DELETE FROM public.schema_migrations WHERE version=$1', [MIGRATIONS.at(-1).version]);
+        const behind = (await admin.query(ledgerSql)).rows;
+        await exerciseRuntimeStartup(runtime.toString(), { expectedFailure: true });
+        assert.deepEqual((await admin.query(ledgerSql)).rows, behind);
+        assert.deepEqual((await admin.query(catalogSql)).rows, catalogBefore);
+        // A table created in a later migration is deliberately removed. With a
+        // current ledger, the helper must fail instead of silently skipping it.
+        await migratePostgres({ env: migrationEnv });
+        await admin.query('DROP TABLE public.owner_work_profiles');
+        const brokenCatalog = (await admin.query(catalogSql)).rows;
+        const brokenLedger = (await admin.query(ledgerSql)).rows;
+        await assert.rejects(migratePostgres({ env: migrationEnv }), error =>
+          error.code === 'PERSISTENCE_RUNTIME_READ_TABLE_MISSING' && error.message.includes('owner_work_profiles'));
+        assert.deepEqual((await admin.query(catalogSql)).rows, brokenCatalog);
+        assert.deepEqual((await admin.query(ledgerSql)).rows, brokenLedger);
+        const cli = spawn(process.execPath, ['scripts/migrate-postgres.js'], {
+          cwd: path.resolve(__dirname, '../..'), env: { ...process.env, ...migrationEnv },
+          stdio: ['ignore', 'pipe', 'pipe']
+        });
+        let stderr = '';
+        cli.stderr.on('data', data => { stderr += data; });
+        cli.stdout.resume();
+        assert.deepEqual(await once(cli, 'close'), [1, null]);
+        assert.match(stderr, /PERSISTENCE_RUNTIME_READ_TABLE_MISSING.*owner_work_profiles/);
+      } finally {
+        await admin.end();
+        await pool.query('DROP DATABASE ' + databaseName);
+      }
+    });
+
   } finally {
     const owned = await pool.query(`
       SELECT c.relname, c.relkind

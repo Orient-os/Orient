@@ -323,7 +323,7 @@ class SqliteEventRepository {
         'WHERE x.execution_id = ? ORDER BY e.timestamp ASC,e.event_id ASC',
         [effectiveTenant, id]
       );
-      if (!rows.length || !this.executionRepository.matchesReadScope(JSON.parse(rows[0].execution_payload), principal)) {
+      if (!rows.length || !this.executionRepository?.matchesReadScope(JSON.parse(rows[0].execution_payload), principal)) {
         throw Object.assign(new Error('Execution not found'), { code: 'EXECUTION_NOT_FOUND' });
       }
       const events = rows.filter(row => row.event_payload !== null)

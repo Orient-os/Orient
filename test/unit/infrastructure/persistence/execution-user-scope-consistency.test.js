@@ -113,3 +113,9 @@ test('standalone JSON repository cannot prove ownership without its execution re
   const standalone = new EventRepository(path.join(root, 'events.json'));
   assert.throws(() => standalone.findByExecutionId('own', options), { code: 'EXECUTION_NOT_FOUND' });
 });
+
+test('standalone SQLite repository cannot prove ownership without its execution repository', t => {
+  const { db, events } = fixture(t, 'sqlite');
+  const standalone = new events.constructor(db);
+  assert.throws(() => standalone.findByExecutionId('own', options), { code: 'EXECUTION_NOT_FOUND' });
+});

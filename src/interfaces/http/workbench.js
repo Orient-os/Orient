@@ -287,6 +287,17 @@
         body: JSON.stringify({ goal, idempotencyKey: state.pendingKey })
       });
     } catch (error) {
+      // This specific Runtime error is a definitive rejection, not an
+      // ambiguous delivery. Other errors retain the key for reconciliation.
+      if (error.status === 422 && error.code === 'TASK_GOAL_UNSUPPORTED') {
+        state.pendingKey = null;
+        state.pendingGoal = null;
+        persistPendingTask();
+        message('submitMessage', 'تم رفض المهمة: ' + error.message, 'error');
+        setConnection(true, 'الخادم متصل · رفض المهمة مؤكد');
+        button.disabled = false;
+        return;
+      }
       // Only a failed/ambiguous POST keeps the idempotency key for a safe retry.
       message('submitMessage', 'لم يمكن تأكيد نتيجة الإرسال: ' + error.message + '\nأعد المحاولة دون تغيير نص المهمة للحفاظ على مفتاح منع التكرار.', 'error');
       setConnection(false, 'تعذر تأكيد نتيجة الطلب؛ قد تكون النتيجة غير محسومة');

@@ -75,7 +75,7 @@ function readBoundedFile(fd, maxBytes) {
 }
 
 class EventRepository {
-  constructor(filePath, { lockTimeoutMs = 30000, onIdentityConflict = null } = {}) {
+  constructor(filePath, { lockTimeoutMs = 30000, onIdentityConflict = null, executionRepository = null } = {}) {
     if (!filePath) {
       throw new TypeError('filePath is required');
     }
@@ -85,6 +85,7 @@ class EventRepository {
 
     this.lockTimeoutMs = lockTimeoutMs;
     this.onIdentityConflict = onIdentityConflict;
+    this.executionRepository = executionRepository;
     this.directory = path.resolve(path.dirname(filePath));
     this.filePath = path.join(this.directory, path.basename(filePath));
     this.lockPath = this.filePath + '.lock';
@@ -351,6 +352,25 @@ class EventRepository {
 
   findByExecutionId(executionId, options = {}) {
     if (!executionId) return [];
+    if (options.persistencePrincipal) {
+      const principal = assertPrincipalTenant(options.persistencePrincipal, options.tenantId);
+      assertUserPersistencePrincipal(principal);
+      let execution;
+      try {
+        execution = this.executionRepository?.findAuthorizedEventExecution(executionId, {
+          tenantId: principal.tenantId, persistencePrincipal: principal
+        });
+      } catch {
+        // A missing, unreadable or corrupt execution store cannot prove ownership.
+        throw Object.assign(new Error('Execution not found'), { code: 'EXECUTION_NOT_FOUND' });
+      }
+      if (!execution || execution.executionId !== executionId) {
+        throw Object.assign(new Error('Execution not found'), { code: 'EXECUTION_NOT_FOUND' });
+      }
+      // The authenticated tenant must also bound the events, including when the
+      // caller omits the redundant tenant option.
+      options = { ...options, tenantId: principal.tenantId };
+    }
     return this.findAll(options).filter(event => event.executionId === executionId);
   }
 

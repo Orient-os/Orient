@@ -40,8 +40,8 @@ The documented default listener is `127.0.0.1:8080`. Open `http://127.0.0.1:8080
 
 1. Open `http://127.0.0.1:8080/workbench` in the same browser.
 2. Confirm the page reflects the real server/API state. An empty task list is acceptable; invented task rows are not.
-3. Submit a harmless read-only goal, such as: `لخّص قدراتك المتاحة حاليًا، واذكر بوضوح ما لا تستطيع تنفيذه.`
-4. Inspect the returned task status and available events. Record whether the task completed, failed, or requires approval; do not infer success from the HTTP response alone.
+3. Choose the read-only project audit preset **فحص المشروع**, review the filled goal, and explicitly select **إرسال المهمة**. Choosing the preset alone must not create a task. This task can run without configuring a model provider. A goal that cannot be handled with the current settings returns HTTP 422 with code `TASK_GOAL_UNSUPPORTED`; this is a rejection, not a completed task.
+4. Inspect the returned task status and available events. Record whether the task completed, failed, or requires approval; do not infer success from the HTTP response alone. For a completed audit, find the bounded project audit summary, record one observation in your own words, and verify that the summary states that tests and builds were not run. A detected name is a conventional path observation (or a supported project manifest), not proof of a directory type, a test inventory, or successful tests. If the summary cannot be found or displayed, record that separately from task completion.
 5. Refresh the page and inspect the same task again. Confirm the task identity and recorded state remain consistent.
 6. Sign out. Verify that `/workbench` and owner-only task/API access are denied until the owner signs in again.
 

@@ -184,7 +184,14 @@
       const observation = document.createElement('div');
       observation.className = 'detail-cell';
       const name = document.createElement('small');
-      name.textContent = label;
+      if (key === 'manifest') {
+        name.textContent = label;
+      } else {
+        const isolatedName = document.createElement('bdi');
+        isolatedName.dir = 'ltr';
+        isolatedName.textContent = label;
+        name.append(isolatedName);
+      }
       const value = document.createElement('strong');
       value.textContent = labels[summary[key]];
       observation.append(name, value);

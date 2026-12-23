@@ -19,6 +19,22 @@ async function verifyWorkbenchAudit(t, ownerContext, baseUrl) {
     assert.equal(response.status(), 201);
     const { task } = await response.json();
     assert.equal(task.status, 'completed');
+    async function checkLabelDirections() {
+      const names = page.locator('#projectAuditSummary .detail-cell small');
+      await names.last().waitFor({ state: 'attached' });
+      assert.deepEqual(await names.allTextContents(), [
+        'src/', 'test/', 'AGENT.md', '.git', 'ملف تعريف المشروع المدعوم'
+      ]);
+      const isolated = await names.locator('bdi').evaluateAll(elements => elements.map(element => ({
+        text: element.textContent,
+        direction: getComputedStyle(element).direction,
+        unicodeBidi: getComputedStyle(element).unicodeBidi
+      })));
+      assert.deepEqual(isolated, ['src/', 'test/', 'AGENT.md', '.git'].map(text => ({
+        text, direction: 'ltr', unicodeBidi: 'isolate'
+      })), 'Latin audit labels must retain their punctuation order');
+      assert.equal(await names.last().evaluate(element => getComputedStyle(element).direction), 'rtl');
+    }
     async function checkDetails() {
       await page.waitForFunction(id => document.querySelector('#taskDetails .task-id')?.textContent === id, task.id);
       const summary = page.locator('#projectAuditSummary');
@@ -40,6 +56,7 @@ async function verifyWorkbenchAudit(t, ownerContext, baseUrl) {
       assert.match(text, /لم تُشغّل الاختبارات أو البناء/);
       assert.doesNotMatch(text, /projectRoot|agentInstructions|safe-to-proceed|score/);
     }
+    await t.test('Workbench preserves Latin audit label order in RTL', checkLabelDirections);
     await checkDetails();
     const screenshot = path.join(process.cwd(), 'artifacts', 'website-brand', 'workbench-project-audit-summary.png');
     fs.mkdirSync(path.dirname(screenshot), { recursive: true });
@@ -47,6 +64,7 @@ async function verifyWorkbenchAudit(t, ownerContext, baseUrl) {
     assert.ok(fs.statSync(screenshot).size > 1000, 'audit panel screenshot must contain rendered pixels');
     await page.reload();
     await page.locator('#taskList .task').filter({ hasText: task.id }).click();
+    await checkLabelDirections();
     await checkDetails();
     await page.route('**/api/v1/tasks/' + task.id, async route => {
       const response = await route.fetch();

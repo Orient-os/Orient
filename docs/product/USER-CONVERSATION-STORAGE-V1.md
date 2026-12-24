@@ -1,5 +1,7 @@
 # User conversation aggregate — 2A1 internal storage contract
 
+Historical 2A1 contract; superseded by [internal 2A2 v2](USER-CONVERSATION-STORAGE-V2.md). No v1 migration or real user history was enabled.
+
 **Not a released capability.** This slice is an internal repository contract with
 synthetic acceptance fixtures. No Runtime composition, public HTTP route, user
 interface, inference, credentials, or permission has been activated. The read-only

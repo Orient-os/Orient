@@ -654,8 +654,8 @@ test('SQLite owner export/restore excludes separate conversation DB and leaves t
   assert.deepEqual(sourceChat.snapshot(),beforeSource);
   assert.deepEqual(targetChat.snapshot(),beforeTarget);
   const canaries=[sourceChat.input,sourceChat.answer,targetChat.input,targetChat.answer];
-  assertNoCanary(assert,source.root,canaries,[sourceChat.root]);
-  assertNoCanary(assert,target.root,canaries,[targetChat.root]);
+  assertNoCanary(assert,source.root,canaries,[sourceChat.root,sourceChat.legacyRoot]);
+  assertNoCanary(assert,target.root,canaries,[targetChat.root,targetChat.legacyRoot]);
   const logFile=path.resolve(__dirname,'../../../../orient.log');
   if(fs.existsSync(logFile)){
     const log=fs.readFileSync(logFile);

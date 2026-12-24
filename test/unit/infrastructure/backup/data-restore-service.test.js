@@ -1221,7 +1221,7 @@ test('JSON owner export/restore excludes separate user conversations and leaves 
   assert.deepEqual(sourceChat.snapshot(),beforeSource);
   assert.deepEqual(targetChat.snapshot(),beforeTarget);
   assertNoCanary(assert,source.root,[sourceChat.input,sourceChat.answer,targetChat.input,targetChat.answer],
-    [sourceChat.root,targetChat.root]);
+    [sourceChat.root,sourceChat.legacyRoot,targetChat.root,targetChat.legacyRoot]);
   if(fs.existsSync(path.join(repoRoot,'orient.log'))) {
     const log=fs.readFileSync(path.join(repoRoot,'orient.log'));
     for(const canary of [sourceChat.input,sourceChat.answer,targetChat.input,targetChat.answer])assert.ok(!log.includes(canary));

@@ -15,6 +15,8 @@ const { MIGRATIONS } = require('../../src/infrastructure/persistence/postgres/po
 const { migratePostgres, checkPostgresSchema } = require('../../scripts/migrate-postgres');
 const { provisionPostgresRoles } = require('../../scripts/provision-postgres-roles');
 
+const { proveCallerReadContract } = require('../helpers/postgres-caller-read-contract');
+
 const enabled = process.env.ORIENT_RUN_ROLE_PROVISIONING_INTEGRATION === '1';
 
 // Use the real application entry point and a disposable owner identity. No
@@ -74,6 +76,22 @@ async function exerciseRuntimeStartup(databaseUrl, { expectedFailure = false, fa
       const rotation = await post('/api/owner/password', { password: rotated, confirmPassword: rotated },
         { Cookie: cookie(login), 'X-ORIENT-CSRF': token });
       assert.equal(rotation.status, 200);
+      // Real public login must still be refused by the production PostgreSQL gate.
+      const signup = await post('/api/auth/register', { username: 'PgCallerFixture', password: 'fixture-caller-' + randomUUID() });
+      assert.equal(signup.status, 201);
+      const callerCookie = cookie(signup);
+      assert.equal((await signup.json()).role, 'user');
+      const me = await fetch(origin + '/api/auth/me', { headers: { Cookie: callerCookie }, signal: AbortSignal.timeout(3000) });
+      assert.equal(me.status, 200);
+      assert.equal((await me.json()).role, 'user');
+      const mutation = await post('/api/v1/tasks', { goal: 'fixture must not execute' }, { Cookie: callerCookie });
+      assert.equal(mutation.status, 401);
+      assert.equal((await mutation.json()).code, 'OWNER_AUTH_REQUIRED');
+      for (const endpoint of ['/api/v1/tasks', '/api/v1/tasks/fixture', '/api/v1/tasks/fixture/events']) {
+        const denied = await fetch(origin + endpoint, { headers: { Cookie: callerCookie }, signal: AbortSignal.timeout(3000) });
+        assert.equal(denied.status, 401, endpoint);
+        assert.equal((await denied.json()).code, 'OWNER_AUTH_REQUIRED');
+      }
       const response = await fetch(origin + '/api/v1/tasks', {
         headers: { Cookie: cookie(rotation) }, signal: AbortSignal.timeout(3000)
       });
@@ -208,7 +226,7 @@ test('PostgreSQL 17 provisions isolated ORIENT roles and transfers owned objects
         await pool.query('DROP DATABASE ' + databaseName);
       }
     });
-    await t.test('restricted runtime starts only with a current ledger and cannot mutate schema or data', async () => {
+    await t.test('restricted runtime starts only with a current ledger and cannot mutate schema or data', async t => {
       const databaseName = 'orient_startup_' + randomUUID().replaceAll('-', '');
       const target = new URL(process.env.DATABASE_URL);
       target.pathname = '/' + databaseName;
@@ -260,6 +278,7 @@ test('PostgreSQL 17 provisions isolated ORIENT roles and transfers owned objects
         const catalogBefore = (await admin.query(catalogSql)).rows;
         const ledgerBefore = (await admin.query(ledgerSql)).rows;
         await exerciseRuntimeStartup(runtime.toString());
+        await proveCallerReadContract(t, admin, runtime.toString());
         assert.deepEqual((await admin.query(catalogSql)).rows, catalogBefore);
         assert.deepEqual((await admin.query(ledgerSql)).rows, ledgerBefore);
         const privileges = (await admin.query(`SELECT c.relname,

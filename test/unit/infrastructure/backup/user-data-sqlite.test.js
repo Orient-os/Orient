@@ -224,8 +224,27 @@ function canonicalJson(value) {
 test('SQLite export writes the four allowlisted payloads and leaves the database untouched', t => {
   if (process.platform !== 'linux') return t.skip('export v1 supports native Linux only');
   const source = createSourceFixture(t);
-  const beforeBytes = fs.readFileSync(source.databaseFile);
-  const beforeStat = fs.statSync(source.databaseFile);
+  // Snapshot one opened inode at a time, outside the lifetime of the
+  // SQLite connection. A pathname stat followed by a pathname read could
+  // compare metadata and bytes from different files.
+  const snapshot = () => {
+    const fd = fs.openSync(source.databaseFile, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    try {
+      const stat = fs.fstatSync(fd);
+      assert.equal(stat.isFile(), true);
+      assert.equal(stat.nlink, 1);
+      const bytes = fs.readFileSync(fd);
+      const afterRead = fs.fstatSync(fd);
+      assert.equal(afterRead.dev, stat.dev);
+      assert.equal(afterRead.ino, stat.ino);
+      assert.equal(afterRead.size, stat.size);
+      assert.equal(afterRead.mtimeMs, stat.mtimeMs);
+      return { stat, bytes };
+    } finally {
+      fs.closeSync(fd);
+    }
+  };
+  const before = snapshot();
   const { destination, result } = exportSqliteArchive(source);
   assert.equal(result.entries, 4);
   const decoded = decodeArchive(destination);
@@ -245,8 +264,11 @@ test('SQLite export writes the four allowlisted payloads and leaves the database
   assert.deepEqual(JSON.parse(decoded.payloads.get('owner-chat-conversation.json').toString('utf8')),
     source.chat);
   assert.equal(decoded.bytes.includes(Buffer.from('execution-secret-marker')), false);
-  assert.deepEqual(fs.readFileSync(source.databaseFile), beforeBytes);
-  assert.equal(fs.statSync(source.databaseFile).mtimeMs, beforeStat.mtimeMs);
+  const after = snapshot();
+  assert.deepEqual(after.bytes, before.bytes);
+  assert.equal(after.stat.dev, before.stat.dev);
+  assert.equal(after.stat.ino, before.stat.ino);
+  assert.equal(after.stat.mtimeMs, before.stat.mtimeMs);
   assert.equal(fs.existsSync(source.databaseFile + '-wal'), false);
   assert.equal(fs.existsSync(source.databaseFile + '-shm'), false);
 });

@@ -100,6 +100,8 @@ The command takes the shared maintenance lock and refuses if an active restore j
 
 The Runtime and standalone website inspect both recovery journals under the maintenance lock before creating persistence adapters, repositories, or listeners. If both `restore-journal.json` and `memory-transaction-journal.json` exist, startup fails closed without changing either journal. Use the read-only inspection command to see the paths and state. Do not manually delete journals or temporary files. The maintenance-lock recovery command repairs only the maintenance lock; it does not repair restore or memory journals.
 
+SQLite interruption has two distinct recovery boundaries. If a table transaction committed and the SQLite connection closed before the restore journal recorded `APPLIED`, startup can verify the staged payload and roll back the incomplete restore using its before-images. If the interrupted process left an unresolved `-wal`, `-shm`, or rollback `-journal` file, startup refuses recovery and preserves the active restore journal. Do not delete, truncate, rename, or checkpoint these SQLite sidecars manually, and do not run the normal Runtime to clear them. Stop all writers, preserve the complete database, sidecars, staging directory and journals in a protected copy, and obtain a separately reviewed SQLite recovery procedure. Recovering a stale maintenance lock alone is not authorization to repair SQLite or discard any recovery evidence.
+
 A final receipt is retained at:
 
     data/agent/.orient-restore/RESTORE_ID/final-journal.json

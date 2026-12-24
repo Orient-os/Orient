@@ -34,18 +34,22 @@ function privateDirectory(directory) {
 }
 
 // The caller supplies the already-acquired runtime capability, not a path
-// to arbitrary user data. No app.js composition, HTTP endpoint, model or
-// permission is wired in this slice.
-function openConversationStore({engine,repoRoot,maintenanceLock}={}) {
+// to arbitrary user data. The internal v3 HTTP composition uses this one
+// handle; opening it never grants model, network or owner authority.
+function openConversationStore({engine,repoRoot,maintenanceLock,schemaVersion=2}={}) {
   let root,adapter,registered=false;
   try {
     const strategy=linuxLockStrategy(repoRoot,maintenanceLock);
     invariant(engine==='json'||engine==='sqlite');
+    invariant(schemaVersion===2||schemaVersion===3);
     const agentIdentity=privateDirectory(strategy.agentDirectory);
-    // Refuse the entire former root, even if it only contains an engine marker.
-    try { fs.lstatSync(path.join(strategy.agentDirectory,'conversations-v1')); fail('CONVERSATION_SCHEMA_UNSUPPORTED'); }
-    catch(error){if(error.code!=='ENOENT')throw error;}
-    root=path.join(strategy.agentDirectory,'conversations-v2');
+    // Refuse incompatible roots in either direction, even an engine marker.
+    // A deployment or downgrade must never silently hide existing history.
+    for(const version of [1,2,3].filter(v=>v!==schemaVersion)){
+      try { fs.lstatSync(path.join(strategy.agentDirectory,'conversations-v'+version)); fail('CONVERSATION_SCHEMA_UNSUPPORTED'); }
+      catch(error){if(error.code!=='ENOENT')throw error;}
+    }
+    root=path.join(strategy.agentDirectory,'conversations-v'+schemaVersion);
     invariant(!openRoots.has(root));
     invariant(ensurePrivateStorageDirectory(root,{mode:0o700,repairPermissions:false,create:true})===root);
     syncDirectory(strategy.agentDirectory);
@@ -74,7 +78,7 @@ function openConversationStore({engine,repoRoot,maintenanceLock}={}) {
     };
     openRoots.add(root);registered=true;
     adapter=engine==='json'?new JsonConversationAdapter(root,verify)
-      :new (require('./sqlite-adapter'))(root,verify);
+      :new (require('./sqlite-adapter'))(root,verify,schemaVersion);
     const activeAttempts=new Map(), barriers=new Set(), tickets=createTicketRegistry();
     let closed=false,closing=false,poisoned=false;
     const poisonScopes=new Set();
@@ -93,18 +97,18 @@ function openConversationStore({engine,repoRoot,maintenanceLock}={}) {
     }
     function transact(scope,operation,{create=false}={}) {
       return protect(scope,()=>adapter.transact(scope,(raw,storedRevision)=>{
-        const record=raw===null?(create?empty(scope):null):decode(raw,scope);
+        const record=raw===null?(create?empty(scope,schemaVersion):null):decode(raw,scope,schemaVersion);
         if(storedRevision!==null)invariant(record!==null&&record.revision===storedRevision);
         const decision=operation(record);
         if(!decision.changed)return {result:decision.result};
-        assertRecord(record,scope);
+        assertRecord(record,scope,schemaVersion);
         return {result:decision.result,raw:serialize(record),revision:record.revision};
       }));
     }
     function readRecord(scope) {
       return protect(scope,()=>{
         const {raw,revision}=adapter.read(scope);
-        const record=raw===null?null:decode(raw,scope);
+        const record=raw===null?null:decode(raw,scope,schemaVersion);
         if(revision!==null)invariant(record!==null&&record.revision===revision);
         return record;
       });
@@ -126,12 +130,14 @@ function openConversationStore({engine,repoRoot,maintenanceLock}={}) {
     }
     function readReady(scope) {checkBarrier(scope);const record=readRecord(scope);ready(record);return record;}
     function issue(principal,kind,id) {
-      const scope=ownScope(principal),record=readReady(scope)??empty(scope);
+      const scope=ownScope(principal),record=readReady(scope)??empty(scope,schemaVersion);
       const c=kind==='append'?record.conversations.find(c=>c.id===id):undefined;
       if(kind==='append'&&!c)fail('CONVERSATION_NOT_FOUND');
       return tickets.issue(principal,kind,record,c);
     }
-    function admit(principal,ticket,input,kind){
+    function admit(principal,ticket,input,kind,notReady=false){
+      if(notReady&&schemaVersion!==3)fail('CONVERSATION_SCHEMA_UNSUPPORTED');
+      if(kind!=='create'&&kind!=='append')fail('CONVERSATION_REQUEST_INVALID');
       const scope=ownScope(principal);checkBarrier(scope);ensureUsable(scope);
       const t=tickets.verify(principal,ticket,kind);
       const req={conversationId:t.conversationId,requestId:t.requestId,generation:t.generation,
@@ -140,15 +146,22 @@ function openConversationStore({engine,repoRoot,maintenanceLock}={}) {
       const result=transact(scope,record=>{
         if(!record)fail('CONVERSATION_NOT_FOUND');
         ready(record);
-        return reserve(record,req,kind,t.createEpoch);
+        const reserved=reserve(record,req,kind,t.createEpoch);
+        if(!notReady)return reserved;
+        // Neither a PENDING payload nor an active/model slot ever escapes
+        // this transaction. Only its terminal record is serialized.
+        const r=reserved.result;
+        return transition(record,{conversationId:r.conversationId,turnId:r.turnId,attemptId:r.attemptId,
+          generation:r.generation,conversationGeneration:r.conversationGeneration,failureCode:'LOCAL_MODEL_NOT_READY'},'FAILED');
       },{create:kind==='create'});
+      if(notReady)return Object.freeze(result);
       const controller=new AbortController();
       activeAttempts.set(result.attemptId,{scope:key(scope),conversationId:result.conversationId,controller});
       return Object.freeze({...result,signal:controller.signal});
     }
     function finish(principal,req,state) {
       const scope=ownScope(principal);checkBarrier(scope);
-      validateCompletion(req,state);
+      validateCompletion(req,state,schemaVersion);
       const result=transact(scope,record=>{
         if(record===null)fail('CONVERSATION_NOT_FOUND');
         ready(record);
@@ -159,11 +172,11 @@ function openConversationStore({engine,repoRoot,maintenanceLock}={}) {
       if(state==='CANCELLED')active?.controller.abort();
       return Object.freeze(result);
     }
-    function publicTurn(t) {return {id:t.id,createdAt:t.createdAt,endedAt:t.endedAt,state:t.state,input:t.input,answer:t.answer,failureCode:t.failureCode};}
+    function publicTurn(t) {return {id:t.id,createdAt:t.createdAt,endedAt:t.endedAt,state:t.state,input:t.input,answer:t.answer,failureCode:t.failureCode,...(schemaVersion===3?{source:t.source}:{})};}
     function publicConversation(c) {return {id:c.id,createdAt:c.createdAt,updatedAt:c.updatedAt,turns:c.turns.map(publicTurn)};}
     function lifecycle(principal,action,id) {
       const scope=ownScope(principal);checkBarrier(scope);
-      const before=readRecord(scope)??empty(scope);
+      const before=readRecord(scope)??empty(scope,schemaVersion);
       if(action==='delete'||action==='clear'){
         assertActive(before);
         if(id!==undefined&&!before.conversations.some(c=>c.id===id))fail('CONVERSATION_NOT_FOUND');
@@ -185,6 +198,17 @@ function openConversationStore({engine,repoRoot,maintenanceLock}={}) {
       issueAppend(principal,id){if(!validId(id))fail('CONVERSATION_REQUEST_INVALID');return issue(principal,'append',id);},
       createAndReserve(principal,ticket,input){return admit(principal,ticket,input,'create');},
       appendAndReserve(principal,ticket,input){return admit(principal,ticket,input,'append');},
+      ...(schemaVersion===3?{
+        recordLocalNotReady(principal,kind,ticket,input){return admit(principal,ticket,input,kind,true);},
+        cancelTicket(principal,kind,ticket){
+          const scope=ownScope(principal);checkBarrier(scope);ensureUsable(scope);
+          if(kind!=='create'&&kind!=='append')fail('CONVERSATION_REQUEST_INVALID');
+          // There is no live inference in this slice. Cancel only the exact
+          // as-yet-unused session-bound ticket; never mutate terminal turns.
+          const t=tickets.verify(principal,ticket,kind);
+          return Object.freeze({cancelled:true,conversationId:t.conversationId,requestId:t.requestId});
+        }
+      }:{}),
       commitTurn(principal,req){return finish(principal,req,'COMPLETED');},
       failTurn(principal,req){return finish(principal,req,'FAILED');},
       cancelTurn(principal,req){return finish(principal,req,'CANCELLED');},
@@ -207,12 +231,12 @@ function openConversationStore({engine,repoRoot,maintenanceLock}={}) {
         const scope=ownScope(principal);
         if(!validId(id)||!validId(requestId))fail('CONVERSATION_REQUEST_INVALID');
         const t=readReady(scope)?.conversations.find(c=>c.id===id)?.turns.find(t=>t.requestId===requestId);
-        return Object.freeze(t?{state:t.state,conversationId:id,turnId:t.id,reserved:false}:{state:'UNKNOWN',reserved:false});
+        return Object.freeze(t?{state:t.state,conversationId:id,turnId:t.id,reserved:false,...(schemaVersion===3?{source:t.source,failureCode:t.failureCode}:{})}:{state:'UNKNOWN',reserved:false});
       },
       listOwn(principal,options={}){
         const scope=ownScope(principal);
         if(!options||typeof options!=='object'||Array.isArray(options)||Object.keys(options).some(k=>k!=='limit'&&k!=='cursor'))fail('CONVERSATION_REQUEST_INVALID');
-        const {limit=50,cursor=null}=options,record=readReady(scope)??empty(scope);
+        const {limit=50,cursor=null}=options,record=readReady(scope)??empty(scope,schemaVersion);
         if(!Number.isInteger(limit)||limit<1||limit>100)fail('CONVERSATION_REQUEST_INVALID');
         const offset=cursor===null?0:tickets.parseCursor(principal,cursor,record.revision);
         const conversations=record.conversations.slice(offset,offset+limit).map(c=>({id:c.id,createdAt:c.createdAt,updatedAt:c.updatedAt,turnCount:c.turns.length}));
@@ -221,7 +245,7 @@ function openConversationStore({engine,repoRoot,maintenanceLock}={}) {
       },
       exportOwn(principal){
         const scope=ownScope(principal),record=readReady(scope);
-        return {schemaVersion:2,exportedAt:new Date().toISOString(),conversations:record?.conversations.map(publicConversation)??[]};
+        return {schemaVersion,exportedAt:new Date().toISOString(),conversations:record?.conversations.map(publicConversation)??[]};
       },
       setQuotaOwn(principal,n){
         const scope=ownScope(principal);checkBarrier(scope);

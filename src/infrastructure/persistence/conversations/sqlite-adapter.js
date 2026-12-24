@@ -9,12 +9,13 @@ const { QUOTA_BYTES, invariant, fail } = require('../../../core/conversations/co
 const DEFINITION = 'CREATE TABLE conversation_aggregates (tenant_id TEXT NOT NULL, user_id TEXT NOT NULL, revision INTEGER NOT NULL CHECK (revision > 0), payload TEXT NOT NULL, PRIMARY KEY (tenant_id,user_id)) STRICT';
 
 class ConversationDatabase extends SecureSqliteDatabase {
+  get schemaVersion(){return 2;}
   assertSupportedSchemaVersion() {
     const version=this.query('PRAGMA user_version')[0].user_version;
     const objects=this.query("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name");
     if(version===0){ invariant(objects.length===0); return; }
-    if(version!==2)fail('CONVERSATION_SCHEMA_UNSUPPORTED');
-    invariant(version===2 && objects.length===1 && objects[0].type==='table' &&
+    if(version!==this.schemaVersion)fail('CONVERSATION_SCHEMA_UNSUPPORTED');
+    invariant(version===this.schemaVersion && objects.length===1 && objects[0].type==='table' &&
       objects[0].name==='conversation_aggregates' && objects[0].sql===DEFINITION);
   }
   initialize() {
@@ -25,7 +26,7 @@ class ConversationDatabase extends SecureSqliteDatabase {
       if(version===0){
         this.assertSupportedSchemaVersion();
         this.exec(DEFINITION);
-        this.exec('PRAGMA user_version=2;');
+        this.exec(this.schemaVersion===3?'PRAGMA user_version=3;':'PRAGMA user_version=2;');
       }
       this.assertSupportedSchemaVersion();
     });
@@ -36,15 +37,21 @@ class ConversationDatabase extends SecureSqliteDatabase {
   }
 }
 
+class ConversationDatabaseV3 extends ConversationDatabase {
+  get schemaVersion(){return 3;}
+}
+
 class SqliteConversationAdapter {
-  constructor(root,verify) {
+  constructor(root,verify,schemaVersion=2) {
     this.verify=verify;verify();
     const names=fs.readdirSync(root);
     invariant(names.every(name=>name==='engine'||/^conversations\.sqlite(?:-(?:wal|shm|journal))?$/.test(name)));
     // A missing canonical database with surviving sidecars is never empty.
     invariant(names.includes('conversations.sqlite')||!names.some(name=>name.startsWith('conversations.sqlite-')));
     for(const name of names.filter(name=>name!=='engine'))inspect(path.join(root,name));
-    const db=new ConversationDatabase(path.join(root,'conversations.sqlite'));
+    invariant(schemaVersion===2||schemaVersion===3);
+    const Database=schemaVersion===3?ConversationDatabaseV3:ConversationDatabase;
+    const db=new Database(path.join(root,'conversations.sqlite'));
     try {
       syncDirectory(root);
       verify();

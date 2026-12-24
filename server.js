@@ -135,6 +135,10 @@ function createOwnerServer(options = {}) {
     try { fs.chmodSync(usersFile, 0o600); } catch {}
   }
   const userSessions = new Map();
+  const earlyUserSessionRevocation=options.earlyUserSessionRevocation===true;
+  function revokeUserSessions(userId){
+    for(const [token,session] of userSessions)if(session.userId===userId)userSessions.delete(token);
+  }
   const sessions = new Map();
   const attempts = new Map();
   const registrationAttempts = new Map();
@@ -345,10 +349,14 @@ function createOwnerServer(options = {}) {
         try { persistUsers(nextUsers); }
         catch { return sendJson(res, 500, { error: 'تعذر حفظ كلمة المرور بأمان.' }); }
         attempts.delete(ip);
+        const updatedUser=nextUsers.find(user=>user.id===currentUser.id);
+        if(earlyUserSessionRevocation)revokeUserSessions(currentUser.id);
         await options.onUserPairingRevoked?.(currentUser.id);
-        for (const [token, activeSession] of userSessions) {
-          if (activeSession.userId === currentUser.id) userSessions.delete(token);
-        }
+        if(!earlyUserSessionRevocation)revokeUserSessions(currentUser.id);
+        // A subsequent account change can supersede this rotation while
+        // pairing cleanup is outstanding. Do not issue an older session.
+        else if(users.find(user=>user.id===currentUser.id)!==updatedUser)
+          return sendJson(res,409,{error:'Account changed',code:'USER_ACCOUNT_CHANGED'});
         const token = crypto.randomBytes(32).toString('base64url');
         startUserSession(token, currentUser);
         return sendJson(res, 200, { ok: true }, { 'Set-Cookie': userCookie(token, req) });
@@ -381,10 +389,9 @@ function createOwnerServer(options = {}) {
       try { persistUsers(nextUsers); }
       catch { return sendJson(res, 500, { error: 'Could not safely save the account status.' }); }
       if (body.disabled) {
+        if(earlyUserSessionRevocation)revokeUserSessions(userId);
         await options.onUserPairingRevoked?.(userId);
-        for (const [token, userSession] of userSessions) {
-          if (userSession.userId === userId) userSessions.delete(token);
-        }
+        if(!earlyUserSessionRevocation)revokeUserSessions(userId);
       }
       const updated = users[index];
       return sendJson(res, 200, { ok: true, user: { id: updated.id, username: updated.username, disabled: updated.disabled } });
@@ -438,10 +445,9 @@ function createOwnerServer(options = {}) {
         try { persistUsers(nextUsers); }
         catch { return sendJson(res, 500, { error: 'Could not safely update the account.' }); }
         if (body.disabled) {
+          if(earlyUserSessionRevocation)revokeUserSessions(userId);
           await options.onUserPairingRevoked?.(userId);
-          for (const [token, session] of userSessions) {
-            if (session.userId === userId) userSessions.delete(token);
-          }
+          if(!earlyUserSessionRevocation)revokeUserSessions(userId);
         }
         return sendJson(res, 200, { ok: true, id: userId, disabled: body.disabled });
       }

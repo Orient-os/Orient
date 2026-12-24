@@ -14,6 +14,7 @@ const RESERVED_BYTES = 6 * ANSWER_LIMIT + 512;
 const LIFECYCLE_HEADROOM = 128;
 const STATES = new Set(['PENDING', 'COMPLETED', 'FAILED', 'CANCELLED', 'INDETERMINATE']);
 const FAILURES = new Set(['ANSWER_UNAVAILABLE', 'ANSWER_FAILED', 'ANSWER_TIMEOUT']);
+const validFailure=(code,version)=>FAILURES.has(code)||(version===3&&code==='LOCAL_MODEL_NOT_READY');
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const errors = new Set([
   'CONVERSATION_PRINCIPAL_REQUIRED', 'CONVERSATION_STORAGE_UNAVAILABLE',
@@ -58,8 +59,9 @@ function ownScope(principal) {
   }
   return { tenantId: issued.tenantId, userId: issued.userId };
 }
-function empty(scope) {
-  return { schemaVersion: 2, tenantId: scope.tenantId, userId: scope.userId,
+function empty(scope,version=2) {
+  invariant(version===2||version===3);
+  return { schemaVersion: version, tenantId: scope.tenantId, userId: scope.userId,
     revision: 0, generation: 1, createEpoch: 1, status:'ACTIVE', quotaBytes: QUOTA_BYTES, conversations: [] };
 }
 function serialize(record) { return JSON.stringify(record); }
@@ -70,9 +72,10 @@ function logicalBytes(record) {
   }
   return bytes;
 }
-function assertRecord(record, scope) {
+function assertRecord(record, scope,version=2) {
+  invariant(version===2||version===3);
   invariant(keys(record, ['schemaVersion','tenantId','userId','revision','generation','createEpoch','status','quotaBytes','conversations']) &&
-    record.schemaVersion === 2 && record.tenantId === scope.tenantId && record.userId === scope.userId &&
+    record.schemaVersion === version && record.tenantId === scope.tenantId && record.userId === scope.userId &&
     positive(record.revision) && positive(record.generation) && positive(record.createEpoch) &&
     ['ACTIVE','DISABLED','DELETED'].includes(record.status) && positive(record.quotaBytes) && record.quotaBytes <= QUOTA_BYTES &&
     Array.isArray(record.conversations));
@@ -84,7 +87,9 @@ function assertRecord(record, scope) {
       Array.isArray(c.turns) && c.turns.length > 0);
     conversationIds.add(c.id);
     for (const t of c.turns) {
-      invariant(keys(t,['id','requestId','createdAt','state','startedAt','endedAt','attemptId','input','answer','failureCode','reservedBytes']) &&
+      const fields=['id','requestId','createdAt','state','startedAt','endedAt','attemptId','input','answer','failureCode','reservedBytes'];
+      if(version===3)fields.push('source');
+      invariant(keys(t,fields) && (version!==3||t.source==='LOCAL') &&
         validId(t.id) && !turnIds.has(t.id) && validId(t.requestId) && !requests.has(t.requestId) &&
         validId(t.attemptId) && !attempts.has(t.attemptId) && utc(t.createdAt) && utc(t.startedAt) &&
         validText(t.input,INPUT_LIMIT) && t.input.length > 0 && STATES.has(t.state));
@@ -95,7 +100,7 @@ function assertRecord(record, scope) {
       } else {
         invariant(utc(t.endedAt) && t.reservedBytes === 0);
         if (t.state === 'COMPLETED') invariant(validText(t.answer,ANSWER_LIMIT) && t.failureCode === null);
-        else invariant(t.answer === null && (t.state === 'FAILED' ? FAILURES.has(t.failureCode) : t.failureCode === null));
+        else invariant(t.answer === null && (t.state === 'FAILED' ? validFailure(t.failureCode,version) : t.failureCode === null));
       }
     }
   }
@@ -104,13 +109,13 @@ function assertRecord(record, scope) {
     (record.status !== 'DELETED' || record.conversations.length === 0));
   return record;
 }
-function decode(raw, scope) {
+function decode(raw, scope,version=2) {
   invariant(typeof raw === 'string' && raw.isWellFormed() && Buffer.byteLength(raw,'utf8') <= QUOTA_BYTES);
   let record;
   try { record = JSON.parse(raw); } catch { fail('CONVERSATION_STORAGE_UNAVAILABLE'); }
-  if (record?.schemaVersion !== 2) fail('CONVERSATION_SCHEMA_UNSUPPORTED');
+  if (record?.schemaVersion !== version) fail('CONVERSATION_SCHEMA_UNSUPPORTED');
   invariant(serialize(record) === raw); // rejects alternate/duplicate-key encoding
-  return assertRecord(record,scope);
+  return assertRecord(record,scope,version);
 }
 function advance(record) {
   invariant(Number.isSafeInteger(record.revision) && record.revision < Number.MAX_SAFE_INTEGER);
@@ -119,7 +124,7 @@ function advance(record) {
 function receipt(record, conversation, turn, reserved = false) {
   return { conversationId:conversation.id, turnId:turn.id, requestId:turn.requestId,
     attemptId:turn.attemptId, generation:record.generation, conversationGeneration:conversation.generation,
-    state:turn.state, reserved };
+    state:turn.state, reserved, ...(record.schemaVersion===3?{source:turn.source,failureCode:turn.failureCode}:{}) };
 }
 function validateReserve(req) {
   if (!keys(req,['conversationId','requestId','generation','conversationGeneration','input']) ||
@@ -155,6 +160,7 @@ function reserve(record, req, kind, createEpoch) {
   const turn = { id:randomUUID(), requestId:req.requestId, createdAt:now, state:'PENDING',
     startedAt:now, endedAt:null, attemptId:randomUUID(), input:req.input, answer:null,
     failureCode:null, reservedBytes:RESERVED_BYTES };
+  if(record.schemaVersion===3)turn.source='LOCAL';
   conversation.turns.push(turn);
   conversation.updatedAt = now;
   advance(record);
@@ -190,7 +196,7 @@ function setQuota(record,quotaBytes) {
   if(logicalBytes(record)+LIFECYCLE_HEADROOM>quotaBytes)fail('CONVERSATION_QUOTA_EXCEEDED');
   return {changed:true,result:Object.freeze({quotaBytes})};
 }
-function validateCompletion(req,state) {
+function validateCompletion(req,state,version=2) {
   const expected = ['conversationId','turnId','attemptId','generation','conversationGeneration'];
   if (state === 'COMPLETED') expected.push('answer');
   if (state === 'FAILED') expected.push('failureCode');
@@ -198,11 +204,11 @@ function validateCompletion(req,state) {
       !validId(req.attemptId) || !positive(req.generation) || !positive(req.conversationGeneration))
     fail('CONVERSATION_REQUEST_INVALID');
   if (state === 'COMPLETED' && !validText(req.answer,ANSWER_LIMIT)) fail('CONVERSATION_ANSWER_INVALID');
-  if (state === 'FAILED' && !FAILURES.has(req.failureCode)) fail('CONVERSATION_FAILURE_INVALID');
+  if (state === 'FAILED' && !validFailure(req.failureCode,version)) fail('CONVERSATION_FAILURE_INVALID');
 }
 
 function transition(record, req, state) {
-  validateCompletion(req,state);
+  validateCompletion(req,state,record.schemaVersion);
   assertActive(record);
   const conversation = record.conversations.find(c => c.id === req.conversationId);
   const turn = conversation?.turns.find(t => t.id === req.turnId);

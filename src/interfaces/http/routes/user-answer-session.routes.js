@@ -4,10 +4,10 @@ const {randomBytes,createHmac,timingSafeEqual}=require('node:crypto');
 const {createPersistencePrincipal}=require('../../../core/security/persistence-principal');
 const {validateLocalRuntimeRequest}=require('../browser-runtime-origin-policy');
 
-const MAX_BODY_BYTES=4096,BODY_TIMEOUT_MS=5000;
+const MAX_BODY_BYTES=4096,MAX_TURN_BODY_BYTES=32768,BODY_TIMEOUT_MS=5000;
 const TOKEN=/^[A-Za-z0-9_-]{43}$/;
 const TAG=/^[a-f0-9]{64}$/;
-const SINGLE_HEADERS=new Set(['cookie','host','origin','sec-fetch-site','x-orient-csrf','x-orient-user-chat-session','content-type','content-length']);
+const SINGLE_HEADERS=new Set(['cookie','host','origin','sec-fetch-site','x-orient-csrf','x-orient-user-chat-session','x-orient-user-chat-init','content-type','content-length','transfer-encoding']);
 const deny=(status,code,authenticationOutcome='not_evaluated')=>Object.freeze({ok:false,status,code,authenticationOutcome});
 function singleSecurityHeaders(req){
   if(!Array.isArray(req.rawHeaders))return false;
@@ -44,7 +44,7 @@ function equal(value,expected,regex){
   return typeof value==='string'&&typeof expected==='string'&&value.length===expected.length&&regex.test(value)&&regex.test(expected)&&
     timingSafeEqual(Buffer.from(value,'utf8'),Buffer.from(expected,'utf8'));
 }
-function utf8Body(req){
+function utf8Body(req,maxBytes){
   return new Promise(resolve=>{
     let ended=false,size=0,timer;
     const chunks=[];
@@ -67,12 +67,12 @@ function utf8Body(req){
       if(ended)return;
       if(!Buffer.isBuffer(chunk)){settle(deny(400,'USER_BODY_INVALID'));return;}
       size+=chunk.length;
-      if(size>MAX_BODY_BYTES){settle(deny(413,'USER_BODY_TOO_LARGE'));return;}
+      if(size>maxBytes){settle(deny(413,'USER_BODY_TOO_LARGE'));return;}
       chunks.push(chunk);
     }
     function end(){
       try{
-        const body=new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks,size));
+        const body=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(Buffer.concat(chunks,size));
         settle(Object.freeze({ok:true,body}));
       }catch{settle(deny(400,'USER_BODY_INVALID'));}
     }
@@ -85,9 +85,9 @@ function utf8Body(req){
 }
 
 // Internal trust boundary. Only a currently authenticated ordinary user
-// resolver and the server-configured tenant are used. Mutation guard has
-// no production route in this slice; future callers must validate the exact
-// operation JSON schema and close the connection on rejected body.
+// resolver and the server-configured tenant are used. The mutation guard
+// validates bounded bodies before the caller validates the operation and
+// rechecks the current session; the caller closes rejected connections.
 function createUserAnswerSessionGuard({userSessionResolver,tenantId}={}){
   if(typeof userSessionResolver!=='function'||typeof tenantId!=='string')throw new TypeError('USER_CHAT_CONFIG_INVALID');
   const tagKey=randomBytes(32);
@@ -105,7 +105,18 @@ function createUserAnswerSessionGuard({userSessionResolver,tenantId}={}){
       return Object.freeze({ok:true,principal,sessionTag,csrfToken,authenticationOutcome:'authenticated'});
     }catch{return deny(401,'USER_AUTH_REQUIRED','unauthenticated');}
   }
-  async function verifyMutation(req){
+  function verifyMutationIdentity(req){
+    if(!localOrigin(req,true))return deny(403,'USER_ORIGIN_REJECTED','csrf_rejected');
+    const verified=authenticate(req);
+    if(!verified.ok)return verified;
+    if(!equal(req.headers['x-orient-user-chat-session'],verified.sessionTag,TAG))
+      return deny(401,'USER_AUTH_REQUIRED','unauthenticated');
+    if(!equal(req.headers['x-orient-csrf'],verified.csrfToken,TOKEN))
+      return deny(403,'USER_CSRF_REJECTED','csrf_rejected');
+    return verified;
+  }
+  async function verifyMutation(req,maxBytes=MAX_BODY_BYTES){
+    if(!Number.isSafeInteger(maxBytes)||maxBytes<1||maxBytes>MAX_TURN_BODY_BYTES)throw new TypeError('USER_CHAT_CONFIG_INVALID');
     if(!['POST','PUT','PATCH','DELETE'].includes(req.method))return deny(405,'METHOD_NOT_ALLOWED');
     if(!localOrigin(req,true))return deny(403,'USER_ORIGIN_REJECTED','csrf_rejected');
     const type=req.headers['content-type'];
@@ -114,27 +125,31 @@ function createUserAnswerSessionGuard({userSessionResolver,tenantId}={}){
     const length=req.headers['content-length'];
     if(length!==undefined){
       if(typeof length!=='string'||!/^\d+$/.test(length))return deny(400,'USER_BODY_INVALID');
-      if(Number(length)>MAX_BODY_BYTES)return deny(413,'USER_BODY_TOO_LARGE');
+      if(Number(length)>maxBytes)return deny(413,'USER_BODY_TOO_LARGE');
     }
     // Body first; a session may be revoked while the bytes are arriving.
-    const body=await utf8Body(req);
+    const body=await utf8Body(req,maxBytes);
     if(!body.ok)return body;
-    if(!localOrigin(req,true))return deny(403,'USER_ORIGIN_REJECTED','csrf_rejected');
-    const verified=authenticate(req);
+    const verified=verifyMutationIdentity(req);
     if(!verified.ok)return verified;
-    if(!equal(req.headers['x-orient-user-chat-session'],verified.sessionTag,TAG))
-      return deny(401,'USER_AUTH_REQUIRED','unauthenticated');
-    if(!equal(req.headers['x-orient-csrf'],verified.csrfToken,TOKEN))
-      return deny(403,'USER_CSRF_REJECTED','csrf_rejected');
-    // This is a bounded decoded body, not a parsed/validated mutation.
-    // No production POST invokes this guard in 2C-01A.
-    return Object.freeze({ok:true,principal:verified.principal,body:body.body,authenticationOutcome:'authenticated'});
+    // Caller validates the exact operation shape and rechecks the current
+    // session immediately before a synchronous store operation.
+    return Object.freeze({ok:true,principal:verified.principal,sessionTag:verified.sessionTag,body:body.body,authenticationOutcome:'authenticated'});
   }
-  return Object.freeze({authenticate,verifyMutation});
+  // Separate domain for explicit, process-local session initialization.
+  // It confers no authority without current auth and the matching tag.
+  const initTag=verified=>createHmac('sha256',tagKey).update('initialized:'+verified.sessionTag).digest('hex');
+  const initProof=Object.freeze({
+    issue:initTag,
+    verify(verified,req){
+      return equal(req.headers['x-orient-user-chat-session'],verified.sessionTag,TAG)&&
+        equal(req.headers['x-orient-user-chat-init'],initTag(verified),TAG);
+    }
+  });
+  return Object.freeze({authenticate,verifyMutation,verifyMutationIdentity,initProof});
 }
 
-function createUserAnswerSessionRoute(options){
-  const guard=createUserAnswerSessionGuard(options);
+function sessionRoute(guard){
   return req=>{
     if(req.method!=='GET')return deny(405,'METHOD_NOT_ALLOWED');
     if(req.url!=='/api/v1/user/chat/session')return deny(400,'USER_REQUEST_TARGET_REJECTED');
@@ -151,4 +166,16 @@ function createUserAnswerSessionRoute(options){
     })});
   };
 }
-module.exports={createUserAnswerSessionGuard,createUserAnswerSessionRoute};
+function createUserAnswerSessionRoute(options){
+  return sessionRoute(createUserAnswerSessionGuard(options));
+}
+function createUserAnswerRoutes(options){
+  const guard=createUserAnswerSessionGuard(options);
+  return Object.freeze({
+    session:sessionRoute(guard),
+    turn:typeof options.storeAccess==='function'
+      ? require('./user-answer-turn.routes').createUserAnswerTurnRoute({guard,storeAccess:options.storeAccess,maxTurnBytes:MAX_TURN_BODY_BYTES,initProof:guard.initProof})
+      : null
+  });
+}
+module.exports={createUserAnswerSessionGuard,createUserAnswerSessionRoute,createUserAnswerRoutes};

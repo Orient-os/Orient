@@ -11,6 +11,8 @@
 - The Runtime, standalone website, workers, and every other ORIENT writer must be stopped before restore. The shared maintenance lock rejects cooperating ORIENT processes; it cannot stop an external process that ignores the lock.
 - Restore operates on an existing installation's local data roots. It is not a full installation, database, credential, or device migration.
 
+**Ordinary user conversations are excluded.** The separate internal 2A1 conversation store (JSON files or conversation SQLite database and sidecars) is outside the four destinations. Restore does not recreate those histories and leaves any existing target conversation records unchanged. Before activating real saved user conversations, the release must provide a reviewed full recovery backup for them or display an explicit restore warning that those conversations will not be recovered. See [the storage contract](../product/USER-CONVERSATION-STORAGE-V1.md).
+
 ## Required target-owner preparation
 
 Restore never imports the source device's owner identity.

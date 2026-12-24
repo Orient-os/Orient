@@ -52,6 +52,7 @@ The archive does not include:
 - memory transaction journals, locks, temporary files, maintenance locks, recovery claims, or quarantine evidence;
 - Project Doctor receipts, Project Builder workspaces, repository code, or orient.log;
 - SQLite database file or sidecars; archives contain only the four logical personal-data payloads, not a database snapshot. Cross-engine archives are out of scope.
+- Ordinary-user conversation aggregates under `data/agent/conversations-v1` (internal 2A1 storage only), including conversation JSON files, the separate SQLite conversation database and sidecars. This archive does not recover those histories. The owner chat payload above is a distinct owner-only history. Before activating real saved user conversations, the release must provide a reviewed full recovery backup for them or a user-visible restore warning.
 - PostgreSQL data.
 
 The target device's owner identity, password, sessions, and lockout key are not part of this personal-data archive. The owner identity bootstrap guide's full-identity recovery section is a separate future contract; it does not apply to this archive.

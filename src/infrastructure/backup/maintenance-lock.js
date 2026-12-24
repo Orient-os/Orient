@@ -10,6 +10,7 @@ const CLAIM_NAME = '.orient-maintenance.recovery-claim';
 const QUARANTINE_NAME = '.orient-maintenance-lock-quarantine';
 const RECOVERY_CONFIRMATION = 'RECOVER-ORIENT-MAINTENANCE-LOCK';
 const MAX_LOCK_BYTES = 16 * 1024;
+const runtimeLockVerifiers = new WeakMap();
 
 function pathEntryExists(target) {
   try { fs.lstatSync(target); return true; }
@@ -61,7 +62,7 @@ function processIdentity(pid = process.pid) {
 function readLock(lockPath) {
   let descriptor;
   try {
-    descriptor = fs.openSync(lockPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+    descriptor = fs.openSync(lockPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
     const stat = fs.fstatSync(descriptor);
     if (!stat.isFile() || stat.nlink !== 1 || stat.size < 2 || stat.size > MAX_LOCK_BYTES ||
         (typeof process.getuid === 'function' && stat.uid !== process.getuid()) ||
@@ -266,7 +267,26 @@ function acquireMaintenanceLock({ repoRoot, kind = 'runtime' } = {}) {
       return true;
     };
     process.once('exit', releaseOnExit);
-    return { supported: true, lockPath, owner, release };
+    const handle = { supported: true, lockPath, owner, release };
+    if (kind === 'runtime') {
+      // Capture immutable proof in the module, not fields supplied by a caller.
+      const expectedNonce = owner.nonce;
+      const expectedIdentity = JSON.stringify(owner.identity);
+      runtimeLockVerifiers.set(handle, requestedRepoRoot => {
+        if (released || path.join(path.resolve(requestedRepoRoot), 'data', 'agent', LOCK_NAME) !== lockPath ||
+            pathEntryExists(claimPath)) return false;
+        const named = fs.lstatSync(lockPath);
+        if (!named.isFile() || named.dev !== createdStat.dev || named.ino !== createdStat.ino) return false;
+        const current = readLock(lockPath);
+        const after = fs.lstatSync(lockPath);
+        return !pathEntryExists(claimPath) && after.dev === createdStat.dev && after.ino === createdStat.ino &&
+          !!current && current.stat.dev === createdStat.dev && current.stat.ino === createdStat.ino &&
+          current.owner.kind === 'runtime' && current.owner.nonce === expectedNonce &&
+          JSON.stringify(current.owner.identity) === expectedIdentity &&
+          JSON.stringify(processIdentity()) === expectedIdentity;
+      });
+    }
+    return handle;
   } catch (error) {
     if (descriptor !== undefined) fs.closeSync(descriptor);
     if (createdStat) {
@@ -428,7 +448,13 @@ function recoverMaintenanceLock({ repoRoot, confirmation, reason } = {}) {
   }
 }
 
+function verifyRuntimeMaintenanceLock(handle, repoRoot) {
+  try { return runtimeLockVerifiers.get(handle)?.(repoRoot) === true; }
+  catch { return false; }
+}
+
 module.exports = {
+  verifyRuntimeMaintenanceLock,
   acquireMaintenanceLock, readLock, processIdentity, inspectMaintenanceLock,
   recoverMaintenanceLock, validateLockDirectoryPath, LOCK_NAME, CLAIM_NAME, QUARANTINE_NAME,
   RECOVERY_CONFIRMATION

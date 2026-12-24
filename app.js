@@ -601,6 +601,7 @@ const server =
     browserRuntimeVersion: config.version,
     userSessionResolver: website.resolveUserSession,
     callerScopedTaskReads: ['json', 'sqlite'].includes(config.persistenceMode),
+    answerOnlySessionEnabled: config.answerOnlyEnabled===true && process.platform==='linux' && ['json','sqlite'].includes(config.persistenceMode),
     tenantId: config.defaultTenantId,
     ownerId: 'owner',
     unsandboxedExecution

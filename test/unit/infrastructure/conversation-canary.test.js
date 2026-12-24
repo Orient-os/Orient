@@ -11,7 +11,21 @@ function permitted(root,p){
     const base=path.join(agent,name);return file===base||file.startsWith(base+path.sep);
   });
 }
-for(const engine of ['json','sqlite'])test(engine+' isolated canary actual JS write paths, native writable descriptors and disabled dumps',{skip:process.platform!=='linux'},()=>{
+const PRLIMIT='/usr/bin/prlimit', STRACE='/usr/bin/strace';
+const ENV_KEYS=['HOME','LANG','LC_ALL','NODE_OPTIONS','ORIENT_LOG_DIR','ORIENT_TEST_CANARY_NONCE','TEMP','TMP','TMPDIR','TZ','XDG_CACHE_HOME','XDG_CONFIG_HOME','XDG_DATA_HOME'];
+function launchCanary(executable,args,options){
+  // Assert the real launch boundary; would reject the former shell-based harness.
+  assert.equal(executable,PRLIMIT,'canary launch must not use a shell');
+  assert.deepEqual(args.slice(0,2),['--core=0:0','--']);
+  assert.ok(args[2]===process.execPath||args[2]===STRACE);
+  assert.equal(options.shell,false);
+  assert.deepEqual(Object.keys(options.env).sort(),ENV_KEYS.slice().sort());
+  assert.ok(!args.includes(options.env.ORIENT_TEST_CANARY_NONCE));
+  return spawnSync(PRLIMIT,args,options);
+}
+const skipReason=process.platform!=='linux'?'native Linux canary required':
+  !fs.existsSync(PRLIMIT)?'/usr/bin/prlimit unavailable; cannot verify zero hard/soft core limit':false;
+for(const engine of ['json','sqlite'])test(engine+' isolated canary actual JS write paths, native writable descriptors and disabled dumps',{skip:skipReason},()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'orient-canary-'));
  try{
   for(const n of ['repo','tmp','home','xdg','logs','dumps'])fs.mkdirSync(path.join(root,n),{mode:0o700});
@@ -20,11 +34,12 @@ for(const engine of ['json','sqlite'])test(engine+' isolated canary actual JS wr
   assert.equal(permitted(root,path.join(root,'repo','data','agent','conversations-v2','..','log')),false);
   assert.equal(permitted(root,path.join(root,'tmp','escaped')),false);
   const nonce=randomUUID(),needles=['CANARY_INPUT_'+nonce,'CANARY_ANSWER_'+nonce].flatMap(x=>[x,Buffer.from(x).toString('base64'),Buffer.from(x).toString('base64url'),Buffer.from(x).toString('hex'),createHash('sha256').update(x).digest('hex')]);
-  const env={...process.env,ORIENT_TEST_CANARY_NONCE:nonce,HOME:path.join(root,'home'),TMPDIR:path.join(root,'tmp'),TMP:path.join(root,'tmp'),TEMP:path.join(root,'tmp'),XDG_DATA_HOME:path.join(root,'xdg'),XDG_CACHE_HOME:path.join(root,'xdg'),XDG_CONFIG_HOME:path.join(root,'xdg'),ORIENT_LOG_DIR:path.join(root,'logs'),NODE_OPTIONS:''};
+  const env={LANG:'C',LC_ALL:'C',TZ:'UTC',ORIENT_TEST_CANARY_NONCE:nonce,HOME:path.join(root,'home'),TMPDIR:path.join(root,'tmp'),TMP:path.join(root,'tmp'),TEMP:path.join(root,'tmp'),XDG_DATA_HOME:path.join(root,'xdg'),XDG_CACHE_HOME:path.join(root,'xdg'),XDG_CONFIG_HOME:path.join(root,'xdg'),ORIENT_LOG_DIR:path.join(root,'logs'),NODE_OPTIONS:''};
   const child=path.resolve(__dirname,'../../helpers/conversation-canary-child.js');
   const trace=process.env.ORIENT_CONVERSATION_SYSCALL_TRACE==='1';
-  const command=trace?['strace','-ff','-qq','-yy','-e','trace=open,openat,openat2,creat,rename,renameat,renameat2,unlink,unlinkat,mkdir,mkdirat,truncate,ftruncate','-o',path.join(root,'trace.log'),process.execPath,child,root,engine]:[process.execPath,child,root,engine];
-  const r=spawnSync('bash',['-c','ulimit -Sc 0 && ulimit -Hc 0 && exec "$@"','bash',...command],{cwd:root,env,encoding:'utf8',timeout:30000});
+  const command=trace?[STRACE,'-ff','-qq','-yy','-e','trace=open,openat,openat2,creat,rename,renameat,renameat2,unlink,unlinkat,mkdir,mkdirat,truncate,ftruncate','-o',path.join(root,'trace.log'),process.execPath,child,root,engine]:[process.execPath,child,root,engine];
+  const r=launchCanary(PRLIMIT,['--core=0:0','--',...command],{cwd:root,env,shell:false,encoding:'utf8',timeout:30000});
+  assert.equal(r.error,undefined);
   for(const n of needles)assert.ok(!r.stdout.includes(n)&&!r.stderr.includes(n),'canary escaped diagnostic stream');
   assert.equal(r.status,0,r.stderr);assert.equal(r.signal,null);
   const report=JSON.parse(r.stdout);assert.equal(report.dumpDisabled,true);

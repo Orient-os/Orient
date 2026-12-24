@@ -109,7 +109,13 @@ function projectOwnerMetrics(snapshot) {
  return{apiVersion:1,generatedAt,windows,summary};
 }
 
-function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAudit = null, activityAudit = null, ownerAuth = null, ownerMetrics = null, ownerProfile = null, providerRoutes = null, ownerChatStore = null, ownerChatHistoryResolver = null, websiteHandler = null, userSessionResolver = null, callerScopedTaskReads = false, browserRuntimeGateway = null, browserRuntimeVersion = 'unknown', unsandboxedExecution = false, tenantId = 'local', ownerId = 'owner' }) {
+function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAudit = null, activityAudit = null, ownerAuth = null, ownerMetrics = null, ownerProfile = null, providerRoutes = null, ownerChatStore = null, ownerChatHistoryResolver = null, websiteHandler = null, userSessionResolver = null, callerScopedTaskReads = false, answerOnlySessionEnabled = false, browserRuntimeGateway = null, browserRuntimeVersion = 'unknown', unsandboxedExecution = false, tenantId = 'local', ownerId = 'owner' }) {
+  // The new family has no handler at all when disabled. The negative
+  // namespace gate prevents fallthrough into existing owner/generic routes.
+  const answerSessionRoute=answerOnlySessionEnabled===true&&ownerAuth?.enabled===true&&
+    typeof userSessionResolver==='function'
+    ? require('./routes/user-answer-session.routes').createUserAnswerSessionRoute({userSessionResolver,tenantId})
+    : null;
   // A non-authorizing, process-local binding prevents an already-open chat tab
   // from reading tasks using a replacement account's cookie.
   const userChatSessionKey = randomBytes(32);
@@ -129,6 +135,7 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
       requestUrl.pathname === '/runtime-pairing.js';
     const browserRuntimeApiPath = requestUrl.pathname.startsWith('/browser-runtime/');
     const browserRuntimePath = browserRuntimePairingPagePath || browserRuntimeApiPath;
+    const answerChatNamespace = requestUrl.pathname === '/api/v1/user/chat' || requestUrl.pathname.startsWith('/api/v1/user/chat/');
 
     res.setHeader('X-Request-ID', requestId);
     if (unsandboxedExecution === true) {
@@ -142,9 +149,9 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
           requestId,
           sourceIp: req.socket?.remoteAddress,
           method: req.method,
-          pathname: browserRuntimePath ? '/browser-runtime' : requestUrl.pathname,
+          pathname: answerChatNamespace ? '/api/v1/user/chat' : browserRuntimePath ? '/browser-runtime' : requestUrl.pathname,
           statusCode: res.statusCode,
-          userAgent: browserRuntimePath ? undefined : req.headers['user-agent'],
+          userAgent: browserRuntimePath || answerChatNamespace ? undefined : req.headers['user-agent'],
           durationMs: Date.now() - requestStartedAt,
           authenticationOutcome
         });
@@ -175,6 +182,18 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
     }
 
     try {
+      if(answerChatNamespace){
+        if(!answerSessionRoute||requestUrl.pathname!=='/api/v1/user/chat/session'){
+          sendJson(res,404,{code:'USER_CHAT_UNAVAILABLE'});return;
+        }
+        if(req.method!=='GET'){
+          sendJson(res,405,{code:'METHOD_NOT_ALLOWED'},{Allow:'GET'});return;
+        }
+        const result=answerSessionRoute(req);
+        authenticationOutcome=result.authenticationOutcome;
+        sendJson(res,result.status,result.ok?result.payload:{code:result.code});
+        return;
+      }
       const requestCookies = parseCookies(req.headers.cookie);
       const ownerCookie = requestCookies.orient_owner_session;
       const userSession = (!ownerCookie || !ownerAuth) &&

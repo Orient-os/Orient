@@ -16,6 +16,15 @@ substitution fails with `SQLITE_STORAGE_FILE_INODE_CHANGED`. Symlinks,
 non-regular files and foreign owners are still rejected. Database absence is
 not covered by the sidecar recheck.
 
+The incident on main `e84ea019` was specifically
+`SQLITE_STORAGE_FILE_LINKS_INVALID` at the original nlink check, not a chmod
+failure. The native CI log did not record the observed nlink value. A controlled
+test reproduces that error using a real zero-link inode snapshot after SQLite
+unlinks its sidecar. A separate controlled test reproduces the original
+`SQLITE_STORAGE_FILE_PERMISSIONS_INVALID` with ENOENT during path-based chmod.
+These are distinct observations; the exact native CI lookup interleaving is
+not proven by the controlled test.
+
 ## Why live security checks must not open file descriptors
 
 On Linux with SQLite's POSIX locking, closing **any** descriptor for the same
@@ -28,7 +37,7 @@ acquire the write lock while the first transaction was still open.
 For that reason secure-file inspection while SQLite is open uses path metadata
 only. Permission repair is restricted to pre-open, with no other tracked live
 connection in the same process to the database. It uses `O_NOFOLLOW` and
-`fstat`/ `fchmod` on the same verified descriptor, not path-based chmod. The
+`fstat`/`fchmod` on the same verified descriptor, not path-based chmod. The
 adapter refuses unsafe permissions for a live connection with
 `SQLITE_STORAGE_FILE_PERMISSIONS_INVALID`. This applies to both the main
 database and sidecars; the normal SQLite connection and its own file

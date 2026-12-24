@@ -13,6 +13,28 @@ const modulePath = require.resolve('../../../src/infrastructure/persistence/sqli
 const posix = process.platform !== 'win32' && typeof process.getuid === 'function';
 const sleepWord = new Int32Array(new SharedArrayBuffer(4));
 
+function assertFixtureFile(filePath, expected, mode) {
+  const fd = fs.openSync(filePath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  try {
+    const stats = fs.fstatSync(fd, { bigint: true });
+    assert.equal(stats.isFile(), true);
+    assert.equal(stats.mode & 0o777n, BigInt(mode));
+    assert.equal(fs.readFileSync(fd, 'utf8'), expected);
+  } finally { fs.closeSync(fd); }
+}
+
+function createEmptyFixture(filePath) {
+  const fd = fs.openSync(filePath, fs.constants.O_WRONLY | fs.constants.O_CREAT |
+    fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
+  try {
+    const stats = fs.fstatSync(fd, { bigint: true });
+    assert.equal(stats.isFile(), true);
+    assert.equal(stats.nlink, 1n);
+    assert.equal(stats.mode & 0o777n, 0o600n);
+    assert.equal(stats.size, 0n);
+  } finally { fs.closeSync(fd); }
+}
+
 function waitFor(flag) {
   const deadline = performance.now() + 10000;
   while (!fs.existsSync(flag)) {
@@ -94,11 +116,15 @@ test('an observed optional WAL inode with zero links is rechecked after actual c
     const lstat = fs.lstatSync;
     let crossed = false;
     const mock = t.mock.method(fs, 'lstatSync', function (p, options) {
-      const stats = lstat.call(this, p, options);
-      if (p !== filePath + '-wal' || crossed) return stats;
+      if (p !== filePath + '-wal' || crossed) return lstat.call(this, p, options);
       crossed = true;
+      // Resolve the actual inode once, rather than checking the name then
+      // opening it. The other process can unlink but cannot change this fd.
       const fd = fs.openSync(p, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
       try {
+        const stats = fs.fstatSync(fd, { bigint: true });
+        assert.equal(stats.isFile(), true);
+        assert.equal(stats.nlink, 1n);
         closeWriter();
         // Model a filesystem lookup resolving the inode just before unlink.
         // This is a real fstat on that inode, not an invented link count.
@@ -127,13 +153,16 @@ test('reappearing hard-linked sidecar is rejected after disappearance', { skip: 
     const victim = path.join(path.dirname(filePath), 'external-inode');
     let crossed = false;
     const mock = t.mock.method(fs, 'lstatSync', function (p, options) {
-      const stats = lstat.call(this, p, options);
-      if (p !== original || crossed) return stats;
+      if (p !== original || crossed) return lstat.call(this, p, options);
       crossed = true;
       const fd = fs.openSync(p, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
       try {
+        const stats = fs.fstatSync(fd, { bigint: true });
+        assert.equal(stats.isFile(), true);
+        assert.equal(stats.nlink, 1n);
         closeWriter();
         const unlinked = fs.fstatSync(fd, { bigint: true });
+        assert.equal(unlinked.ino, stats.ino);
         assert.equal(unlinked.nlink, 0n);
         fs.writeFileSync(victim, 'do not touch', { mode: 0o644 });
         fs.linkSync(victim, original);
@@ -143,8 +172,7 @@ test('reappearing hard-linked sidecar is rejected after disappearance', { skip: 
     try {
       assert.throws(() => new SqliteDatabase(filePath), error => error.code === 'SQLITE_STORAGE_FILE_LINKS_INVALID');
       assert.equal(crossed, true);
-      assert.equal(fs.statSync(victim).mode & 0o777, 0o644);
-      assert.equal(fs.readFileSync(victim, 'utf8'), 'do not touch');
+      assertFixtureFile(victim, 'do not touch', 0o644);
     } finally { mock.mock.restore(); }
   });
 });
@@ -171,8 +199,7 @@ test('sidecar substitution between lstat and permission repair never chmods a sy
   try {
     assert.throws(() => new SqliteDatabase(filePath));
     assert.equal(crossed, true);
-    assert.equal(fs.statSync(victim).mode & 0o777, 0o644);
-    assert.equal(fs.readFileSync(victim, 'utf8'), 'do not touch');
+    assertFixtureFile(victim, 'do not touch', 0o644);
   } finally {
     mock.mock.restore();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -240,7 +267,7 @@ test('repeated disappearance of a sidecar is bounded and classified separately',
   const filePath = path.join(dir, 'orient.db');
   const sidecar = filePath + '-wal';
   new SqliteDatabase(filePath).close();
-  fs.writeFileSync(sidecar, '', { mode: 0o600 });
+  createEmptyFixture(sidecar);
   const lstat = fs.lstatSync;
   let snapshots = 0;
   const mock = t.mock.method(fs, 'lstatSync', function (p, options) {
@@ -251,7 +278,7 @@ test('repeated disappearance of a sidecar is bounded and classified separately',
       const unlinked = fs.fstatSync(fd, { bigint: true });
       assert.equal(unlinked.nlink, 0n);
       snapshots++;
-      if (snapshots === 1) fs.writeFileSync(p, '', { mode: 0o600 });
+      if (snapshots === 1) createEmptyFixture(p);
       return unlinked;
     } finally { fs.closeSync(fd); }
   });
@@ -324,8 +351,7 @@ test('a replaced regular sidecar inode cannot inherit a prior permission decisio
   try {
     assert.throws(() => new SqliteDatabase(filePath), error => error.code === 'SQLITE_STORAGE_FILE_INODE_CHANGED');
     assert.equal(crossed, true);
-    assert.equal(fs.statSync(sidecar).mode & 0o777, 0o644);
-    assert.equal(fs.readFileSync(sidecar, 'utf8'), 'replacement');
+    assertFixtureFile(sidecar, 'replacement', 0o644);
   } finally {
     mock.mock.restore();
     fs.rmSync(dir, { recursive: true, force: true });

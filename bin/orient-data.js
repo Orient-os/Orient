@@ -32,9 +32,9 @@ function assertNoPendingDeletion() {
 function assertExportSupportedBeforeIo() {
   assertLinuxPlatform();
   const engine = process.env.ORIENT_PERSISTENCE || 'json';
-  if (engine !== 'json') {
+  if (engine !== 'json' && engine !== 'sqlite') {
     fail('BACKUP_STORAGE_ENGINE_UNSUPPORTED',
-      'User Data Export v1 supports JSON only. Current engine is ' + engine + '; no data files were read or changed.');
+      'User Data Export v1 supports JSON and SQLite only. Current engine is ' + engine + '; no data files were read or changed.');
   }
 }
 
@@ -43,9 +43,9 @@ function assertRestoreSupportedBeforeIo() {
   // These checks improve detection; they are not proof against spoofing.
   assertRestorePlatformSupported();
   const engine = process.env.ORIENT_PERSISTENCE || 'json';
-  if (engine !== 'json') {
+  if (engine !== 'json' && engine !== 'sqlite') {
     fail('BACKUP_STORAGE_ENGINE_UNSUPPORTED',
-      'User Data Restore v1 supports JSON only. Current engine is ' + engine + '; no data files were read or changed.');
+      'User Data Restore v1 supports JSON and SQLite only. Current engine is ' + engine + '; no data files were read or changed.');
   }
   if (!process.stdin.isTTY || typeof process.stdin.setRawMode !== 'function') {
     fail('BACKUP_OWNER_PASSWORD_TTY_REQUIRED',
@@ -149,6 +149,20 @@ function parseArgs(argv) {
       reason: rest[7]
     };
   }
+  if (command === 'restore' && rest[0] === 'recover-orphan-temp') {
+    const confirmationIndex = rest.indexOf('--confirm-recovery');
+    const reasonIndex = rest.indexOf('--reason');
+    if (confirmationIndex !== 1 || reasonIndex !== 3 || rest.length !== 5 ||
+        !rest[2] || !rest[4] || !rest[4].trim() || rest[4].length > 1024) {
+      fail('BACKUP_USAGE',
+        'Usage: orient-data restore recover-orphan-temp --confirm-recovery RECOVER-ORIENT-RESTORE-ORPHAN --reason "reason"');
+    }
+    if (rest[2] !== 'RECOVER-ORIENT-RESTORE-ORPHAN') {
+      fail('BACKUP_RESTORE_ORPHAN_CONFIRMATION_INVALID',
+        'The orphan restore-temp recovery confirmation token is incorrect; no files were read or changed.');
+    }
+    return { command: 'restore-orphan-recover', confirmation: rest[2], reason: rest[4] };
+  }
   if (command === 'restore' && rest[0] === 'inspect') {
     if (rest.length === 2 && rest[1] === '--json') return { command: 'restore-inspect' };
     fail('BACKUP_USAGE', 'Usage: orient-data restore inspect --json');
@@ -181,6 +195,7 @@ function parseArgs(argv) {
     '  orient-data export <archive-file>',
     '  orient-data restore <archive-file>  (Linux only; requires an interactive owner-password prompt)',
     '  orient-data restore inspect --json  (read-only recovery journal inspection)',
+    '  orient-data restore recover-orphan-temp --confirm-recovery RECOVER-ORIENT-RESTORE-ORPHAN --reason "reason"',
     '  orient-data maintenance-lock inspect',
     '  orient-data maintenance-lock recover --confirm-recovery RECOVER-ORIENT-MAINTENANCE-LOCK --reason "reason"',
     '  orient-data memory-journal recover --confirm-recovery RECOVER-ORIENT-MEMORY-JOURNAL --reason "reason"'
@@ -227,7 +242,7 @@ function main(argv = process.argv.slice(2)) {
       }
     });
   }
-  if (['restore', 'json-reassign', 'memory-journal-recover', 'export'].includes(args.command)) {
+  if (['restore', 'restore-orphan-recover', 'json-reassign', 'memory-journal-recover', 'export'].includes(args.command)) {
     assertNoPendingDeletion();
   }
   if (args.command === 'json-reassign') {
@@ -266,6 +281,41 @@ function main(argv = process.argv.slice(2)) {
     } finally { lock.release(); }
     return;
   }
+  if (args.command === 'restore-orphan-recover') {
+    // Platform, storage-engine, and pending-deletion checks precede all filesystem access.
+    assertRestorePlatformSupported();
+    const engine = process.env.ORIENT_PERSISTENCE || 'json';
+    if (engine !== 'json' && engine !== 'sqlite') {
+      fail('BACKUP_STORAGE_ENGINE_UNSUPPORTED',
+        'Orphan restore-temp recovery supports JSON and SQLite only. Current engine is ' + engine + '; no data files were read or changed.');
+    }
+    const { resolveOwnerDataRoot } = require('../src/core/config/owner-data-root');
+    const ownerDataRoot = resolveOwnerDataRoot({ repoRoot });
+    const config = require('../src/core/config');
+    const { assertDataRootLayout } = require('../src/infrastructure/backup/data-export-service');
+    assertDataRootLayout(repoRoot, ownerDataRoot);
+    const { acquireMaintenanceLock } = require('../src/infrastructure/backup/maintenance-lock');
+    const lock = acquireMaintenanceLock({ repoRoot, kind: 'maintenance' });
+    try {
+      assertNoPendingDeletion();
+      const { recoverOrphanRestoreTemp } = require('../src/infrastructure/backup/restore-orphan-temp');
+      const result = recoverOrphanRestoreTemp({
+        repoRoot,
+        ownerDataRoot,
+        dataFile: config.dataFile,
+        agentDataDirectory: config.agentDataDirectory,
+        tenantId: config.defaultTenantId,
+        storageEngine: engine,
+        databaseFile: config.databaseFile,
+        confirmation: args.confirmation,
+        reason: args.reason
+      });
+      process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+    } finally {
+      lock.release();
+    }
+    return;
+  }
   if (args.command === 'restore-inspect') {
     const { resolveOwnerDataRoot } = require('../src/core/config/owner-data-root');
     const ownerDataRoot = resolveOwnerDataRoot({ repoRoot });
@@ -278,7 +328,9 @@ function main(argv = process.argv.slice(2)) {
         inspection.journals.restore.details = inspectRestoreJournal({
           repoRoot, ownerDataRoot, dataFile: config.dataFile,
           agentDataDirectory: config.agentDataDirectory,
-          tenantId: config.defaultTenantId
+          tenantId: config.defaultTenantId,
+          storageEngine: config.persistenceMode,
+          databaseFile: config.databaseFile
         });
         inspection.journals.restore.valid = true;
       } catch (error) {
@@ -318,7 +370,9 @@ function main(argv = process.argv.slice(2)) {
           agentDataDirectory: config.agentDataDirectory,
           tenantId: config.defaultTenantId,
           archivePath: args.archive,
-          password
+          password,
+          storageEngine: config.persistenceMode,
+          databaseFile: config.databaseFile
         });
         process.stdout.write(JSON.stringify(result, null, 2) + '\n');
       } finally {
@@ -384,7 +438,9 @@ function main(argv = process.argv.slice(2)) {
       ownerDataRoot,
       tenantId: config.defaultTenantId,
       appVersion: config.version,
-      destination
+      destination,
+      storageEngine: config.persistenceMode,
+      databaseFile: config.databaseFile
     });
     process.stdout.write(JSON.stringify({ ok: true, ...result }, null, 2) + '\n');
   } finally {

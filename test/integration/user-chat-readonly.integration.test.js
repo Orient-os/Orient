@@ -159,12 +159,12 @@ async function exercise() {
       await page.locator('#message').fill(text);
       await page.locator('#send').click();
       await page.waitForFunction(previous => document.querySelectorAll('#transcript .reply').length === previous + 1, count);
-      await page.getByText(reply, { exact: true }).last().waitFor();
+      assert.equal((await replies.last().innerText()).replace(/\s+/g, ' ').trim(), reply);
       await page.locator('#send:enabled').waitFor();
     }
     await send('حالة fixture-a', 'المهمة: fixture-a الحالة: completed');
-    await send('حالة fixture-b', 'المهمة غير موجودة في قائمتك المعروضة.');
-    await send('حالة fixture-missing', 'المهمة غير موجودة في قائمتك المعروضة.');
+    await send('حالة fixture-b', 'المهمة ليست ضمن أول 100 مهمة معروضة.');
+    await send('حالة fixture-missing', 'المهمة ليست ضمن أول 100 مهمة معروضة.');
     const noRead = counters.taskReads;
     await send('احجز لي فندقًا', 'الإجابات العامة وتنفيذ الطلبات غير متاحين بعد.');
     assert.equal(counters.taskReads, noRead);

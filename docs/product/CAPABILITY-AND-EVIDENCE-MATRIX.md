@@ -25,6 +25,10 @@ Baseline reviewed: main `37a4ed2a59ea809f8fcd00e61da7dc12697270f2` (2026-12-24).
 | Cross-device synchronization | Not verified | Conflict tests, explicit sync state, authorization, offline queue and restore tests | Define persistence and conflict semantics before enabling sync |
 | Physical Android device validation | Not verified by CI alone | Dated device/model/OS test record and reproducible acceptance steps | Keep physical-device evidence separate from build/emulator status |
 
+## Local account and read-only chat boundary
+
+The local Runtime intentionally permits self-registration of ordinary accounts through `POST /api/auth/register`: no invitation or owner approval to create an account is required. This does not grant owner privileges or permission to create Runtime tasks. The local read-only chat candidate provides scoped task summaries for authenticated ordinary accounts on JSON/SQLite, limited to the first 100 listed tasks; it does not enable general answers, task creation, tools, saved conversations or PostgreSQL access, and is not a standalone release.
+
 ## Evidence rules
 
 - CI green is evidence only for the jobs and assertions that ran.

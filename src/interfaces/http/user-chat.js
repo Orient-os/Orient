@@ -93,7 +93,7 @@
       const tasks = data.items;
       if (detail) {
         const item = tasks.find(task => task.id === detail[1]);
-        bubble(item ? 'المهمة: ' + item.id + '\nالحالة: ' + item.status : 'المهمة غير موجودة في قائمتك المعروضة.', 'reply');
+        bubble(item ? 'المهمة: ' + item.id + '\nالحالة: ' + item.status : 'المهمة ليست ضمن أول 100 مهمة معروضة.', 'reply');
       } else {
         const summary = tasks.length ? tasks.map(task => task.id + ' · ' + task.status).join('\n') : 'لا توجد مهام في حسابك.';
         bubble(data.page?.total > 100 ? summary + '\nتُعرض أول 100 مهمة فقط؛ توجد مهام أخرى في حسابك.' : summary, 'reply');

@@ -1,5 +1,5 @@
 const http = require('http');
-const { randomUUID, timingSafeEqual } = require('node:crypto');
+const { randomUUID, randomBytes, createHmac, timingSafeEqual } = require('node:crypto');
 const { URL } = require('url');
 
 const AppError = require('../../core/errors/AppError');
@@ -110,6 +110,12 @@ function projectOwnerMetrics(snapshot) {
 }
 
 function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAudit = null, activityAudit = null, ownerAuth = null, ownerMetrics = null, ownerProfile = null, providerRoutes = null, ownerChatStore = null, ownerChatHistoryResolver = null, websiteHandler = null, userSessionResolver = null, callerScopedTaskReads = false, browserRuntimeGateway = null, browserRuntimeVersion = 'unknown', unsandboxedExecution = false, tenantId = 'local', ownerId = 'owner' }) {
+  // A non-authorizing, process-local binding prevents an already-open chat tab
+  // from reading tasks using a replacement account's cookie.
+  const userChatSessionKey = randomBytes(32);
+  const userChatSessionTag = principal => createHmac('sha256', userChatSessionKey)
+    .update(JSON.stringify([principal.tenantId, principal.userId, principal.sessionId]))
+    .digest('hex');
   return http.createServer(async (req, res) => {
     const requestStartedAt = Date.now();
     const requestId = randomUUID();
@@ -425,7 +431,8 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
         requestUrl.pathname.startsWith('/api/owner/');
       const websiteAssetPath = /\.(?:css|js|svg|png|ico|webp|woff2?)$/i.test(requestUrl.pathname) &&
         !['/owner-dashboard.js', '/command-scene.js', '/workbench.js', '/chat.js'].includes(requestUrl.pathname);
-      const isRuntimeOwnedPath = requestUrl.pathname === '/owner' ||
+      const userChatPath = ['/user/chat', '/user/chat.js', '/user/chat/session', '/user/chat/tasks'].includes(requestUrl.pathname);
+      const isRuntimeOwnedPath = userChatPath || requestUrl.pathname === '/owner' ||
         requestUrl.pathname === '/workbench' || requestUrl.pathname === '/workbench.js' ||
         requestUrl.pathname === '/chat' || requestUrl.pathname === '/chat.js' ||
         requestUrl.pathname.startsWith('/owner/') ||
@@ -493,6 +500,64 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
           })
         : null;
       req.persistencePrincipal = ownerPersistencePrincipal || userPersistencePrincipal;
+
+      // Distinct from the owner chat: this route family never runs a task,
+      // invokes a model, reads owner history, or stores conversation content.
+      if (userChatPath) {
+        if (!callerScopedTaskReads || !ownerAuth?.enabled) {
+          sendJson(res, 404, { code: 'USER_CHAT_UNAVAILABLE' });
+          return;
+        }
+        const cookieNames = String(req.headers.cookie || '').split(';')
+          .map(part => part.split('=', 1)[0].trim());
+        if (!userPersistencePrincipal || cookieNames.filter(name => name === 'orient_user_session').length !== 1 ||
+            cookieNames.includes('orient_owner_session')) {
+          authenticationOutcome = 'unauthenticated';
+          sendJson(res, 401, { code: 'USER_AUTH_REQUIRED' });
+          return;
+        }
+        if (req.method !== 'GET') {
+          sendJson(res, 405, { code: 'METHOD_NOT_ALLOWED' }, { Allow: 'GET' });
+          return;
+        }
+        if (req.headers.origin !== undefined && !isSameOrigin(req)) {
+          sendJson(res, 403, { code: 'USER_ORIGIN_REJECTED' });
+          return;
+        }
+        const sessionTag = userChatSessionTag(userPersistencePrincipal);
+        if (requestUrl.pathname === '/user/chat/session') {
+          authenticationOutcome = 'authenticated';
+          sendJson(res, 200, { sessionTag });
+          return;
+        }
+        if (requestUrl.pathname === '/user/chat/tasks') {
+          const supplied = req.headers['x-orient-user-chat-session'];
+          if (typeof supplied !== 'string' || !/^[a-f0-9]{64}$/.test(supplied) ||
+              !timingSafeEqual(Buffer.from(supplied), Buffer.from(sessionTag))) {
+            authenticationOutcome = 'unauthenticated';
+            sendJson(res, 401, { code: 'USER_AUTH_REQUIRED' });
+            return;
+          }
+          authenticationOutcome = 'authenticated';
+          // Reuse only the bounded list projection, explicitly passing the
+          // verified user principal. Detail can expose project audit summaries.
+          await agentRoutes.tasks(req, res, userPersistencePrincipal);
+          return;
+        }
+        authenticationOutcome = 'authenticated';
+        const script = requestUrl.pathname === '/user/chat.js';
+        res.writeHead(200, {
+          'Content-Type': script ? 'application/javascript; charset=utf-8' : 'text/html; charset=utf-8',
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'no-store',
+          'Pragma': 'no-cache',
+          'Referrer-Policy': 'no-referrer',
+          'X-Frame-Options': 'DENY',
+          'Content-Security-Policy': "default-src 'none'; img-src 'self'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+        });
+        res.end(require('node:fs').readFileSync(require('node:path').join(__dirname, script ? 'user-chat.js' : 'user-chat.html'), 'utf8'));
+        return;
+      }
 
       if (req.method === 'GET' &&
           (requestUrl.pathname === '/workbench' || requestUrl.pathname === '/workbench.js' || requestUrl.pathname === '/chat' || requestUrl.pathname === '/chat.js')) {

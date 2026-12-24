@@ -7,7 +7,14 @@ function positiveInteger(value, fallback) {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+function answerOnlyEnabled(value) {
+  if (value === undefined || value === '0') return false;
+  if (value === '1') return true;
+  throw Object.assign(new Error('ORIENT_ANSWER_ONLY_ENABLED must be 0 or 1'), { code: 'ANSWER_ONLY_CONFIG_INVALID' });
+}
+
 const config = Object.freeze({
+  answerOnlyEnabled: answerOnlyEnabled(process.env.ORIENT_ANSWER_ONLY_ENABLED),
   port: positiveInteger(process.env.PORT, 8080),
   host: assertLocalHttpHost(process.env.HOST || '127.0.0.1'),
   nodeEnv: process.env.NODE_ENV || 'development',

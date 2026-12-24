@@ -1,6 +1,6 @@
 # ORIENT User Data Export v1
 
-**Status:** Export v1 is released. Same-engine SQLite export support (issue #426) is pending approval and merge; until then SQLite export is unreleased. Restore v1 is documented in `USER-DATA-RESTORE-V1.md`. This archive is not a full installation or database backup.
+**Status:** Export v1 is implemented on main for native Linux with JSON or same-engine SQLite persistence; SQLite support merged in PR #529 (issue #426). This describes merged code, not a platform-wide release or full-device backup. Restore v1 is documented in `USER-DATA-RESTORE-V1.md`. This archive is not a full installation or database backup.
 
 ## Supported environment
 

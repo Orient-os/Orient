@@ -227,10 +227,9 @@ The Android project is a Kotlin/Jetpack Compose companion app (**android/**). Th
 - Authenticate to the ORIENT service on the **same Android device** through its loopback address.
 - Require the owner to rotate the initial password before Runtime use.
 - Submit a task to **/agent**, list tasks, and inspect task/execution information.
-- Search the device's contacts locally after the user explicitly grants the optional **READ_CONTACTS** permission.
 - Open the system dialer with a number for the user to review and place a call manually.
 
-The Android client keeps session material in memory; it does not persist the owner session as a long-lived local credential. The app currently declares the Internet permission only. It does **not** automatically detect incoming calls, record calls, send messages, run a background agent, or provide a complete set of Android device adapters. A visible Android project is not proof of those planned integrations.
+The Android client keeps session material in memory; it does not persist the owner session as a long-lived local credential. The app currently declares the Internet permission only. Contact lookup by number has helper/UI code, but the manifest does not declare READ_CONTACTS, so address-book lookup is not available in the current app. Dialer handoff is distinct from calling automatically; the Android CI build is not proof of behavior on a physical device. It does **not** automatically detect incoming calls, record calls, send messages, run a background agent, or provide a complete set of Android device adapters. A visible Android project is not proof of those planned integrations.
 
 Build and run its current unit tests from the Android directory:
 

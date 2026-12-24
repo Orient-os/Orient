@@ -638,3 +638,34 @@ test('restore and export services reject unsupported storage engines explicitly'
     storageEngine: 'postgres', databaseFile: target.databaseFile
   }), { code: 'BACKUP_STORAGE_ENGINE_UNSUPPORTED' });
 });
+
+test('SQLite owner export/restore excludes separate conversation DB and leaves target history intact', t=>{
+  if(process.platform!=='linux')return t.skip('native Linux conversation storage');
+  const {seedConversation,assertNoCanary}=require('../../../helpers/conversation-backup-fixture');
+  const source=createSourceFixture(t),target=createTargetFixture(t,'chat-exclusion');
+  const sourceChat=seedConversation(source.repoRoot,'sqlite',TENANT);
+  const targetChat=seedConversation(target.repoRoot,'sqlite',TENANT);
+  const beforeSource=sourceChat.snapshot(),beforeTarget=targetChat.snapshot();
+  const archive=exportSqliteArchive(source,'conversation-excluded.orient').destination;
+  assert.equal(parseArchive(archive,TENANT).payloads.size,4);
+  const res=restoreArchive({...sqliteRestoreContext(target),archivePath:archive,password:target.password});
+  assert.equal(res.ok,true);
+  assert.equal(res.restoredTargets,4);
+  assert.deepEqual(sourceChat.snapshot(),beforeSource);
+  assert.deepEqual(targetChat.snapshot(),beforeTarget);
+  const canaries=[sourceChat.input,sourceChat.answer,targetChat.input,targetChat.answer];
+  assertNoCanary(assert,source.root,canaries,[sourceChat.root]);
+  assertNoCanary(assert,target.root,canaries,[targetChat.root]);
+  const logFile=path.resolve(__dirname,'../../../../orient.log');
+  if(fs.existsSync(logFile)){
+    const log=fs.readFileSync(logFile);
+    for(const canary of canaries)assert.ok(!log.includes(canary));
+  }
+  // Explicitly selecting the conversation DB as the old runtime backup source
+  // must be refused; it must not be treated as a memory/audit backup.
+  assert.throws(()=>makeArchive({repoRoot:source.repoRoot,ownerDataRoot:source.ownerDataRoot,tenantId:TENANT,
+    appVersion:'test',destination:path.join(source.outputDirectory,'wrong-source.orient'),
+    storageEngine:'sqlite',databaseFile:path.join(sourceChat.root,'conversations.sqlite')}));
+  assert.equal(fs.existsSync(path.join(source.outputDirectory,'wrong-source.orient')),false);
+  assert.deepEqual(sourceChat.snapshot(),beforeSource);
+});

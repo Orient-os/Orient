@@ -1202,3 +1202,28 @@ test('startup recovery removes the exact next-sequence temp for every active jou
       journalState + ' must publish a terminal receipt');
   }
 });
+
+test('JSON owner export/restore excludes separate user conversations and leaves target history intact', t=>{
+  if(process.platform!=='linux')return t.skip('native Linux conversation storage');
+  const {seedConversation,assertNoCanary}=require('../../../helpers/conversation-backup-fixture');
+  const source=fixture(t),target=targetFixture(source);
+  const sourceChat=seedConversation(source.repoRoot,'json','tenant-a');
+  const targetChat=seedConversation(target.repoRoot,'json','tenant-a');
+  const beforeSource=sourceChat.snapshot(),beforeTarget=targetChat.snapshot();
+  const archive=path.join(source.root,'outside','private-chat-exclusion.orient');
+  makeArchive({repoRoot:source.repoRoot,ownerDataRoot:source.ownerDataRoot,tenantId:'tenant-a',
+    appVersion:'test',destination:archive});
+  assert.equal(parseArchive(archive,'tenant-a').payloads.size,4);
+  const res=restoreArchive({repoRoot:target.repoRoot,ownerDataRoot:target.ownerDataRoot,dataFile:target.dataFile,
+    agentDataDirectory:target.agentDataDirectory,tenantId:'tenant-a',archivePath:archive,password:target.password});
+  assert.equal(res.ok,true);
+  assert.equal(res.restoredTargets,4);
+  assert.deepEqual(sourceChat.snapshot(),beforeSource);
+  assert.deepEqual(targetChat.snapshot(),beforeTarget);
+  assertNoCanary(assert,source.root,[sourceChat.input,sourceChat.answer,targetChat.input,targetChat.answer],
+    [sourceChat.root,targetChat.root]);
+  if(fs.existsSync(path.join(repoRoot,'orient.log'))) {
+    const log=fs.readFileSync(path.join(repoRoot,'orient.log'));
+    for(const canary of [sourceChat.input,sourceChat.answer,targetChat.input,targetChat.answer])assert.ok(!log.includes(canary));
+  }
+});

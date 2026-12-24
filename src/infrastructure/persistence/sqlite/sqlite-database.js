@@ -237,7 +237,7 @@ const BASE_SCHEMA = [
   'CREATE INDEX IF NOT EXISTS idx_approvals_expiry ON approvals(expires_at)'
 ].join(';\n');
 
-class SqliteDatabase {
+class SecureSqliteDatabase {
   constructor(filePath) {
     if (typeof filePath !== 'string' || !filePath.trim()) throw new TypeError('filePath is required');
     this.connection = null;
@@ -316,20 +316,6 @@ class SqliteDatabase {
     }
   }
 
-  assertSupportedSchemaVersion() {
-    const migrationTable = this.connection.prepare(
-      "SELECT 1 AS present FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
-    ).get();
-    if (!migrationTable) return;
-    const row = this.connection.prepare(
-      'SELECT COALESCE(MAX(version), 0) AS version FROM schema_migrations'
-    ).get();
-    if (Number(row?.version || 0) > SCHEMA_VERSION) {
-      throw storageError('SQLite schema is newer than this ORIENT version supports',
-        'SQLITE_SCHEMA_VERSION_UNSUPPORTED');
-    }
-  }
-
   assertSidecarsSecure() {
     if (this.filePath === ':memory:') return;
     for (const suffix of SIDECAR_SUFFIXES) {
@@ -398,6 +384,42 @@ class SqliteDatabase {
     }
   }
 
+  assertStorageSecure() {
+    this.assertOpen();
+    if (this.filePath !== ':memory:') {
+      assertSameFile(this.storageIdentity, secureExistingFile(this.filePath, { required: true }));
+      this.assertSidecarsSecure();
+    }
+  }
+
+  close() {
+    if (this.closed) return;
+    // Preserve the live handle if SQLite refuses to close so callers can
+    // release outstanding statements and retry instead of losing the handle.
+    if (this.connection) this.connection.close();
+    liveDatabases.delete(this);
+    this.connection = null;
+    this.closed = true;
+  }
+}
+
+// Keep the runtime schema exactly as before; the separate conversation
+// database uses the same hardened connection lifecycle, not this schema.
+class SqliteDatabase extends SecureSqliteDatabase {
+  assertSupportedSchemaVersion() {
+    const migrationTable = this.connection.prepare(
+      "SELECT 1 AS present FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
+    ).get();
+    if (!migrationTable) return;
+    const row = this.connection.prepare(
+      'SELECT COALESCE(MAX(version), 0) AS version FROM schema_migrations'
+    ).get();
+    if (Number(row?.version || 0) > SCHEMA_VERSION) {
+      throw storageError('SQLite schema is newer than this ORIENT version supports',
+        'SQLITE_SCHEMA_VERSION_UNSUPPORTED');
+    }
+  }
+
   initialize() {
     this.transaction(() => {
       this.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
@@ -460,16 +482,7 @@ class SqliteDatabase {
         'SQLITE_SCHEMA_VERSION_INCOMPLETE');
     }
   }
-
-  close() {
-    if (this.closed) return;
-    // Preserve the live handle if SQLite refuses to close so callers can
-    // release outstanding statements and retry instead of losing the handle.
-    if (this.connection) this.connection.close();
-    liveDatabases.delete(this);
-    this.connection = null;
-    this.closed = true;
-  }
 }
 
 module.exports = SqliteDatabase;
+module.exports.SecureSqliteDatabase = SecureSqliteDatabase;

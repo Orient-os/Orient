@@ -10,6 +10,8 @@ const ANSWER_LIMIT = 12000;
 // allowance covers replacing null fields, the terminal state/code, timestamps,
 // and growth of revision/updatedAt, even at MAX_SAFE_INTEGER.
 const RESERVED_BYTES = 6 * ANSWER_LIMIT + 512;
+// Keep lifecycle metadata growth (revision, epochs and status) writable at quota.
+const LIFECYCLE_HEADROOM = 128;
 const STATES = new Set(['PENDING', 'COMPLETED', 'FAILED', 'CANCELLED', 'INDETERMINATE']);
 const FAILURES = new Set(['ANSWER_UNAVAILABLE', 'ANSWER_FAILED', 'ANSWER_TIMEOUT']);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -19,7 +21,10 @@ const errors = new Set([
   'CONVERSATION_REQUEST_INVALID', 'CONVERSATION_REQUEST_CONFLICT',
   'CONVERSATION_NOT_FOUND', 'CONVERSATION_TURN_CONFLICT',
   'CONVERSATION_FAILURE_INVALID', 'CONVERSATION_BUSY', 'CONVERSATION_QUOTA_EXCEEDED',
-  'CONVERSATION_PLATFORM_UNSUPPORTED'
+  'CONVERSATION_PLATFORM_UNSUPPORTED', 'CONVERSATION_SCHEMA_UNSUPPORTED',
+  'CONVERSATION_TICKET_INVALID', 'CONVERSATION_TICKET_USED', 'CONVERSATION_TICKET_SCOPE_LIMIT',
+  'CONVERSATION_TICKET_LIMIT', 'CONVERSATION_CREATE_STALE', 'CONVERSATION_RECOVERY_REQUIRED',
+  'CONVERSATION_SCOPE_DISABLED', 'CONVERSATION_CURSOR_INVALID'
 ]);
 
 const issuedErrors = new WeakSet();
@@ -54,8 +59,8 @@ function ownScope(principal) {
   return { tenantId: issued.tenantId, userId: issued.userId };
 }
 function empty(scope) {
-  return { schemaVersion: 1, tenantId: scope.tenantId, userId: scope.userId,
-    revision: 0, generation: 1, quotaBytes: QUOTA_BYTES, conversations: [] };
+  return { schemaVersion: 2, tenantId: scope.tenantId, userId: scope.userId,
+    revision: 0, generation: 1, createEpoch: 1, status:'ACTIVE', quotaBytes: QUOTA_BYTES, conversations: [] };
 }
 function serialize(record) { return JSON.stringify(record); }
 function logicalBytes(record) {
@@ -66,9 +71,10 @@ function logicalBytes(record) {
   return bytes;
 }
 function assertRecord(record, scope) {
-  invariant(keys(record, ['schemaVersion','tenantId','userId','revision','generation','quotaBytes','conversations']) &&
-    record.schemaVersion === 1 && record.tenantId === scope.tenantId && record.userId === scope.userId &&
-    positive(record.revision) && positive(record.generation) && record.quotaBytes === QUOTA_BYTES &&
+  invariant(keys(record, ['schemaVersion','tenantId','userId','revision','generation','createEpoch','status','quotaBytes','conversations']) &&
+    record.schemaVersion === 2 && record.tenantId === scope.tenantId && record.userId === scope.userId &&
+    positive(record.revision) && positive(record.generation) && positive(record.createEpoch) &&
+    ['ACTIVE','DISABLED','DELETED'].includes(record.status) && positive(record.quotaBytes) && record.quotaBytes <= QUOTA_BYTES &&
     Array.isArray(record.conversations));
   const conversationIds = new Set(), turnIds = new Set(), requests = new Set(), attempts = new Set();
   let pending = 0;
@@ -93,13 +99,16 @@ function assertRecord(record, scope) {
       }
     }
   }
-  invariant(pending <= 1 && logicalBytes(record) <= QUOTA_BYTES);
+  invariant(pending <= 1 && logicalBytes(record) <= record.quotaBytes &&
+    (record.status === 'ACTIVE' || pending === 0) &&
+    (record.status !== 'DELETED' || record.conversations.length === 0));
   return record;
 }
 function decode(raw, scope) {
   invariant(typeof raw === 'string' && raw.isWellFormed() && Buffer.byteLength(raw,'utf8') <= QUOTA_BYTES);
   let record;
   try { record = JSON.parse(raw); } catch { fail('CONVERSATION_STORAGE_UNAVAILABLE'); }
+  if (record?.schemaVersion !== 2) fail('CONVERSATION_SCHEMA_UNSUPPORTED');
   invariant(serialize(record) === raw); // rejects alternate/duplicate-key encoding
   return assertRecord(record,scope);
 }
@@ -118,33 +127,68 @@ function validateReserve(req) {
       !positive(req.conversationGeneration)) fail('CONVERSATION_REQUEST_INVALID');
   if (!validText(req.input,INPUT_LIMIT) || req.input.length === 0) fail('CONVERSATION_INPUT_INVALID');
 }
-function reserve(record, req) {
+function bump(record,key) {
+  invariant(positive(record[key]) && record[key] < Number.MAX_SAFE_INTEGER);
+  record[key]++;
+}
+function assertActive(record) {
+  if(record && record.status !== 'ACTIVE') fail('CONVERSATION_SCOPE_DISABLED');
+}
+function reserve(record, req, kind, createEpoch) {
   validateReserve(req);
+  assertActive(record);
+  if (kind === 'create' && record.createEpoch !== createEpoch) fail('CONVERSATION_CREATE_STALE');
   if (record.generation !== req.generation) fail('CONVERSATION_REQUEST_CONFLICT');
-  for (const conversation of record.conversations) {
-    const existing = conversation.turns.find(turn => turn.requestId === req.requestId);
-    if (existing) {
-      if (conversation.id !== req.conversationId || conversation.generation !== req.conversationGeneration ||
-          existing.input !== req.input) fail('CONVERSATION_REQUEST_CONFLICT');
-      return { changed:false, result:receipt(record,conversation,existing) };
-    }
-  }
+  if (record.conversations.some(c=>c.turns.some(t=>t.requestId===req.requestId))) fail('CONVERSATION_REQUEST_CONFLICT');
   if (record.conversations.some(c => c.turns.some(t => t.state === 'PENDING'))) fail('CONVERSATION_BUSY');
   const now = new Date().toISOString();
   let conversation = record.conversations.find(c => c.id === req.conversationId);
-  if (!conversation) {
-    if (req.conversationGeneration !== 1) fail('CONVERSATION_REQUEST_CONFLICT');
+  if (kind === 'create') {
+    if (conversation || req.conversationGeneration !== 1) fail('CONVERSATION_REQUEST_CONFLICT');
     conversation = { id:req.conversationId, generation:1, createdAt:now, updatedAt:now, turns:[] };
     record.conversations.push(conversation);
-  } else if (conversation.generation !== req.conversationGeneration) fail('CONVERSATION_REQUEST_CONFLICT');
+    bump(record,'createEpoch');
+  } else {
+    if (!conversation) fail('CONVERSATION_NOT_FOUND');
+    if(conversation.generation!==req.conversationGeneration)fail('CONVERSATION_REQUEST_CONFLICT');
+  }
   const turn = { id:randomUUID(), requestId:req.requestId, createdAt:now, state:'PENDING',
     startedAt:now, endedAt:null, attemptId:randomUUID(), input:req.input, answer:null,
     failureCode:null, reservedBytes:RESERVED_BYTES };
   conversation.turns.push(turn);
   conversation.updatedAt = now;
   advance(record);
-  if (logicalBytes(record) > QUOTA_BYTES) fail('CONVERSATION_QUOTA_EXCEEDED');
+  if (logicalBytes(record)+LIFECYCLE_HEADROOM > record.quotaBytes) fail('CONVERSATION_QUOTA_EXCEEDED');
   return { changed:true, result:receipt(record,conversation,turn,true) };
+}
+function deleteHistory(record, id) {
+  assertActive(record);
+  const old=record.conversations.length;
+  record.conversations=id===undefined?[]:record.conversations.filter(c=>c.id!==id);
+  if(id!==undefined&&old===record.conversations.length)fail('CONVERSATION_NOT_FOUND');
+  bump(record,'createEpoch');
+  if(id===undefined)bump(record,'generation');
+  advance(record);
+  return {changed:true,result:Object.freeze({deleted:true})};
+}
+function disableScope(record, remove) {
+  if(record.status==='DELETED')return {changed:false,result:Object.freeze({status:'DELETED'})};
+  if(record.status==='DISABLED'&&!remove)return {changed:false,result:Object.freeze({status:'DISABLED'})};
+  const now=new Date().toISOString();
+  if(remove)record.conversations=[];
+  else for(const c of record.conversations)for(const t of c.turns)if(t.state==='PENDING'){
+    t.state='CANCELLED';t.endedAt=now;t.reservedBytes=0;c.updatedAt=now;
+  }
+  record.status=remove?'DELETED':'DISABLED';
+  bump(record,'createEpoch');bump(record,'generation');advance(record);
+  return {changed:true,result:Object.freeze({status:record.status})};
+}
+function setQuota(record,quotaBytes) {
+  assertActive(record);
+  if(!positive(quotaBytes)||quotaBytes>QUOTA_BYTES)fail('CONVERSATION_REQUEST_INVALID');
+  record.quotaBytes=quotaBytes;advance(record);
+  if(logicalBytes(record)+LIFECYCLE_HEADROOM>quotaBytes)fail('CONVERSATION_QUOTA_EXCEEDED');
+  return {changed:true,result:Object.freeze({quotaBytes})};
 }
 function validateCompletion(req,state) {
   const expected = ['conversationId','turnId','attemptId','generation','conversationGeneration'];
@@ -159,6 +203,7 @@ function validateCompletion(req,state) {
 
 function transition(record, req, state) {
   validateCompletion(req,state);
+  assertActive(record);
   const conversation = record.conversations.find(c => c.id === req.conversationId);
   const turn = conversation?.turns.find(t => t.id === req.turnId);
   if (!turn) fail('CONVERSATION_NOT_FOUND');
@@ -188,4 +233,4 @@ function recover(record, activeAttempts) {
 }
 
 module.exports = { QUOTA_BYTES,INPUT_LIMIT,ANSWER_LIMIT,RESERVED_BYTES,fail,isContractError,invariant,
-  ownScope,empty,serialize,decode,assertRecord,logicalBytes,reserve,transition,recover,validId,validateCompletion,validateReserve };
+  ownScope,empty,serialize,decode,assertRecord,logicalBytes,reserve,transition,recover,validId,validateCompletion,validateReserve,assertActive,deleteHistory,disableScope,setQuota };

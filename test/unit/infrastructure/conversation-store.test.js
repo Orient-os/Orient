@@ -13,7 +13,7 @@ function identity(userId, tenantId = 'tenant-a', role = 'user') {
   return createPersistencePrincipal({ tenantId, userId, role, sessionId: randomUUID() });
 }
 const a = identity('a'), b = identity('b'), otherTenant = identity('a', 'tenant-b'), owner = identity('a', 'tenant-a', 'owner');
-const rootPath = root => path.join(root, 'data', 'agent', 'conversations-v1');
+const rootPath = root => path.join(root, 'data', 'agent', 'conversations-v2');
 const jsonPath = (root, principal) => path.join(rootPath(root),
   createHash('sha256').update(JSON.stringify([principal.tenantId, principal.userId])).digest('hex') + '.json');
 const sqlitePath = root => path.join(rootPath(root), 'conversations.sqlite');
@@ -34,8 +34,15 @@ function withStore(engine, run) {
   }
 }
 function request(input = '  نصّ\nexact\t🙂  ', overrides = {}) {
-  return { conversationId: randomUUID(), requestId: randomUUID(), generation: 1, conversationGeneration:1, input, ...overrides };
+  return { input, ...overrides };
 }
+function reserve(store,principal,req) {
+  const append=req.conversationId!==undefined;
+  const issued=append?store.issueAppend(principal,req.conversationId):store.issueCreate(principal);
+  Object.assign(req,issued);
+  return (append?store.appendAndReserve:store.createAndReserve)(principal,issued.ticket,req.input);
+}
+function lookup(store,principal,req){return store.lookupOwnRequest(principal,req.conversationId,req.requestId);}
 function completion(reservation, answer='  ردّ\n🙂  ') {
   return { conversationId:reservation.conversationId, turnId:reservation.turnId, attemptId:reservation.attemptId,
     generation:reservation.generation, conversationGeneration:reservation.conversationGeneration, answer };
@@ -53,7 +60,7 @@ for (const engine of ['json','sqlite']) {
   const t=(name, fn)=>test(engine+': '+name,{skip:process.platform!=='linux'},()=>withStore(engine,fn));
   t('persist exact text and terminal answer together; recover across reopen', ({store,root,reopen})=>{
     const req=request();
-    const reservation=store.reserveTurn(a,req);
+    const reservation=reserve(store,a,req);
     assert.equal(reservation.reserved,true);
     assert.equal(reservation.state,'PENDING');
     assert.equal(turn(store,a,req.conversationId).input,req.input);
@@ -65,14 +72,14 @@ for (const engine of ['json','sqlite']) {
     const saved=turn(next,a,req.conversationId);
     assert.equal(saved.input,req.input);
     assert.equal(saved.answer,completion(reservation).answer);
-    assert.equal(saved.reservedBytes,0);
+    assert.equal(getContent(root,engine,a).conversations[0].turns[0].reservedBytes,0);
     assert.equal(saved.state,'COMPLETED');
     assert.equal(getContent(root,engine,a).conversations.length,1);
-    assert.equal(next.reserveTurn(a,req).reserved,false);
-    assert.equal(next.reserveTurn(a,req).turnId,reservation.turnId);
+    assert.equal(lookup(next,a,req).reserved,false);
+    assert.equal(lookup(next,a,req).turnId,reservation.turnId);
   });
   t('own scope only, foreign is missing; no writes on denied principal or completion', ({store,root})=>{
-    const req=request(), res=store.reserveTurn(a,req);
+    const req=request(), res=reserve(store,a,req);
     const before=getContent(root,engine,a);
     for (const p of [b,otherTenant]) {
       assert.equal(store.readOwn(p,req.conversationId),null);
@@ -80,30 +87,29 @@ for (const engine of ['json','sqlite']) {
     }
     for (const p of [owner,{...a},null]) {
       assert.throws(()=>store.readOwn(p,req.conversationId),codes('CONVERSATION_PRINCIPAL_REQUIRED'));
-      assert.throws(()=>store.reserveTurn(p,req),codes('CONVERSATION_PRINCIPAL_REQUIRED'));
+      assert.throws(()=>reserve(store,p,req),codes('CONVERSATION_PRINCIPAL_REQUIRED'));
     }
     assert.deepEqual(getContent(root,engine,a),before);
-    assert.equal(store.readOwn(b),null);
-    assert.equal(store.readOwn(otherTenant),null);
+    assert.deepEqual(store.listOwn(b).conversations,[]);
+    assert.deepEqual(store.listOwn(otherTenant).conversations,[]);
   });
   t('same request replay never redispatches and collisions fail; one pending per user',({store,root})=>{
-    const req=request(), res=store.reserveTurn(a,req);
+    const req=request(), res=reserve(store,a,req);
     const before=getContent(root,engine,a);
-    assert.equal(store.reserveTurn(a,req).reserved,false);
-    assert.equal(store.reserveTurn(a,req).turnId,res.turnId);
-    for (const change of [{input:req.input+'x'},{conversationId:randomUUID()}]) {
-      assert.throws(()=>store.reserveTurn(a,{...req,...change}),codes('CONVERSATION_REQUEST_CONFLICT'));
-    }
-    assert.throws(()=>store.reserveTurn(a,request()),codes('CONVERSATION_BUSY'));
+    assert.throws(()=>store.createAndReserve(a,req.ticket,req.input),codes('CONVERSATION_TICKET_USED'));
+    assert.equal(lookup(store,a,req).turnId,res.turnId);
+    assert.throws(()=>store.createAndReserve(b,req.ticket,req.input),codes('CONVERSATION_TICKET_INVALID'));
+    assert.throws(()=>store.appendAndReserve(a,req.ticket,req.input),codes('CONVERSATION_TICKET_INVALID'));
+    assert.throws(()=>reserve(store,a,request()),codes('CONVERSATION_BUSY'));
     assert.deepEqual(getContent(root,engine,a),before);
-    assert.equal(store.reserveTurn(b,req).reserved,true);
+    assert.equal(reserve(store,b,request(req.input)).reserved,true);
   });
   t('terminal guard, malformed UTF-16 and boundaries never mutate',({store,root})=>{
     for(const input of ['\ud800','x'.repeat(4001)]) {
-      assert.throws(()=>store.reserveTurn(a,request(input)),codes('CONVERSATION_INPUT_INVALID'));
+      assert.throws(()=>reserve(store,a,request(input)),codes('CONVERSATION_INPUT_INVALID'));
     }
-    assert.equal(store.readOwn(a),null);
-    const req=request('\u0001'.repeat(4000)),res=store.reserveTurn(a,req);
+    assert.deepEqual(store.listOwn(a).conversations,[]);
+    const req=request('\u0001'.repeat(4000)),res=reserve(store,a,req);
     let before=getContent(root,engine,a);
     assert.throws(()=>store.commitTurn(a,completion(res,'x'.repeat(12001))),codes('CONVERSATION_ANSWER_INVALID'));
     assert.throws(()=>store.commitTurn(a,{...completion(res),attemptId:randomUUID()}),codes('CONVERSATION_TURN_CONFLICT'));
@@ -113,35 +119,37 @@ for (const engine of ['json','sqlite']) {
     assert.throws(()=>store.commitTurn(a,completion(res)),codes('CONVERSATION_TURN_CONFLICT'));
     assert.deepEqual(getContent(root,engine,a),before);
   });
-  t('restart makes pending indeterminate; replay does not reserve; late result refused',({store,reopen})=>{
-    const req=request(),res=store.reserveTurn(a,req);
+  t('restart makes pending indeterminate; replay does not reserve; late result refused',({store,reopen,root})=>{
+    const req=request(),res=reserve(store,a,req);
     const next=reopen();
+    assert.throws(()=>next.readOwn(a,req.conversationId),codes('CONVERSATION_RECOVERY_REQUIRED'));
+    next.reconcileOwn(a);
     const saved=turn(next,a,req.conversationId);
     assert.equal(saved.state,'INDETERMINATE');
     assert.equal(saved.answer,null);
-    assert.equal(saved.reservedBytes,0);
-    assert.equal(next.reserveTurn(a,req).state,'INDETERMINATE');
-    assert.equal(next.reserveTurn(a,req).reserved,false);
+    assert.equal(getContent(root,engine,a).conversations[0].turns[0].reservedBytes,0);
+    assert.equal(lookup(next,a,req).state,'INDETERMINATE');
+    assert.equal(lookup(next,a,req).reserved,false);
     assert.throws(()=>next.commitTurn(a,completion(res)),codes('CONVERSATION_TURN_CONFLICT'));
-    assert.equal(next.reserveTurn(a,request()).reserved,true);
+    assert.equal(reserve(next,a,request()).reserved,true);
   });
   t('cancel and fail are atomic terminal transitions and reject late completion',({store})=>{
-    const req=request(), res=store.reserveTurn(a,req);
+    const req=request(), res=reserve(store,a,req);
     const {answer,...fence}=completion(res);
     store.cancelTurn(a,fence);
     assert.equal(turn(store,a,req.conversationId).state,'CANCELLED');
     assert.throws(()=>store.commitTurn(a,completion(res)),codes('CONVERSATION_TURN_CONFLICT'));
-    const newer=store.reserveTurn(a,request());
+    const newer=reserve(store,a,request());
     const {answer:ignored,...fence2}=completion(newer);
     assert.throws(()=>store.failTurn(a,{...fence2,failureCode:'raw text'}),codes('CONVERSATION_FAILURE_INVALID'));
     store.failTurn(a,{...fence2,failureCode:'ANSWER_UNAVAILABLE'});
     assert.equal(turn(store,a,newer.conversationId).state,'FAILED');
   });
   t('unsupported schema payload refused without reinitialization',({store,root,reopen})=>{
-    const req=request(),r=store.reserveTurn(a,req);
+    const req=request(),r=reserve(store,a,req);
     store.commitTurn(a,completion(r));
     store.close();
-    const payload=getContent(root,engine,a);payload.schemaVersion=2;
+    const payload=getContent(root,engine,a);payload.schemaVersion=3;
     const raw=JSON.stringify(payload);
     if(engine==='json')fs.writeFileSync(jsonPath(root,a),raw);
     else {
@@ -150,14 +158,14 @@ for (const engine of ['json','sqlite']) {
       finally{db.close();}
     }
     const next=reopen();
-    assert.throws(()=>next.readOwn(a),codes('CONVERSATION_STORAGE_UNAVAILABLE'));
-    assert.throws(()=>next.reserveTurn(a,request()),codes('CONVERSATION_STORAGE_UNAVAILABLE'));
+    assert.throws(()=>next.readOwn(a,req.conversationId),codes('CONVERSATION_SCHEMA_UNSUPPORTED'));
+    assert.throws(()=>reserve(next,a,request()),codes('CONVERSATION_SCHEMA_UNSUPPORTED'));
     assert.deepEqual(getContent(root,engine,a),payload);
   });
   t('physical write refusal does not acknowledge an undurable answer',({store,root,reopen})=>{
-    const req=request(),r=store.reserveTurn(a,req);
-    const next=reopen(); // mark interrupted, then a new turn
-    const fresh=request(), reservation=next.reserveTurn(a,fresh);
+    const req=request(),r=reserve(store,a,req);
+    const next=reopen(); next.reconcileOwn(a); // explicitly reconcile interrupted, then a new turn
+    const fresh=request(), reservation=reserve(next,a,fresh);
     assert.equal(turn(next,a,req.conversationId).state,'INDETERMINATE');
     // Intercept the actual filesystem/database method only in this test, never a production hook.
     const original=engine==='json'?fs.fsyncSync:DatabaseSync.prototype.exec;
@@ -169,7 +177,7 @@ for (const engine of ['json','sqlite']) {
         return original.call(this,fd);
       };
       else DatabaseSync.prototype.exec=function(sql){
-        if(/^COMMIT;?$/.test(sql) && ++commits===2){triggered=true;throw injected;}
+        if(/^COMMIT;?$/.test(sql) && ++commits===1){triggered=true;throw injected;}
         return original.call(this,sql);
       };
       assert.throws(()=>next.commitTurn(a,completion(reservation)),codes('CONVERSATION_STORAGE_UNAVAILABLE'));
@@ -179,16 +187,16 @@ for (const engine of ['json','sqlite']) {
       else DatabaseSync.prototype.exec=original;
     }
     assert.equal(getContent(root,engine,a).conversations.find(c=>c.id===fresh.conversationId).turns[0].answer,null);
-    const recovered=reopen();
+    const recovered=reopen();recovered.reconcileOwn(a);
     assert.equal(turn(recovered,a,fresh.conversationId).state,'INDETERMINATE');
-    assert.equal(recovered.reserveTurn(a,fresh).reserved,false);
+    assert.equal(lookup(recovered,a,fresh).reserved,false);
   });
 }
 
 for (const engine of ['json','sqlite']) {
   const t=(name,fn)=>test(engine+': '+name,{skip:process.platform!=='linux'},()=>withStore(engine,fn));
   t('ambiguous commit is not retried or acknowledged; durable completion recovered',({store,root,reopen})=>{
-    const req=request(), res=store.reserveTurn(a,req), answer=completion(res);
+    const req=request(), res=reserve(store,a,req), answer=completion(res);
     const original=engine==='json'?fs.renameSync:DatabaseSync.prototype.exec;
     let triggered=false,commits=0;
     try {
@@ -199,7 +207,7 @@ for (const engine of ['json','sqlite']) {
       };
       else DatabaseSync.prototype.exec=function(sql){
         const result=original.call(this,sql);
-        if(/^COMMIT;?$/.test(sql)&&++commits===2){triggered=true;throw Object.assign(new Error('synthetic'),{code:'SQLITE_IOERR'});}
+        if(/^COMMIT;?$/.test(sql)&&++commits===1){triggered=true;throw Object.assign(new Error('synthetic'),{code:'SQLITE_IOERR'});}
         return result;
       };
       assert.throws(()=>store.commitTurn(a,answer),codes('CONVERSATION_STORAGE_UNAVAILABLE'));
@@ -212,11 +220,11 @@ for (const engine of ['json','sqlite']) {
     const next=reopen();
     assert.equal(turn(next,a,req.conversationId).state,'COMPLETED');
     assert.equal(turn(next,a,req.conversationId).answer,answer.answer);
-    assert.equal(next.reserveTurn(a,req).reserved,false);
+    assert.equal(lookup(next,a,req).reserved,false);
   });
 
   t('near quota reservation accounts for worst-case escaping; no silent deletion',({store,root,reopen})=>{
-    const first=request(),r=store.reserveTurn(a,first);store.commitTurn(a,completion(r));
+    const first=request(),r=reserve(store,a,first);store.commitTurn(a,completion(r));
     const record=getContent(root,engine,a);
     // Bounded synthetic history seed only; adapter actions below are real.
     const c=record.conversations[0], template=c.turns[0];
@@ -258,7 +266,7 @@ for (const engine of ['json','sqlite']) {
       finally{db.close();}
     }
     const next=reopen();
-    const bRequest=request('other account'),bReserve=next.reserveTurn(b,bRequest);
+    const bRequest=request('other account'),bReserve=reserve(next,b,bRequest);
     const req=request('x',{conversationId:first.conversationId});
     let peak=0, original=fs.renameSync;
     const started=performance.now();
@@ -267,7 +275,7 @@ for (const engine of ['json','sqlite']) {
         if(to===jsonPath(root,a))peak=Math.max(peak,fs.statSync(from).size+fs.statSync(to).size);
         return original.call(this,from,to);
       };
-      const reserved=next.reserveTurn(a,req);
+      const reserved=reserve(next,a,req);
       const reserveMs=performance.now()-started;
       const outstanding=getContent(root,engine,a);
       assert.ok(Buffer.byteLength(JSON.stringify(outstanding),'utf8')+
@@ -279,7 +287,7 @@ for (const engine of ['json','sqlite']) {
     } finally {fs.renameSync=original;}
     const before=getContent(root,engine,a);
     assert.equal(before.conversations[0].turns.length,priorCount+1);
-    assert.throws(()=>next.reserveTurn(a,request('x')),codes('CONVERSATION_QUOTA_EXCEEDED'));
+    assert.throws(()=>reserve(next,a,request('x')),codes('CONVERSATION_QUOTA_EXCEEDED'));
     assert.deepEqual(getContent(root,engine,a),before);
     assert.equal(turn(next,b,bRequest.conversationId).state,'PENDING');
     next.commitTurn(b,completion(bReserve));
@@ -292,19 +300,19 @@ for (const engine of ['json','sqlite']) {
     assert.throws(()=>openConversationStore({engine,repoRoot:root,maintenanceLock:fake}),codes('CONVERSATION_STORAGE_UNAVAILABLE'));
     assert.throws(()=>acquireMaintenanceLock({repoRoot:root}),codes('BACKUP_IN_PROGRESS'));
     assert.throws(()=>openConversationStore({engine,repoRoot:root,maintenanceLock:lock}),codes('CONVERSATION_STORAGE_UNAVAILABLE'));
-    const req=request(),r=store.reserveTurn(a,req);
+    const req=request(),r=reserve(store,a,req);
     assert.equal(r.state,'PENDING');
     store.close();
     const alternate=engine==='json'?'sqlite':'json';
     assert.throws(()=>openConversationStore({engine:alternate,repoRoot:root,maintenanceLock:lock}),codes('CONVERSATION_STORAGE_UNAVAILABLE'));
-    assert.equal(turn(reopen(),a,req.conversationId).state,'INDETERMINATE');
+    const next=reopen();next.reconcileOwn(a);assert.equal(turn(next,a,req.conversationId).state,'INDETERMINATE');
   });
 }
 
 test('SQLite reader retention is bounded by measured scratch workload; normal checkpoint after reader releases',
   {skip:process.platform!=='linux'},()=>withStore('sqlite',({store,root})=>{
     const file=sqlitePath(root);
-    const first=request('test A'), r=store.reserveTurn(a,first);
+    const first=request('test A'), r=reserve(store,a,first);
     store.commitTurn(a,completion(r));
     const reader=new DatabaseSync(file,{readOnly:true});
     const maintenance=new DatabaseSync(file);
@@ -312,7 +320,7 @@ test('SQLite reader retention is bounded by measured scratch workload; normal ch
       reader.exec('BEGIN;');
       const old=reader.prepare('SELECT revision FROM conversation_aggregates WHERE tenant_id=? AND user_id=?').get(a.tenantId,a.userId);
       const initial=fs.statSync(file).size;
-      const bRequest=request('\u0001'.repeat(4000)), bReserve=store.reserveTurn(b,bRequest);
+      const bRequest=request('\u0001'.repeat(4000)), bReserve=reserve(store,b,bRequest);
       store.commitTurn(b,completion(bReserve,'\u0001'.repeat(12000)));
       const now=reader.prepare('SELECT revision FROM conversation_aggregates WHERE tenant_id=? AND user_id=?').get(a.tenantId,a.userId);
       assert.deepEqual(now,old);
@@ -344,7 +352,7 @@ test('platform feature refusal precedes storage access (simulated platform, not 
 for(const engine of ['json','sqlite']){
   test(engine+': lock release invalidates existing store without writing', {skip:process.platform!=='linux'},()=>{
     withStore(engine,({store,root,lock})=>{
-      const req=request(),r=store.reserveTurn(a,req),before=getContent(root,engine,a);
+      const req=request(),r=reserve(store,a,req),before=getContent(root,engine,a);
       lock.release();
       assert.throws(()=>store.commitTurn(a,completion(r)),codes('CONVERSATION_STORAGE_UNAVAILABLE'));
       assert.deepEqual(getContent(root,engine,a),before);
@@ -354,26 +362,26 @@ for(const engine of ['json','sqlite']){
 
 test('JSON rejects symlink and hardlink scope files and does not touch targets',
   {skip:process.platform!=='linux'},()=>withStore('json',({store,root,reopen})=>{
-    const req=request(),r=store.reserveTurn(a,req);store.commitTurn(a,completion(r));
+    const req=request(),r=reserve(store,a,req);store.commitTurn(a,completion(r));
     const file=jsonPath(root,a),other=path.join(root,'other.json');
     const before=fs.readFileSync(file);
     store.close();fs.renameSync(file,other);fs.symlinkSync(other,file);
     let next=reopen();
-    assert.throws(()=>next.readOwn(a),codes('CONVERSATION_STORAGE_UNAVAILABLE'));
+    assert.throws(()=>next.readOwn(a,req.conversationId),codes('CONVERSATION_STORAGE_UNAVAILABLE'));
     assert.deepEqual(fs.readFileSync(other),before);
     next.close();fs.unlinkSync(file);fs.linkSync(other,file);
     next=reopen();
-    assert.throws(()=>next.readOwn(a),codes('CONVERSATION_STORAGE_UNAVAILABLE'));
+    assert.throws(()=>next.readOwn(a,req.conversationId),codes('CONVERSATION_STORAGE_UNAVAILABLE'));
     assert.deepEqual(fs.readFileSync(other),before);
   }));
 
 test('SQLite refuses future schema, symlink database and missing canonical with sidecar',
   {skip:process.platform!=='linux'},()=>withStore('sqlite',({store,root,reopen})=>{
-    const req=request(),r=store.reserveTurn(a,req);store.commitTurn(a,completion(r));store.close();
+    const req=request(),r=reserve(store,a,req);store.commitTurn(a,completion(r));store.close();
     const file=sqlitePath(root),db=new DatabaseSync(file);
-    db.exec('PRAGMA user_version=2;');db.close();
+    db.exec('PRAGMA user_version=3;');db.close();
     const future=fs.readFileSync(file);
-    assert.throws(()=>reopen(),codes('CONVERSATION_STORAGE_UNAVAILABLE'));
+    assert.throws(()=>reopen(),codes('CONVERSATION_SCHEMA_UNSUPPORTED'));
     assert.deepEqual(fs.readFileSync(file),future);
     const other=path.join(root,'other.sqlite');
     fs.renameSync(file,other);fs.symlinkSync(other,file);
@@ -396,15 +404,15 @@ for(const engine of ['json','sqlite']){
       const input='PRIVATE_INPUT_'+randomUUID(),answer='PRIVATE_ANSWER_'+randomUUID();
       try {
         store=openConversationStore({engine,repoRoot:root,maintenanceLock:lock});
-        const req=request(input),other=request('separate request');
+        const req=store.issueCreate(a),other=store.issueCreate(a);
         const results=await Promise.allSettled([
-          Promise.resolve().then(()=>store.reserveTurn(a,req)),
-          Promise.resolve().then(()=>store.reserveTurn(a,req)),
-          Promise.resolve().then(()=>store.reserveTurn(a,other))
+          Promise.resolve().then(()=>store.createAndReserve(a,req.ticket,input)),
+          Promise.resolve().then(()=>store.createAndReserve(a,req.ticket,input)),
+          Promise.resolve().then(()=>store.createAndReserve(a,other.ticket,'separate request'))
         ]);
         assert.equal(results.filter(x=>x.status==='fulfilled'&&x.value.reserved).length,1);
-        assert.equal(results.filter(x=>x.status==='fulfilled'&&!x.value.reserved).length,1);
-        assert.equal(results.filter(x=>x.status==='rejected'&&x.reason.code==='CONVERSATION_BUSY').length,1);
+        assert.equal(results.filter(x=>x.status==='rejected'&&x.reason.code==='CONVERSATION_TICKET_USED').length,1);
+        assert.equal(results.filter(x=>x.status==='rejected'&&x.reason.code==='CONVERSATION_CREATE_STALE').length,1);
         const r=results.find(x=>x.status==='fulfilled'&&x.value.reserved).value;
         let tempObserved=false;const original=fs.renameSync;
         try{

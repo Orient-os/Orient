@@ -7,7 +7,7 @@ const {acquireMaintenanceLock}=require('../../src/infrastructure/backup/maintena
 const {openConversationStore}=require('../../src/infrastructure/persistence/conversations/conversation-store');
 
 function seedConversation(repoRoot,engine,tenantId){
-  const root=path.join(repoRoot,'data','agent','conversations-v1');
+  const root=path.join(repoRoot,'data','agent','conversations-v2');
   const lock=acquireMaintenanceLock({repoRoot});
   let store;
   const input='DATA_CANARY_INPUT_'+randomUUID(),answer='DATA_CANARY_ANSWER_'+randomUUID();
@@ -15,15 +15,20 @@ function seedConversation(repoRoot,engine,tenantId){
     store=openConversationStore({repoRoot,engine,maintenanceLock:lock});
     const p=createPersistencePrincipal({tenantId,userId:'synthetic-a',role:'user',sessionId:randomUUID()});
     const q=createPersistencePrincipal({tenantId,userId:'synthetic-b',role:'user',sessionId:randomUUID()});
-    const r=store.reserveTurn(p,{conversationId:randomUUID(),requestId:randomUUID(),
-      generation:1,conversationGeneration:1,input});
+    const r=store.createAndReserve(p,store.issueCreate(p).ticket,input);
     store.commitTurn(p,{conversationId:r.conversationId,turnId:r.turnId,attemptId:r.attemptId,
       generation:r.generation,conversationGeneration:r.conversationGeneration,answer});
     if(store.readOwn(q,r.conversationId)!==null)throw new Error('Conversation scope violation');
   }finally{if(store)store.close();lock.release();}
-  const snapshot=()=>Object.fromEntries(fs.readdirSync(root).sort().map(name=>
-    [name,createHash('sha256').update(fs.readFileSync(path.join(root,name))).digest('hex')]));
-  return {root,input,answer,snapshot};
+  // Retired root is a synthetic opaque legacy artifact; owner backup must
+  // leave both roots untouched, including when no v1 migration is supported.
+  const legacyRoot=path.join(repoRoot,'data','agent','conversations-v1');
+  fs.mkdirSync(legacyRoot,{mode:0o700});
+  fs.writeFileSync(path.join(legacyRoot,'engine'),engine+'\n',{mode:0o600});
+  fs.writeFileSync(path.join(legacyRoot,engine==='json'?'legacy.json':'conversations.sqlite'),JSON.stringify({schemaVersion:1,input,answer}),{mode:0o600});
+  const snapshot=()=>Object.fromEntries([root,legacyRoot].flatMap(dir=>fs.readdirSync(dir).sort().map(name=>
+    [path.basename(dir)+'/'+name,createHash('sha256').update(fs.readFileSync(path.join(dir,name))).digest('hex')])));
+  return {root,legacyRoot,input,answer,snapshot};
 }
 function assertNoCanary(assert,root,canaries,excludedRoots=[]){
   for(const entry of fs.readdirSync(root,{withFileTypes:true})){

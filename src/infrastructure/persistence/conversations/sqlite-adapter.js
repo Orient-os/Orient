@@ -13,7 +13,8 @@ class ConversationDatabase extends SecureSqliteDatabase {
     const version=this.query('PRAGMA user_version')[0].user_version;
     const objects=this.query("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name");
     if(version===0){ invariant(objects.length===0); return; }
-    invariant(version===1 && objects.length===1 && objects[0].type==='table' &&
+    if(version!==2)fail('CONVERSATION_SCHEMA_UNSUPPORTED');
+    invariant(version===2 && objects.length===1 && objects[0].type==='table' &&
       objects[0].name==='conversation_aggregates' && objects[0].sql===DEFINITION);
   }
   initialize() {
@@ -24,7 +25,7 @@ class ConversationDatabase extends SecureSqliteDatabase {
       if(version===0){
         this.assertSupportedSchemaVersion();
         this.exec(DEFINITION);
-        this.exec('PRAGMA user_version=1;');
+        this.exec('PRAGMA user_version=2;');
       }
       this.assertSupportedSchemaVersion();
     });
@@ -53,6 +54,15 @@ class SqliteConversationAdapter {
       try{db.close();}catch{error.conversationCloseFailed=true;}
       throw error;
     }
+  }
+  read(scope) {
+    this.verify();this.db.assertStorageSecure();this.db.assertDurability();
+    this.db.assertSupportedSchemaVersion();
+    const rows=this.db.query('SELECT revision, CASE WHEN length(CAST(payload AS BLOB)) <= ? THEN payload ELSE NULL END AS payload FROM conversation_aggregates WHERE tenant_id=? AND user_id=?',
+      [QUOTA_BYTES,scope.tenantId,scope.userId]);
+    invariant(rows.length<=1 && (!rows.length || typeof rows[0].payload==='string'));
+    this.verify();this.db.assertStorageSecure();
+    return {raw:rows[0]?.payload??null,revision:rows[0]?.revision??null};
   }
   transact(scope,operation) {
     this.verify();

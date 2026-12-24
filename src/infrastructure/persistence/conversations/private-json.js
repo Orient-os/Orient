@@ -107,6 +107,12 @@ function cleanTemps(root,verify) {
 
 class JsonConversationAdapter {
   constructor(root,verify) { this.root=root; this.verify=verify; cleanTemps(root,verify); }
+  read(scope) {
+    this.verify();
+    const existing=boundedRead(scopeFile(this.root,scope));
+    this.verify();
+    return {raw:existing?.raw??null,revision:null};
+  }
   transact(scope, operation) {
     this.verify();
     const file=scopeFile(this.root,scope);

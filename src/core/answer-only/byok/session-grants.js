@@ -231,7 +231,7 @@ function createByokSessionGrants({now=()=>performance.now(),store,wire,timeoutMs
   function stillApproved(id,record){
     return stable(id,record)&&record.entry.consent===record.consent&&record.approved;
   }
-  async function dispatch(principal,handle,selection,request){
+  async function dispatch(principal,handle,selection,request,budget){
     const id=scope(principal);
     if(!readOwn||!id||clock()===null)return notDispatched();
     const record=previews.get(handle);
@@ -243,6 +243,24 @@ function createByokSessionGrants({now=()=>performance.now(),store,wire,timeoutMs
       dropPreview(handle,record);return notDispatched();
     }
     previews.delete(handle);
+    let callerDeadline=Infinity,callerSignal;
+    if(budget!==undefined){
+      try{
+        if(!budget||typeof budget!=='object'||types.isProxy(budget)||![Object.prototype,null].includes(Object.getPrototypeOf(budget)))throw Error();
+        const d=Object.getOwnPropertyDescriptors(budget);
+        if(Reflect.ownKeys(d).some(k=>!['deadline','signal'].includes(k))||
+           Object.values(d).some(x=>!Object.hasOwn(x,'value')))throw Error();
+        if(Object.hasOwn(d,'deadline')){
+          callerDeadline=d.deadline.value;
+          if(typeof callerDeadline!=='number'||!Number.isFinite(callerDeadline))throw Error();
+        }
+        if(Object.hasOwn(d,'signal')){
+          callerSignal=d.signal.value;if(!(callerSignal instanceof AbortSignal))throw Error();
+        }
+      }catch{clearConsent(record);return notDispatched();}
+    }
+    const deadline=Math.min(performance.now()+timeoutMs,callerDeadline);
+    if(deadline<=performance.now()||callerSignal?.aborted){clearConsent(record);return notDispatched();}
     if(active.size>=2||[...active].some(r=>r.user===id.user)){clearConsent(record);return notDispatched('REMOTE_BUSY');}
     let authorization;
     try{authorization=Buffer.concat([Buffer.from('Bearer '),record.entry.secret]);}
@@ -255,21 +273,23 @@ function createByokSessionGrants({now=()=>performance.now(),store,wire,timeoutMs
     if(admission.code!=='BYOK_ADMITTED'){
       authorization.fill(0);clearConsent(record);return notDispatched(admission.code,admission.retryAfterSeconds===undefined?{}:{retryAfterSeconds:admission.retryAfterSeconds});
     }
-    if(!stillApproved(id,record)){authorization.fill(0);clearConsent(record);return notDispatched();}
+    if(!stillApproved(id,record)||callerSignal?.aborted||performance.now()>=deadline){authorization.fill(0);clearConsent(record);return notDispatched();}
     active.add(running);
-    const deadline=performance.now()+timeoutMs;
     let timer,onAbort;
+    const fromCaller=()=>controller.abort();
+    callerSignal?.addEventListener('abort',fromCaller,{once:true});
+    if(callerSignal?.aborted)fromCaller();
     const interrupted=new Promise(resolve=>{
       onAbort=()=>resolve({failed:true});
       controller.signal.addEventListener('abort',onAbort,{once:true});
-      timer=setTimeout(()=>controller.abort(),timeoutMs);
+      timer=setTimeout(()=>controller.abort(),Math.max(0,deadline-performance.now()));
       if(controller.signal.aborted)onAbort();
     });
     let operation;
     try{
       operation=Promise.resolve(wire(Object.freeze({url:record.projection.url,method:'POST',
         headers:Object.freeze({'content-type':'application/json',authorization}),
-        body:record.projection.serialized,signal:controller.signal})));
+        body:record.projection.serialized,signal:controller.signal,deadline})));
     }catch{
       operation=Promise.reject(new Error('REMOTE_TRANSMISSION_UNKNOWN'));
     }finally{authorization.fill(0);}
@@ -282,6 +302,15 @@ function createByokSessionGrants({now=()=>performance.now(),store,wire,timeoutMs
     try{
       const outcome=await Promise.race([observed,interrupted]);
       if(outcome.failed)return unknown();
+      // Only the trusted native wire may attest it stopped before HTTP
+      // initiation; arbitrary provider exceptions remain UNKNOWN.
+      try{
+        if(field(outcome.value,'transmission')==='NOT_DISPATCHED'&&Reflect.ownKeys(outcome.value).length===2){
+          const code=field(outcome.value,'code');
+          if(['REMOTE_REQUEST_INVALID','REMOTE_DNS_DENIED','REMOTE_DNS_FAILED','REMOTE_PRE_DISPATCH_TIMEOUT','REMOTE_PRE_DISPATCH_ABORTED'].includes(code))
+            return notDispatched(code);
+        }
+      }catch{}
       let httpStatus;
       try{httpStatus=field(outcome.value,'status');}catch{return unknown();}
       if(!Number.isInteger(httpStatus)||httpStatus<200||httpStatus>599)return unknown();
@@ -289,6 +318,7 @@ function createByokSessionGrants({now=()=>performance.now(),store,wire,timeoutMs
          !sameCurrentProjection(record,principal)||
          performance.now()>=deadline||!stillApproved(id,record))return result('REMOTE_STALE',{transmission:'SENT'});
       if(httpStatus===401)return result('REMOTE_AUTH_FAILED',{transmission:'SENT'});
+      if(httpStatus===429)return result('REMOTE_PROVIDER_RATE_LIMITED',{transmission:'SENT'});
       if(httpStatus!==200)return result('REMOTE_PROVIDER_FAILED',{transmission:'SENT'});
       let answer;
       try{
@@ -301,7 +331,7 @@ function createByokSessionGrants({now=()=>performance.now(),store,wire,timeoutMs
          containsSecret(answer,record.entry.secret))return result('REMOTE_PROVIDER_FAILED',{transmission:'SENT'});
       return result('REMOTE_ANSWER',{transmission:'SENT',answer});
     }finally{
-      clearTimeout(timer);controller.signal.removeEventListener('abort',onAbort);
+      clearTimeout(timer);controller.signal.removeEventListener('abort',onAbort);callerSignal?.removeEventListener('abort',fromCaller);
       clearConsent(record);finished=true;release();
     }
   }

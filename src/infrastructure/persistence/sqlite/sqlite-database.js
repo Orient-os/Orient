@@ -43,49 +43,176 @@ function enableWal(connection) {
   }
 }
 
-function secureExistingFile(filePath, { required = false } = {}) {
-  let stats;
-  try {
-    stats = fs.lstatSync(filePath, { bigint: true });
-  } catch (error) {
-    if (error.code === 'ENOENT' && !required) return false;
-    if (error.code === 'ENOENT') {
-      throw storageError('SQLite storage file was not created as expected', 'SQLITE_STORAGE_FILE_MISSING', error);
-    }
-    throw error;
-  }
+// POSIX SQLite locks are process-associated. Opening and then closing an extra
+// descriptor for an inode held by a live SQLite handle can release its locks.
+// Track our file-backed connections and never open a descriptor for inspection.
+const liveDatabases = new Set();
+const hasPosixIdentity = process.platform !== 'win32' && typeof process.getuid === 'function';
 
+function sameInode(left, right) {
+  return left.dev === right.dev && left.ino === right.ino;
+}
+
+function hasLiveDatabase(filePath, stats) {
+  return [...liveDatabases].some(live => live.filePath === filePath ||
+    (stats && live.storageIdentity && sameInode(stats, live.storageIdentity)));
+}
+
+function disappeared(sidecar, cause) {
+  return sidecar
+    ? storageError('SQLite sidecar disappeared during security validation', 'SQLITE_SIDECAR_DISAPPEARED', cause)
+    : storageError('SQLite storage file disappeared during security validation', 'SQLITE_STORAGE_FILE_MISSING', cause);
+}
+
+function inspectPath(filePath, { required, sidecar, observed }) {
+  try {
+    return fs.lstatSync(filePath, { bigint: true });
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    if (observed || required) throw disappeared(sidecar, error);
+    return null;
+  }
+}
+
+function assertFileIdentity(stats, { sidecar }) {
   if (stats.isSymbolicLink() || !stats.isFile()) {
     throw storageError('SQLite database and sidecars must be regular files',
       'SQLITE_STORAGE_FILE_TYPE_INVALID');
   }
+  if (hasPosixIdentity && stats.uid !== BigInt(process.getuid())) {
+    throw storageError('SQLite database and sidecars must be owned by the application user',
+      'SQLITE_STORAGE_FILE_OWNER_INVALID');
+  }
+  if (sidecar && stats.nlink === 0n) throw disappeared(true);
   if (stats.nlink !== 1n) {
     throw storageError('SQLite database and sidecars must have exactly one hard link',
       'SQLITE_STORAGE_FILE_LINKS_INVALID');
   }
+}
 
-  if (process.platform !== 'win32' && typeof process.getuid === 'function') {
-    if (stats.uid !== BigInt(process.getuid())) {
-      throw storageError('SQLite database and sidecars must be owned by the application user',
-        'SQLITE_STORAGE_FILE_OWNER_INVALID');
-    }
-    if ((stats.mode & 0o7777n) !== 0o600n) {
-      try {
-        fs.chmodSync(filePath, 0o600);
-      } catch (error) {
-        throw storageError('SQLite file permissions could not be secured',
-          'SQLITE_STORAGE_FILE_PERMISSIONS_INVALID', error);
-      }
-      stats = fs.lstatSync(filePath, { bigint: true });
-      if (stats.isSymbolicLink() || !stats.isFile() ||
-          stats.uid !== BigInt(process.getuid()) || stats.nlink !== 1n ||
-          (stats.mode & 0o7777n) !== 0o600n) {
-        throw storageError('SQLite file permissions could not be verified',
-          'SQLITE_STORAGE_FILE_PERMISSIONS_INVALID');
-      }
-    }
+function assertSameFile(initial, current) {
+  if (!sameInode(initial, current)) {
+    throw storageError('SQLite storage inode changed during security validation',
+      'SQLITE_STORAGE_FILE_INODE_CHANGED');
   }
-  return true;
+}
+
+function assertSecureMode(stats) {
+  if (hasPosixIdentity && (stats.mode & 0o7777n) !== 0o600n) {
+    throw storageError('SQLite file permissions are unsafe for a live or unrepairable connection',
+      'SQLITE_STORAGE_FILE_PERMISSIONS_INVALID');
+  }
+}
+
+// The only repair is on an existing, validated descriptor before a SQLite
+// connection in this process can hold locks on this file (or its sidecars).
+function repairMode(filePath, initial, options) {
+  if (typeof fs.constants.O_NOFOLLOW !== 'number' ||
+      typeof fs.constants.O_NONBLOCK !== 'number') {
+    throw storageError('SQLite permission repair requires a safe descriptor',
+      'SQLITE_STORAGE_FILE_PERMISSIONS_INVALID');
+  }
+  let descriptor;
+  try {
+    try {
+      descriptor = fs.openSync(filePath,
+        fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    } catch (error) {
+      if (error.code === 'ENOENT') throw disappeared(options.sidecar, error);
+      if (error.code === 'ELOOP') {
+        throw storageError('SQLite storage path became a symbolic link',
+          'SQLITE_STORAGE_FILE_TYPE_INVALID', error);
+      }
+      throw storageError('SQLite file permissions could not be secured',
+        'SQLITE_STORAGE_FILE_PERMISSIONS_INVALID', error);
+    }
+    const opened = fs.fstatSync(descriptor, { bigint: true });
+    assertFileIdentity(opened, options);
+    assertSameFile(initial, opened);
+    const current = inspectPath(filePath, { ...options, observed: true });
+    assertFileIdentity(current, options);
+    assertSameFile(opened, current);
+    const beforeRepair = fs.fstatSync(descriptor, { bigint: true });
+    assertFileIdentity(beforeRepair, options);
+    assertSameFile(opened, beforeRepair);
+    // No path-based chmod: the name could have changed since validation.
+    try { fs.fchmodSync(descriptor, 0o600); }
+    catch (error) {
+      if (error.code === 'ENOENT') throw disappeared(options.sidecar, error);
+      throw storageError('SQLite file permissions could not be secured',
+        'SQLITE_STORAGE_FILE_PERMISSIONS_INVALID', error);
+    }
+    const repaired = fs.fstatSync(descriptor, { bigint: true });
+    assertFileIdentity(repaired, options);
+    assertSameFile(opened, repaired);
+    assertSecureMode(repaired);
+    const verified = inspectPath(filePath, { ...options, observed: true });
+    assertFileIdentity(verified, options);
+    assertSameFile(repaired, verified);
+    assertSecureMode(verified);
+    return verified;
+  } finally {
+    if (descriptor !== undefined) fs.closeSync(descriptor);
+  }
+}
+
+function secureExistingFile(filePath, { required = false, sidecar = false, canRepair = () => false } = {}) {
+  const options = { required, sidecar };
+  const inspect = () => {
+    const initial = inspectPath(filePath, { ...options, observed: false });
+    if (!initial) return null;
+    assertFileIdentity(initial, options);
+    if (hasPosixIdentity && (initial.mode & 0o7777n) !== 0o600n) {
+      if (!canRepair(initial)) assertSecureMode(initial);
+      return repairMode(filePath, initial, options);
+    }
+    // Read-only lstat checks do not acquire or close a descriptor and so
+    // preserve locks. A substituted inode is not an optional disappearance.
+    const verified = inspectPath(filePath, { ...options, observed: true });
+    assertFileIdentity(verified, options);
+    assertSameFile(initial, verified);
+    assertSecureMode(verified);
+    return verified;
+  };
+  try { return inspect(); }
+  catch (error) {
+    if (!sidecar || error.code !== 'SQLITE_SIDECAR_DISAPPEARED') throw error;
+    // A genuine sidecar can vanish when a different SQLite connection closes.
+    // One fresh, complete validation only; repeated churn fails distinctly.
+    return inspect();
+  }
+}
+
+function prepareNewDatabase(filePath) {
+  if (hasLiveDatabase(filePath)) throw disappeared(false);
+  let fd;
+  try {
+    fd = fs.openSync(filePath, fs.constants.O_WRONLY | fs.constants.O_CREAT |
+      fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), 0o600);
+  } catch (error) {
+    if (error.code === 'EEXIST') {
+      return secureExistingFile(filePath, { required: true,
+        canRepair: stats => !hasLiveDatabase(filePath, stats) });
+    }
+    throw error;
+  }
+  try {
+    const created = fs.fstatSync(fd, { bigint: true });
+    assertFileIdentity(created, { sidecar: false });
+    const current = inspectPath(filePath, { required: true, sidecar: false, observed: true });
+    assertFileIdentity(current, { sidecar: false });
+    assertSameFile(created, current);
+    if (hasPosixIdentity && (created.mode & 0o7777n) !== 0o600n) fs.fchmodSync(fd, 0o600);
+    const verified = fs.fstatSync(fd, { bigint: true });
+    assertFileIdentity(verified, { sidecar: false });
+    assertSameFile(created, verified);
+    assertSecureMode(verified);
+    const result = inspectPath(filePath, { required: true, sidecar: false, observed: true });
+    assertFileIdentity(result, { sidecar: false });
+    assertSameFile(verified, result);
+    assertSecureMode(result);
+    return result;
+  } finally { fs.closeSync(fd); }
 }
 
 const BASE_SCHEMA = [
@@ -116,6 +243,7 @@ class SqliteDatabase {
     this.connection = null;
     this.closed = false;
     this.filePath = ':memory:';
+    this.storageIdentity = null;
 
     try {
       if (filePath !== ':memory:') {
@@ -128,17 +256,27 @@ class SqliteDatabase {
           mode: 0o700, repairPermissions: true, create: true
         });
         this.filePath = path.join(directory, basename);
-        secureExistingFile(this.filePath);
+        this.storageIdentity = secureExistingFile(this.filePath, {
+          canRepair: stats => !hasLiveDatabase(this.filePath, stats)
+        });
+        if (!this.storageIdentity && hasLiveDatabase(this.filePath)) throw disappeared(false);
         this.assertSidecarsSecure();
+        if (!this.storageIdentity) {
+          this.storageIdentity = prepareNewDatabase(this.filePath);
+          this.assertSidecarsSecure();
+        }
+        const beforeOpen = secureExistingFile(this.filePath, { required: true });
+        assertSameFile(this.storageIdentity, beforeOpen);
       }
 
       this.connection = new DatabaseSync(this.filePath);
+      if (this.filePath !== ':memory:') liveDatabases.add(this);
 
       // DatabaseSync opens by path and does not accept a pre-opened descriptor
       // or O_NOFOLLOW. The private parent directory is the primary cross-UID
       // race boundary; this immediate post-open check detects path substitution.
       if (this.filePath !== ':memory:') {
-        secureExistingFile(this.filePath, { required: true });
+        assertSameFile(this.storageIdentity, secureExistingFile(this.filePath, { required: true }));
         this.assertSidecarsSecure();
       }
 
@@ -150,19 +288,19 @@ class SqliteDatabase {
         throw storageError('SQLite could not enable WAL journal mode', 'SQLITE_WAL_MODE_UNAVAILABLE');
       }
       if (this.filePath !== ':memory:') {
-        secureExistingFile(this.filePath, { required: true });
+        assertSameFile(this.storageIdentity, secureExistingFile(this.filePath, { required: true }));
         this.assertSidecarsSecure();
       }
 
       this.initialize();
       if (this.filePath !== ':memory:') {
-        secureExistingFile(this.filePath, { required: true });
+        assertSameFile(this.storageIdentity, secureExistingFile(this.filePath, { required: true }));
         this.assertSidecarsSecure();
       }
     } catch (error) {
       this.closed = true;
       if (this.connection) {
-        try { this.connection.close(); }
+        try { this.connection.close(); liveDatabases.delete(this); }
         catch (closeError) {
           if (!error.cause) error.cause = closeError;
           else error.closeError = closeError;
@@ -193,7 +331,11 @@ class SqliteDatabase {
   }
 
   assertSidecarsSecure() {
-    for (const suffix of SIDECAR_SUFFIXES) secureExistingFile(this.filePath + suffix);
+    if (this.filePath === ':memory:') return;
+    for (const suffix of SIDECAR_SUFFIXES) {
+      secureExistingFile(this.filePath + suffix, { sidecar: true,
+        canRepair: () => !this.connection && !hasLiveDatabase(this.filePath, this.storageIdentity) });
+    }
   }
 
   run(sql, params = []) {
@@ -324,6 +466,7 @@ class SqliteDatabase {
     // Preserve the live handle if SQLite refuses to close so callers can
     // release outstanding statements and retry instead of losing the handle.
     if (this.connection) this.connection.close();
+    liveDatabases.delete(this);
     this.connection = null;
     this.closed = true;
   }

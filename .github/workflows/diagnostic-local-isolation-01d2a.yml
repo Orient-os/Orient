@@ -143,6 +143,25 @@ jobs:
                   -ffile-prefix-map=/src=. -fdebug-prefix-map=/src=. -fmacro-prefix-map=/src=. \
                   -fno-ident -Wl,--build-id=none,-z,relro,-z,now,-z,noexecstack \
                   /src/linux-launcher.c /src/linux-seccomp.c -o /out/launcher
+                # Verify the unstripped inputs reproduce the already reviewed artifact.
+                printf "%s  %s\n" 4459a212cdd6f659afb076cb980ea43a8ef6f8f3ec9b0a237576a15c8376d125 /out/launcher | sha256sum --check
+                sha256sum /out/launcher
+                wc -c /out/launcher
+                objcopy --dump-section .text=/tmp/text-before.bin /out/launcher /tmp/inspect-before
+                objcopy --dump-section .orient_seccomp=/tmp/policy-before.bin /out/launcher /tmp/inspect-policy-before
+                strip --version
+                strip --strip-all /out/launcher
+                objcopy --dump-section .text=/tmp/text-after.bin /out/launcher /tmp/inspect-after
+                objcopy --dump-section .orient_seccomp=/tmp/policy-after.bin /out/launcher /tmp/inspect-policy-after
+                cmp -- /tmp/text-before.bin /tmp/text-after.bin
+                cmp -- /tmp/policy-before.bin /tmp/policy-after.bin
+                echo "strip --strip-all; .text cmp exit=0; .orient_seccomp cmp exit=0"
+                test "$(wc -c < /out/launcher)" -lt 1006224
+                readelf -SW /out/launcher > /tmp/elf-sections.txt
+                if grep -Eq "[[:space:]]\.(symtab|debug[^[:space:]]*|zdebug[^[:space:]]*)[[:space:]]" /tmp/elf-sections.txt; then
+                  echo "Unexpected static symbol table or debug section" >&2; exit 1
+                fi
+                cat /tmp/elf-sections.txt
                 readelf -Wh /out/launcher > /tmp/elf-header.txt
                 readelf -Wl /out/launcher > /tmp/elf-segments.txt
                 readelf -Wd /out/launcher > /tmp/elf-dynamic.txt
@@ -201,7 +220,7 @@ jobs:
       - name: Preserve verified diagnostic bytes for independent inspection
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: orient-01d2a-ff37e8a-linux-amd64-${{ github.run_id }}-${{ github.run_attempt }}
+          name: orient-01d2a-stripped-ff37e8a-linux-amd64-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ steps.build.outputs.artifact_dir }}/launcher
             ${{ steps.build.outputs.artifact_dir }}/policy.bin

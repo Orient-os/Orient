@@ -35,8 +35,9 @@ The production source selects only the compile-time path
 configuration, search path, or a caller-supplied digest. It walks fixed
 root-owned non-group/other-writable ancestors with O_DIRECTORY/O_NOFOLLOW, then
 opens the candidate O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC. The file must be
-regular, single-linked, exactly the pinned size, root-owned and protected against
-runtime writes; setuid/setgid candidates are rejected. Missing/incorrect
+regular, single-linked (`st_nlink == 1`), exactly the pinned size, root-owned
+and protected against runtime writes; hard-linked and setuid/setgid candidates
+are rejected. Missing/incorrect
 installation fails closed. Rootless execution requires matching real/effective
 identity, non-root UID and no effective/permitted/inheritable capabilities.
 NoNewPrivs and non-dumpable preparation reduce privilege/FD exposure.
@@ -63,7 +64,10 @@ seals/size before closing all extra FDs. Execute the **same** sealed descriptor
 with execveat(fd, "", fixed argv, fixed sanitized env, AT_EMPTY_PATH), with
 CLOEXEC and no pathname retry. Digest mismatch or any kernel failure exits
 without executing the candidate or producing answer text. The standalone
-verifier has a two-second preparation deadline, not a claim that the future
+verifier has a two-second preparation deadline; it cancels its prospective alarm
+with SIGALRM blocked, rejects an expired or pending deadline, then restores the
+unblocked signal mask before `execveat`. It does not transfer an armed alarm to
+the candidate. This is not a claim that the future
 entire 2B2 startup/shutdown path is wired or satisfies its budget.
 
 The pre-exec verifier is single-threaded trusted native code; the candidate's
@@ -118,8 +122,10 @@ definitions unless explicitly compiled as a test variant; there are no
 runtime test switches. The synthetic positive uses an actual kernel memfd,
 seals, vendored SHA-256 and same-FD execveat, fixed environment, and closes inherited extra
 FDs. Static PIE artifacts are inspected as ELF64 DYN x86-64 with no PT_INTERP
-or DT_NEEDED. The production verifier binary has no socket/bind/accept4 symbols. The test exact product compile rejects argv overrides; fixture success is
-not proof of an installed exact product verifier.
+or DT_NEEDED. The production verifier binary has no socket/bind/accept4 symbols. The exact product compile rejects argv overrides; fixture success is
+not proof of an installed exact product verifier. The real product path walk,
+root-owned directory and leaf checks, and actual reviewed-pin installation are
+not covered by these fixture tests.
 
 Real kernel negatives include wrong initial size, same-size tamper (direct
 unverified synthetic fixture RED control), symlink/FIFO, synchronized actual

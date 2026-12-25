@@ -46,7 +46,9 @@
 #define PIN_SIZE ORIENT_LOCAL_ISOLATION_LAUNCHER_SIZE
 #define PIN_SHA ORIENT_LOCAL_ISOLATION_LAUNCHER_SHA256
 #endif
-#define TRACE(s) do { static const char msg[] = s "\n"; (void)write(STDERR_FILENO, msg, sizeof(msg)-1); } while (0)
+static int write_all(int fd, const unsigned char *p, size_t len);
+/* A test receipt is evidence: report its complete write or stop fail-closed. */
+#define TRACE(s) do { static const unsigned char msg[] = s "\n"; if (write_all(STDERR_FILENO, msg, sizeof(msg)-1) != 0) _exit(125); } while (0)
 #else
 #define PIN_SIZE ORIENT_LOCAL_ISOLATION_LAUNCHER_SIZE
 #define PIN_SHA ORIENT_LOCAL_ISOLATION_LAUNCHER_SHA256
@@ -323,6 +325,20 @@ static void deadline(int signum)
     _exit(124);
 }
 
+/* A preparation deadline must not become the candidate's inherited alarm.
+ * Block first so expiry in the cancellation window is an explicit rejection.
+ * A zero remaining timer, pending signal or failed signal operation refuses
+ * exec. Restore the unblocked state before exec; the candidate owns its timer. */
+static int finish_preparation_deadline(void)
+{
+    sigset_t alarm_set, pending;
+    if (sigemptyset(&alarm_set) != 0 || sigaddset(&alarm_set, SIGALRM) != 0 ||
+        sigprocmask(SIG_BLOCK, &alarm_set, NULL) != 0) return -1;
+    unsigned remaining = alarm(0);
+    if (remaining == 0 || sigpending(&pending) != 0 || sigismember(&pending, SIGALRM) != 0) return -1;
+    return sigprocmask(SIG_UNBLOCK, &alarm_set, NULL);
+}
+
 static int unprivileged(void)
 {
     struct __user_cap_header_struct header = { .version = _LINUX_CAPABILITY_VERSION_3, .pid = 0 };
@@ -387,6 +403,7 @@ int main(int argc, char **argv)
 #endif
     char *const fixed_argv[] = { "orient-local-isolation-launcher", NULL };
     char *const fixed_env[] = { "PATH=/usr/bin:/bin", "LC_ALL=C", "LANG=C", "TZ=UTC", NULL };
+    if (finish_preparation_deadline() != 0) goto out;
     TRACE("exec-attempt-same-sealed-fd");
     syscall(SYS_execveat, snapshot, "", fixed_argv, fixed_env, AT_EMPTY_PATH);
 #ifdef ORIENT_TEST_EXEC_DENIAL

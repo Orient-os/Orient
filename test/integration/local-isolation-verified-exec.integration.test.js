@@ -18,12 +18,16 @@ const fixtureSource = `
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 extern char **environ;
 int main(int argc, char **argv) {
     if (argc != 1 || strcmp(argv[0], "orient-local-isolation-launcher")) return 2;
+    /* The standalone verifier must not leak its preparation alarm or mask. */
+    sigset_t mask;
+    if (alarm(0) != 0 || sigprocmask(SIG_SETMASK, NULL, &mask) != 0 || sigismember(&mask, SIGALRM) != 0) return 10;
     if (getuid() == 0 || getuid() != geteuid()) return 3;
     const char *path = getenv("PATH"), *locale = getenv("LC_ALL"), *lang = getenv("LANG"), *tz = getenv("TZ");
     if (!path || strcmp(path,"/usr/bin:/bin") || !locale || strcmp(locale,"C") ||
@@ -43,7 +47,7 @@ function run(command, args, options = {}) {
   });
 }
 function compile(args) {
-  const actual = run('cc', ['-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror', '-static-pie', '-fPIE', '-Wl,--build-id=none,-z,relro,-z,now,-z,noexecstack', ...args]);
+  const actual = run('cc', ['-std=gnu11', '-O2', '-D_FORTIFY_SOURCE=3', '-Wall', '-Wextra', '-Werror', '-static-pie', '-fPIE', '-Wl,--build-id=none,-z,relro,-z,now,-z,noexecstack', ...args]);
   assert.equal(actual.error, undefined, String(actual.error));
   assert.equal(actual.status, 0, actual.stdout + actual.stderr);
 }

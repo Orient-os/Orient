@@ -93,7 +93,7 @@ function verifier(f, mode = '', name = 'verify') {
   verifyStaticPie(binary);
   return binary;
 }
-function launch(binary, { mutate, args = [], direct = false } = {}) {
+function launch(binary, { mutate, args = [], direct = false, runtimeEnv = {} } = {}) {
   return new Promise((resolve, reject) => {
     const proc = spawn(binary, args, {
       detached: true,
@@ -102,7 +102,7 @@ function launch(binary, { mutate, args = [], direct = false } = {}) {
       // Native verifier must discard the extra environment. Direct test
       // explicitly supplies only the fixture's canonical environment.
       env: direct ? { PATH: '/usr/bin:/bin', LANG: 'C', LC_ALL: 'C', TZ: 'UTC' } :
-        { ...env, ORIENT_TEST_CANDIDATE_PATH: '/untrusted-runtime-override' }
+        { ...env, ORIENT_TEST_CANDIDATE_PATH: '/untrusted-runtime-override', ...runtimeEnv }
     });
     let stdout = '', stderr = '', sent = 0, paused = false, timeout = false;
     function kill() {
@@ -409,4 +409,187 @@ test('01D2B1 execveat denial via actual kernel seccomp after hash; no path fallb
     ...successful.slice(0, 3), 'exec-denial-installed-after-hash',
     'exec-attempt-same-sealed-fd', 'exec-returned-no-candidate', 'exec-kernel-eperm'
   ]);
+});
+
+// 2B2-1: use the same fixed component list and protected predicates as the
+// product, against a compile-time fixture anchor owned by the CI caller.
+// Directory ancestry above this fixture anchor is deliberately not claimed.
+function protectedFixture(t) {
+  const f = fixture(t);
+  const anchor = path.join(f.dir, 'protected-anchor');
+  const dirs = ['usr', 'libexec', 'orient', 'local-isolation'];
+  const parents = [anchor];
+  fs.mkdirSync(anchor, { mode: 0o700 });
+  for (const name of dirs) {
+    const next = path.join(parents.at(-1), name);
+    fs.mkdirSync(next, { mode: 0o700 });
+    parents.push(next);
+  }
+  const leaf = path.join(parents.at(-1), 'launcher');
+  fs.copyFileSync(f.candidate, leaf);
+  fs.chmodSync(leaf, 0o700);
+  return { ...f, anchor, parents, leaf };
+}
+
+function protectedVerifier(f, expected = process.getuid(), extra = []) {
+  const binary = path.join(f.dir, 'protected-verifier');
+  compile([
+    '-DORIENT_VERIFIED_EXEC_TEST',
+    '-DORIENT_TEST_PROTECTED_ROOT=' + JSON.stringify(f.anchor),
+    '-DORIENT_TEST_EXPECTED_UID=' + expected + 'U',
+    '-DORIENT_TEST_PIN_SIZE=' + f.bytes.length + 'U',
+    '-DORIENT_TEST_PIN_SHA256=' + JSON.stringify(f.digest),
+    ...extra, SOURCE, '-o', binary
+  ]);
+  verifyStaticPie(binary);
+  return binary;
+}
+
+test('2B2-1 protected walker positive matches pinned synthetic Q/A with real fstat', native, async t => {
+  const f = protectedFixture(t);
+  const binary = protectedVerifier(f);
+  positive(await launch(binary, { runtimeEnv: { ORIENT_TEST_PROTECTED_ROOT: '/not-the-compiled-anchor', ORIENT_TEST_EXPECTED_UID: '0', EXPECTED_OWNER_UID: '0' } }), ['protected-path-ok', ...successful]);
+  const extra = await launch(binary, { args: ['/not-the-compiled-anchor'] });
+  negative(extra);
+  assert.equal(extra.status, 1);
+  assert.equal(extra.stderr, '');
+});
+
+const protectedCases = [
+  ['anchor group writable', f => fs.chmodSync(f.anchor, 0o720), 'protected-path-rejected'],
+  ['anchor other writable', f => fs.chmodSync(f.anchor, 0o702), 'protected-path-rejected'],
+  ['ancestor group writable', f => fs.chmodSync(f.parents[2], 0o720), 'protected-path-rejected'],
+  ['ancestor other writable', f => fs.chmodSync(f.parents[3], 0o702), 'protected-path-rejected'],
+  ['anchor symbolic link', f => {
+    const renamed = f.anchor + '-real';
+    fs.renameSync(f.anchor, renamed);
+    fs.symlinkSync(renamed, f.anchor);
+  }, 'protected-path-rejected'],
+  ['ancestor symbolic link', f => {
+    const old = f.parents[2], renamed = old + '-real';
+    fs.renameSync(old, renamed);
+    fs.symlinkSync(renamed, old);
+  }, 'protected-path-rejected'],
+  ['missing component', f => fs.renameSync(f.parents[2], f.parents[2] + '-moved'), 'protected-path-rejected'],
+  ['leaf symbolic link', f => { fs.unlinkSync(f.leaf); fs.symlinkSync(f.candidate, f.leaf); }, 'candidate-rejected'],
+  ['leaf hardlink', f => fs.linkSync(f.leaf, path.join(f.dir, 'extra-link')), 'candidate-rejected'],
+  ['leaf group writable', f => fs.chmodSync(f.leaf, 0o720), 'candidate-rejected'],
+  ['leaf other writable', f => fs.chmodSync(f.leaf, 0o702), 'candidate-rejected'],
+  ['leaf setuid', f => fs.chmodSync(f.leaf, 0o4700), 'candidate-rejected'],
+  ['leaf setgid', f => fs.chmodSync(f.leaf, 0o2700), 'candidate-rejected'],
+  ['leaf wrong size', f => fs.truncateSync(f.leaf, f.bytes.length - 1), 'candidate-rejected'],
+  ['leaf missing', f => fs.unlinkSync(f.leaf), 'candidate-rejected'],
+  ['leaf same-size wrong digest', f => {
+    const changed = Buffer.from(f.bytes);
+    changed[changed.length - 1] ^= 1;
+    fs.writeFileSync(f.leaf, changed);
+  }, 'hash-mismatch']
+];
+for (const [name, change, receipt] of protectedCases) {
+  test('2B2-1 rejects ' + name + ' before exec', native, async t => {
+    const f = protectedFixture(t);
+    const binary = protectedVerifier(f);
+    change(f);
+    const result = await launch(binary);
+    negative(result, [receipt]);
+    assert.doesNotMatch(result.stderr, /exec-attempt-same-sealed-fd/);
+    // Exact status rules out an accidental timeout or test trace failure.
+    assert.equal(result.status, 1);
+  });
+}
+
+test('2B2-1 wrong expected UID is rejected by actual anchor fstat before exec', native, async t => {
+  const f = protectedFixture(t);
+  const uid = process.getuid();
+  const binary = protectedVerifier(f, uid === 0 ? 1 : 0);
+  const result = await launch(binary, { runtimeEnv: { ORIENT_TEST_EXPECTED_UID: String(uid), EXPECTED_OWNER_UID: String(uid) } });
+  negative(result, ['protected-path-rejected']);
+  assert.equal(result.status, 1);
+  assert.doesNotMatch(result.stderr, /exec-attempt-same-sealed-fd/);
+});
+
+test('2B2-1 pure ownership/mode/shape policy on synthetic stat values, product UID and component constants fixed', native, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-verified-policy-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const source = path.join(dir, 'policy.c');
+  const binary = path.join(dir, 'policy');
+  fs.writeFileSync(source, `
+#define main orient_verifier_main
+#include "${SOURCE}"
+#undef main
+#include <assert.h>
+#include <stdlib.h>
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    unsigned n = (unsigned)atoi(argv[1]);
+    const uid_t expected = 0;
+    struct stat leaf = { .st_mode = S_IFREG | 0755, .st_uid = 0, .st_nlink = 1, .st_size = PIN_SIZE };
+    struct stat dir = { .st_mode = S_IFDIR | 0755, .st_uid = 0, .st_nlink = 2 };
+    assert(EXPECTED_OWNER_UID == 0);
+    assert(!strcmp(protected_anchor, "/"));
+    assert(sizeof(product_dirs)/sizeof(product_dirs[0]) == 4);
+    assert(!strcmp(product_dirs[0],"usr")&&!strcmp(product_dirs[1],"libexec")&&
+           !strcmp(product_dirs[2],"orient")&&!strcmp(product_dirs[3],"local-isolation"));
+    assert(dir_ok(&dir,expected) && leaf_ok(&leaf,expected));
+    struct stat named = dir;
+    assert(same_dir(&dir,&named,expected));
+    if (n>=14 && n<=18) {
+        switch(n) {
+            case 14: named.st_dev++; break;
+            case 15: named.st_ino++; break;
+            case 16: named.st_mode ^= S_IXUSR; break;
+            case 17: named.st_uid++; break;
+            case 18: named.st_gid++; break;
+        }
+        assert(!same_dir(&dir,&named,expected));
+        return 0;
+    }
+    switch(n) {
+        case 1: dir.st_uid=1; break;
+        case 2: dir.st_mode|=S_IWGRP; break;
+        case 3: dir.st_mode|=S_IWOTH; break;
+        case 4: dir.st_mode=S_IFLNK|0755; break;
+        case 5: leaf.st_uid=1; break;
+        case 6: leaf.st_mode|=S_IWGRP; break;
+        case 7: leaf.st_mode|=S_IWOTH; break;
+        case 8: leaf.st_mode|=S_ISUID; break;
+        case 9: leaf.st_mode|=S_ISGID; break;
+        case 10: leaf.st_nlink=2; break;
+        case 11: leaf.st_size--; break;
+        case 12: leaf.st_mode=S_IFDIR|0755; break;
+        case 13: leaf.st_mode=S_IFLNK|0755; break;
+        default: return 2;
+    }
+    if (n<=4) { assert(!dir_ok(&dir,expected)); assert(leaf_ok(&leaf,expected)); }
+    else { assert(dir_ok(&dir,expected)); assert(!leaf_ok(&leaf,expected)); }
+    return 0;
+}
+`);
+  compile([source, '-o', binary]);
+  for (let n = 1; n <= 18; n++) {
+    await t.test('policy mutation ' + n, () => {
+      const result = run(binary, [String(n)]);
+      assert.equal(result.status, 0, result.stderr);
+    });
+  }
+});
+
+test('2B2-1 protected seam unavailable to production and mutually exclusive with legacy fixture', native, t => {
+  const f = protectedFixture(t);
+  const common = [
+    '-DORIENT_TEST_PROTECTED_ROOT=' + JSON.stringify(f.anchor),
+    '-DORIENT_TEST_EXPECTED_UID=' + process.getuid() + 'U'
+  ];
+  const noTest = run('cc', ['-std=gnu11', ...common, SOURCE, '-o', path.join(f.dir, 'invalid-product')]);
+  assert.notEqual(noTest.status, 0);
+  assert.match(noTest.stderr, /Fixture seams require ORIENT_VERIFIED_EXEC_TEST/);
+  const mixed = run('cc', [
+    '-std=gnu11', '-DORIENT_VERIFIED_EXEC_TEST', ...common,
+    '-DORIENT_TEST_CANDIDATE_PATH=' + JSON.stringify(f.candidate), SOURCE, '-o', path.join(f.dir, 'invalid-mixed')
+  ]);
+  assert.notEqual(mixed.status, 0);
+  assert.match(mixed.stderr, /Fixture path modes are mutually exclusive/);
+  const partial = run('cc', ['-std=gnu11', '-DORIENT_VERIFIED_EXEC_TEST', common[0], SOURCE, '-o', path.join(f.dir,'invalid-partial')]);
+  assert.notEqual(partial.status,0);
+  assert.match(partial.stderr, /Protected fixture root and UID must be defined together/);
 });

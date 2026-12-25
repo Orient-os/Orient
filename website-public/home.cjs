@@ -68,7 +68,8 @@ const copy = {
 function renderHome(language, info, relative, prefix, escape) {
   const t = copy[language];
   const asset = name => prefix + 'assets/' + name;
-  const video = asset('workbench-recording.mp4');
+  const webm = asset('workbench-recording.webm');
+  const mp4 = asset('workbench-recording.mp4');
   const revisionUrl = 'https://github.com/Orient-os/Orient/commit/' + recording.revision;
   return `<section class="hero">
   <p class="status"><span class="signal" aria-hidden="true"></span>${t.eyebrow}</p>
@@ -79,13 +80,16 @@ function renderHome(language, info, relative, prefix, escape) {
   <div class="recording-copy"><p class="eyebrow" id="recording-label">${t.record}</p><h2 id="recorded-title">${t.evidence}</h2>
     <p>${t.explain}</p>
     <p>${t.date}: <time dir="ltr" datetime="${recording.completedAt}">2026-12-25 22:30:55 UTC</time><br>${t.duration}: <bdi>${recording.durationSeconds}</bdi></p>
-    <a class="secondary" id="open-recording" href="${video}">${t.film}</a></div>
+    <a class="secondary" id="open-recording" href="${webm}">${t.film}</a>
+    <noscript><a href="${mp4}">${t.film} (MP4)</a></noscript></div>
   <figure><img width="1600" height="1300" src="${asset('workbench-audit.webp')}" alt="${t.alt}"></figure>
 </section>
 <dialog id="recording-dialog" aria-labelledby="recording-title">
   <div class="dialog-header"><h2 id="recording-title">${t.video}</h2><button type="button" id="close-recording">${t.close}</button></div>
-  <video controls playsinline preload="none" width="1600" height="1300" aria-describedby="recording-transcript" data-source="${video}">
-    <a href="${video}">${t.film}</a>
+  <video controls playsinline preload="none" width="1600" height="1300" aria-describedby="recording-transcript">
+    <source data-src="${webm}" type='video/webm; codecs="vp9"'>
+    <source data-src="${mp4}" type='video/mp4; codecs="avc1.64002a"'>
+    <a href="${mp4}">${t.film} (MP4)</a>
   </video><p id="recording-transcript">${t.transcript}</p>
 </dialog>
 <section class="section" id="recorded-evidence" aria-labelledby="evidence-title">

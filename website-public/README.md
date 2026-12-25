@@ -14,7 +14,8 @@ The public routes in each language are Home, Product, Approvals, Privacy, Androi
 Guide (at the existing /install/ address), Connect, About, Terms, Reports and Contact.
 The homepage shows a prerecorded, read-only local Workbench execution and an
 explicit recorded evidence summary from the same task. It has no task input or
-execution controls and does not call the Runtime. The separate Connect page
+execution controls and does not call the Runtime. The same recording is served
+as VP9/WebM (preferred) or H.264/MP4 (fallback), loaded only on explicit playback. The separate Connect page
 retains the existing explicit local pairing flow; it is not a hosted Runtime.
 
 See [the redesign verification report](review/README.md) for recording provenance,

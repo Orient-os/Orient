@@ -10,9 +10,18 @@
 
   // Only local static-media playback. The link remains usable without JS.
   open.addEventListener('click', event => {
+    if (dialog.open) {
+      event.preventDefault();
+      return;
+    }
+    // Delay attaching a source until explicit playback. Prefer open VP9/WebM;
+    // H.264/MP4 is a fallback for browsers that report support for it.
+    const source = [...video.querySelectorAll('source[data-src]')].find(
+      candidate => video.canPlayType(candidate.type) !== ''
+    );
+    if (!source) return; // Preserve the direct recording link.
     event.preventDefault();
-    if (dialog.open) return;
-    video.src = video.dataset.source;
+    video.src = source.dataset.src;
     dialog.showModal();
     close.focus();
     video.play().catch(() => {});

@@ -8,7 +8,7 @@ const { renderHome } = require('./home.cjs');
 const defaultSiteUrl = 'https://orient-os.is-a.dev/';
 const pages = ['home', 'product', 'approvals', 'privacy', 'android', 'install', 'connect', 'about', 'terms', 'reports', 'contact'];
 const assets = [
-  'orient-logo.svg', 'social.png', 'workbench-audit.webp', 'workbench-recording.mp4',
+  'orient-logo.svg', 'social.png', 'workbench-audit.webp', 'workbench-recording.mp4', 'workbench-recording.webm',
   'instrument-sans.woff2', 'instrument-sans-OFL.txt',
   'ibm-plex-arabic-400.woff2', 'ibm-plex-arabic-600.woff2', 'ibm-plex-arabic-OFL.txt'
 ];

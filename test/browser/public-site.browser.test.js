@@ -19,7 +19,7 @@ const prefix = '/Orient/';
 const types = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2',
-  '.js': 'application/javascript', '.webp': 'image/webp', '.mp4': 'video/mp4'
+  '.js': 'application/javascript', '.webp': 'image/webp', '.mp4': 'video/mp4', '.webm': 'video/webm'
 };
 let temp;
 let artifact;
@@ -76,6 +76,7 @@ test('Pages artifact exposes only the twenty-two public documents, 404 and publi
   assert.ok(files.includes('.nojekyll'));
   // The recorded claims are tied to the reviewed media, not merely its filename.
   const mediaDigests = {
+    'workbench-recording.webm': '4826cb0a6ac635c26618b9c6e3373e3fd7f12611e2617f6166b18925e030466b',
     'workbench-recording.mp4': 'e1937d44ad88a8bf0d27df34c814a3e7ed3aaed5d64ec109138e3551082421ef',
     'workbench-audit.webp': 'f15d8e26a2144fabd9f68231a8dcb49d81d6bcc41b861c3eb6b49a1de70dee03'
   };
@@ -84,7 +85,7 @@ test('Pages artifact exposes only the twenty-two public documents, 404 and publi
     assert.equal(createHash('sha256').update(data).digest('hex'), expected, name);
   }
   assert.ok(files.every(file => file === '.nojekyll' || file.endsWith('/index.html') ||
-    file === 'index.html' || file === '404.html' || /^assets\/[\w-]+\.(?:css|js|png|svg|webp|mp4|woff2|txt)$/.test(file)));
+    file === 'index.html' || file === '404.html' || /^assets\/[\w-]+\.(?:css|js|png|svg|webp|webm|mp4|woff2|txt)$/.test(file)));
   for (const route of ['auth', 'account', 'dashboard', 'owner']) {
     for (const variant of [route, route + '/', route + '.html']) {
       assert.equal((await fetch(base + variant)).status, 404, variant);
@@ -114,7 +115,7 @@ test('public documents render without JavaScript and all local links resolve und
         assert.equal(await tab.locator('main input, main textarea').count(), 0);
         const link = tab.locator('#open-recording');
         assert.ok(await link.isVisible());
-        assert.match(await link.getAttribute('href'), /assets\/workbench-recording\.mp4$/);
+        assert.match(await link.getAttribute('href'), /assets\/workbench-recording\.webm$/);
         assert.ok(await tab.locator('#recorded-evidence').isVisible());
       }
       assert.doesNotMatch(await tab.content(), /ORIENT\s+ONE/iu);
@@ -254,9 +255,18 @@ for (const language of ['en', 'ar']) {
       assert.match(await tab.locator('#recorded-persistence').innerText(), ar ? /لم تتغير ملفات المشروع المتتبعة/u : /Tracked project files were unchanged/);
       assert.equal(await tab.locator('#recorded-install').evaluate(link => link.href), base + (ar ? 'ar/install/' : 'install/'));
       assert.equal(await tab.locator('video').getAttribute('src'), null, 'video is not loaded before explicit playback');
+      const sources = await tab.locator('video source').evaluateAll(elements => elements.map(element => ({
+        source: new URL(element.dataset.src, document.baseURI).href, type: element.type, src: element.getAttribute('src')
+      })));
+      assert.deepEqual(sources, [
+        { source: mediaUrl, type: 'video/webm; codecs="vp9"', src: null },
+        { source: base + 'assets/workbench-recording.mp4', type: 'video/mp4; codecs="avc1.64002a"', src: null }
+      ]);
       assert.equal(await tab.evaluate(() => document.documentElement.scrollWidth), 390);
       const initialRequests = requests.slice();
       assert.ok(initialRequests.every(({url, method}) => url.startsWith(base) && method === 'GET'));
+      assert.ok(initialRequests.every(({ url }) => !sources.some(source => source.source === url)),
+        'no recording media is requested before explicit playback');
       requests.length = 0;
 
       const open = tab.locator('#open-recording');
@@ -266,17 +276,22 @@ for (const language of ['en', 'ar']) {
       assert.equal(await tab.evaluate(() => document.activeElement.id), 'close-recording');
       const source = await tab.locator('video').getAttribute('src');
       assert.equal(new URL(source, tab.url()).href, mediaUrl);
-      assert.equal((await fetch(mediaUrl)).headers.get('content-type'), 'video/mp4');
+      assert.equal((await fetch(mediaUrl)).headers.get('content-type'), 'video/webm');
+      assert.equal((await fetch(sources[1].source)).headers.get('content-type'), 'video/mp4');
       await tab.waitForFunction(() => {
         const video = document.querySelector('video');
         return video.readyState >= 2 && video.videoWidth === 1600 && video.videoHeight === 1300
           && Math.abs(video.duration - 15.92) < 0.1;
       });
       await tab.waitForFunction(() => document.querySelector('video').currentTime > 0.25);
+      assert.equal(await tab.locator('video').evaluate(video => video.currentSrc), mediaUrl);
       assert.equal(await tab.evaluate(() => document.documentElement.scrollWidth), 390);
       await tab.keyboard.press('Escape');
       assert.equal(await tab.locator('dialog').evaluate(dialog => dialog.open), false);
-      await tab.waitForFunction(() => document.querySelector('video')?.getAttribute('src') === null);
+      await tab.waitForFunction(() => {
+        const video = document.querySelector('video');
+        return video.getAttribute('src') === null && video.readyState === 0 && video.paused && video.currentTime === 0;
+      });
       assert.equal(await tab.evaluate(() => document.activeElement.id), 'open-recording');
       // The explicit close control also restores focus and releases the video.
       await open.click();
@@ -292,6 +307,55 @@ for (const language of ['en', 'ar']) {
     }
   });
 }
+
+test('recording chooses the supported codec in priority order and releases the source', async () => {
+  for (const [available, expected] of [
+    [['webm', 'mp4'], 'webm'],
+    [['webm'], 'webm'],
+    [['mp4'], 'mp4']
+  ]) {
+    const context = await browser.newContext();
+    try {
+      const tab = await context.newPage();
+      const nativeSupport = await tab.evaluate(() => {
+        const video = document.createElement('video');
+        return { webm: video.canPlayType('video/webm; codecs="vp9"'),
+          mp4: video.canPlayType('video/mp4; codecs="avc1.64002a"') };
+      });
+      // Override only capability reporting, not actual media playback or requests.
+      await tab.addInitScript(codecs => {
+        HTMLMediaElement.prototype.canPlayType = type =>
+          codecs.some(codec => type.startsWith('video/' + codec + ';')) ? 'probably' : '';
+      }, available);
+      await tab.goto(base, { waitUntil: 'networkidle' });
+      const requests = [];
+      tab.on('request', request => requests.push({ url: request.url(), method: request.method() }));
+      await tab.locator('#open-recording').click();
+      const video = tab.locator('video');
+      const selected = base + 'assets/workbench-recording.' + expected;
+      assert.equal(await video.evaluate(element => element.src), selected);
+      // CI Chromium does not decode proprietary H.264. Still verify its
+      // selection/request when advertised; where available, verify real playback.
+      if (nativeSupport[expected]) {
+        await tab.waitForFunction(() => {
+          const element = document.querySelector('video');
+          return element.readyState >= 2 && element.videoWidth === 1600 &&
+            element.videoHeight === 1300 && Math.abs(element.duration - 15.92) < 0.1 &&
+            element.currentTime > 0.25;
+        });
+      }
+      await tab.locator('#close-recording').click();
+      await tab.waitForFunction(() => !document.querySelector('dialog').open &&
+        document.querySelector('video').getAttribute('src') === null &&
+        document.querySelector('video').readyState === 0 && document.querySelector('video').paused);
+      assert.equal(await tab.evaluate(() => document.activeElement.id), 'open-recording');
+      assert.ok(requests.length > 0, 'the chosen static asset must be requested');
+      assert.ok(requests.every(({ url, method }) => url === selected && method === 'GET'));
+    } finally {
+      await context.close();
+    }
+  }
+});
 
 test('unknown paths serve the bilingual 404 with working home destinations', async () => {
   const context = await browser.newContext({ javaScriptEnabled: false });

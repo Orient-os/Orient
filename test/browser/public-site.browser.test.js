@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs/promises');
 const http = require('node:http');
 const os = require('node:os');
@@ -73,6 +74,15 @@ test('Pages artifact exposes only the twenty-two public documents, 404 and publi
     .map(entry => path.relative(artifact, path.join(entry.parentPath, entry.name)).split(path.sep).join('/'));
   assert.deepEqual(files.filter(file => file.endsWith('.html')).sort(), ['404.html', ...routes.map(route => route + 'index.html')].sort());
   assert.ok(files.includes('.nojekyll'));
+  // The recorded claims are tied to the reviewed media, not merely its filename.
+  const mediaDigests = {
+    'workbench-recording.mp4': 'e1937d44ad88a8bf0d27df34c814a3e7ed3aaed5d64ec109138e3551082421ef',
+    'workbench-audit.webp': 'f15d8e26a2144fabd9f68231a8dcb49d81d6bcc41b861c3eb6b49a1de70dee03'
+  };
+  for (const [name, expected] of Object.entries(mediaDigests)) {
+    const data = await fs.readFile(path.join(artifact, 'assets', name));
+    assert.equal(createHash('sha256').update(data).digest('hex'), expected, name);
+  }
   assert.ok(files.every(file => file === '.nojekyll' || file.endsWith('/index.html') ||
     file === 'index.html' || file === '404.html' || /^assets\/[\w-]+\.(?:css|js|png|svg|webp|mp4|woff2|txt)$/.test(file)));
   for (const route of ['auth', 'account', 'dashboard', 'owner']) {
@@ -98,9 +108,15 @@ test('public documents render without JavaScript and all local links resolve und
       const homepage = route === '' || route === 'ar/';
       const pairingPage = route === 'connect/' || route === 'ar/connect/';
       assert.equal(await tab.locator('script').count(), Number(homepage || pairingPage), route);
-      assert.equal(await tab.locator('form').count(), Number(homepage || pairingPage), route);
+      assert.equal(await tab.locator('form').count(), Number(pairingPage), route);
       if (pairingPage) assert.ok(await tab.locator('#runtime-connect-button').isDisabled());
-      if (homepage) assert.ok(await tab.locator('#request').isDisabled());
+      if (homepage) {
+        assert.equal(await tab.locator('main input, main textarea').count(), 0);
+        const link = tab.locator('#open-recording');
+        assert.ok(await link.isVisible());
+        assert.match(await link.getAttribute('href'), /assets\/workbench-recording\.mp4$/);
+        assert.ok(await tab.locator('#recorded-evidence').isVisible());
+      }
       assert.doesNotMatch(await tab.content(), /ORIENT\s+ONE/iu);
       assert.equal(await tab.locator('.bar nav a').count(), pages.length);
       assert.equal(await tab.locator('.site-footer nav a').count(), pages.length);
@@ -207,55 +223,70 @@ for (const width of [390, 1440]) {
 }
 
 for (const language of ['en', 'ar']) {
-  test(`browser-only demo completes and declines without duplicate cards or network calls: ${language}`, async () => {
+  test(`recorded local audit is truthful, playable and keyboard-accessible: ${language}`, async () => {
     const ar = language === 'ar';
     const context = await browser.newContext({ viewport: { width: 390, height: 900 } });
     try {
       const tab = await context.newPage();
-      await tab.goto(base + (ar ? 'ar/' : ''), { waitUntil: 'networkidle' });
       const requests = [];
-      tab.on('request', request => requests.push(request.url()));
-      let receipt = tab.locator('#receipt');
-      await tab.locator('#request').fill(ar ? 'راجع <img> مثال المشروع' : 'Inspect <img> the sample');
-      await tab.locator('#show-plan').click();
-      assert.equal(await tab.locator('#submitted-request img').count(), 0);
-      assert.match(await tab.locator('#submitted-request').innerText(), /<img>/);
-      assert.equal(await tab.locator('#approval-card').count(), 1);
-      assert.equal(await tab.locator('#steps [data-step-state=pending]').count(), 3);
-      assert.equal(await receipt.isVisible(), false);
-      await tab.locator('#approve').click();
-      await tab.locator('#steps [data-step-state=running]').waitFor();
-      await tab.locator('#steps [data-step-state=done]').first().waitFor();
-      await receipt.waitFor();
-      assert.equal(await tab.locator('#steps [data-step-state=done]').count(), 3);
-      assert.equal(await receipt.getAttribute('data-outcome'), 'completed');
-      assert.equal(await receipt.getAttribute('data-completed'), '3');
-      assert.equal(await tab.locator('#approval-card').count(), 1);
-      await tab.locator('#reset').click();
-      await tab.locator('[data-example=docs]').click();
-      await tab.locator('#deny').click();
-      assert.equal(await tab.locator('#steps [data-step-state=skipped]').count(), 3);
-      assert.equal(await receipt.getAttribute('data-outcome'), 'denied');
-      assert.equal(await receipt.getAttribute('data-completed'), '0');
+      const pageErrors = [];
+      tab.on('request', request => requests.push({ url: request.url(), method: request.method() }));
+      tab.on('pageerror', error => pageErrors.push(error.message));
+      await tab.goto(base + (ar ? 'ar/' : ''), { waitUntil: 'networkidle' });
+      const mediaUrl = new URL(await tab.locator('#open-recording').getAttribute('href'), tab.url()).href;
+      assert.equal(await tab.locator('main form, main input, main textarea').count(), 0);
+      assert.equal(await tab.locator('#request-form, #approval-card, #approve, #deny, #receipt, #reset').count(), 0);
+      assert.equal(await tab.locator('main button').count(), 1, 'only the recording close control may be a button');
+      assert.match(await tab.locator('#recording-label').innerText(), ar ? /مسجل.*المحلي.*قراءة فقط/u : /Recorded.*local.*read-only/);
+      assert.match(await tab.locator('.recording-copy').innerText(), ar ? /دون استخدام نموذج/u : /model provider set to none/);
+      assert.equal(await tab.locator('.recording time').getAttribute('datetime'), '2026-12-25T22:30:55.942Z');
+      assert.equal(await tab.locator('#recorded-revision').innerText(), 'dc9fe2046941da5e78a411ea47d0f4525acd69b7');
+      assert.equal(await tab.locator('#recorded-revision').getAttribute('href'),
+        'https://github.com/Orient-os/Orient/commit/dc9fe2046941da5e78a411ea47d0f4525acd69b7');
+      assert.equal(await tab.locator('#recorded-task').innerText(), '5935105d-d276-4c42-9df4-4e394ae79b10');
+      assert.equal(await tab.locator('#recorded-status').innerText(), ar ? 'مكتملة' : 'Completed');
+      assert.equal(await tab.locator('#recorded-goal').innerText(),
+        'افحص المشروع الحالي قراءة فقط، واكتشف بنيته والاختبارات المتاحة، ثم أعطني ملخصًا بالأدلة والفجوات دون تعديل أي ملف.');
+      assert.match(await tab.locator('#recorded-api').innerText(), /201.*200.*200/s);
+      assert.match(await tab.locator('#recorded-observations').innerText(), /AGENT\.md/);
+      assert.match(await tab.locator('#recorded-events').innerText(), /37.*execution\.step\.completed.*execution\.completed/s);
+      assert.match(await tab.locator('#recorded-limits').innerText(), ar ? /لم تُشغّل الاختبارات أو البناء/u : /Tests and builds were not run/);
+      assert.match(await tab.locator('#recorded-persistence').innerText(), ar ? /لم تتغير ملفات المشروع المتتبعة/u : /Tracked project files were unchanged/);
+      assert.equal(await tab.locator('#recorded-install').evaluate(link => link.href), base + (ar ? 'ar/install/' : 'install/'));
+      assert.equal(await tab.locator('video').getAttribute('src'), null, 'video is not loaded before explicit playback');
       assert.equal(await tab.evaluate(() => document.documentElement.scrollWidth), 390);
-      assert.deepEqual(requests, []);
-      await tab.locator('#reset').click();
-      await tab.locator('[data-example=audit]').click();
-      await tab.locator('#approve').click();
-      await tab.locator('#reset').click();
-      await tab.waitForTimeout(475);
-      assert.equal(await receipt.isVisible(), false);
-      await tab.locator('#open-recording').click();
+      const initialRequests = requests.slice();
+      assert.ok(initialRequests.every(({url, method}) => url.startsWith(base) && method === 'GET'));
+      requests.length = 0;
+
+      const open = tab.locator('#open-recording');
+      await open.focus();
+      await tab.keyboard.press('Enter');
       assert.equal(await tab.locator('dialog').evaluate(dialog => dialog.open), true);
+      assert.equal(await tab.evaluate(() => document.activeElement.id), 'close-recording');
       const source = await tab.locator('video').getAttribute('src');
-      assert.equal((await fetch(new URL(source, tab.url()))).headers.get('content-type'), 'video/mp4');
+      assert.equal(new URL(source, tab.url()).href, mediaUrl);
+      assert.equal((await fetch(mediaUrl)).headers.get('content-type'), 'video/mp4');
+      await tab.waitForFunction(() => {
+        const video = document.querySelector('video');
+        return video.readyState >= 2 && video.videoWidth === 1600 && video.videoHeight === 1300
+          && Math.abs(video.duration - 15.92) < 0.1;
+      });
+      await tab.waitForFunction(() => document.querySelector('video').currentTime > 0.25);
+      assert.equal(await tab.evaluate(() => document.documentElement.scrollWidth), 390);
       await tab.keyboard.press('Escape');
       assert.equal(await tab.locator('dialog').evaluate(dialog => dialog.open), false);
-      await tab.waitForFunction(
-        () => document.querySelector('video')?.getAttribute('src') === null,
-        null,
-        { timeout: 1000 }
-      );
+      await tab.waitForFunction(() => document.querySelector('video')?.getAttribute('src') === null);
+      assert.equal(await tab.evaluate(() => document.activeElement.id), 'open-recording');
+      // The explicit close control also restores focus and releases the video.
+      await open.click();
+      await tab.locator('#close-recording').click();
+      await tab.waitForFunction(() => !document.querySelector('dialog').open && document.querySelector('video')?.getAttribute('src') === null);
+      assert.equal(await tab.evaluate(() => document.activeElement.id), 'open-recording');
+      assert.ok(requests.length > 0, 'playback must load the actual recorded media');
+      assert.ok(requests.every(({ url, method }) => url === mediaUrl && method === 'GET'),
+        'opening/closing the recording must make only static video GET requests');
+      assert.deepEqual(pageErrors, []);
     } finally {
       await context.close();
     }

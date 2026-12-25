@@ -27,7 +27,7 @@ const en = {
     description: 'ORIENT coordinates tasks, tools, approvals and execution records on your computer.',
     sections: [
       ['One runtime', 'The browser workbench, CLI and Android companion submit tasks through the runtime. The clients are not separate execution engines.'],
-      ['Tools and task history', 'Use the local workbench to submit supported tasks and inspect status and recorded events. The browser demo on this site does not connect to the runtime.'],
+      ['Tools and task history', 'Use the local workbench to submit supported tasks and inspect status and recorded events. The homepage shows a recorded local audit, not a connection to the runtime.'],
       ['Planned', 'A hosted runtime you can start from this public website is not available.']
     ]
   },
@@ -37,7 +37,7 @@ const en = {
     sections: [
       ['Before a decision', 'Review the proposed steps, which files or tools are in scope, and what the task requests. An approval does not grant tools permissions they do not already have.'],
       ['After a decision', 'Use task state and recorded events to find out what actually ran. A successful submission alone does not mean execution completed.'],
-      ['Try both outcomes', 'The homepage simulation shows the same approval card changing state on approval or denial. It does not execute outside the page.']
+      ['Recorded evidence', 'The homepage shows a completed read-only local audit. It is not a recording of a consequential action or its approval decision. Use your local Runtime to inspect supported approval workflows.']
     ]
   },
   android: {
@@ -103,7 +103,7 @@ const ar = {
     description: 'ينسّق ORIENT المهام والأدوات والموافقات وسجل التنفيذ على جهازك.',
     sections: [
       ['محرّك واحد', 'ترسل واجهة المهام وسطر الأوامر وتطبيق أندرويد الطلبات إلى بيئة التشغيل. لا تعمل هذه الواجهات كمحرّكات تنفيذ منفصلة.'],
-      ['الأدوات وسجل المهام', 'استخدم الواجهة المحلية لإرسال المهام المدعومة ومراجعة حالتها والأحداث المسجلة. العرض في هذا الموقع لا يتصل بالمحرّك.'],
+      ['الأدوات وسجل المهام', 'استخدم الواجهة المحلية لإرسال المهام المدعومة ومراجعة حالتها والأحداث المسجلة. تعرض الصفحة الرئيسية فحصًا محليًا مسجلًا، ولا تتصل ببيئة التشغيل.'],
       ['مخطط', 'بيئة تشغيل مستضافة يمكنك تشغيلها من هذا الموقع العام غير متاحة.']
     ]
   },
@@ -113,7 +113,7 @@ const ar = {
     sections: [
       ['قبل القرار', 'راجع الخطوات المقترحة والملفات أو الأدوات المعنية والهدف المطلوب. لا تمنح الموافقة أذونات لم تكن متاحة للأداة.'],
       ['بعد القرار', 'افحص حالة المهمة والأحداث المسجلة لمعرفة ما نُفّذ فعلًا. قبول الطلب لا يثبت اكتمال التنفيذ.'],
-      ['جرّب النتيجتين', 'تتغير حالة بطاقة الموافقة في محاكاة الصفحة الرئيسية عند الموافقة أو الرفض. لا تنفّذ المحاكاة أي شيء خارج الصفحة.']
+      ['دليل مسجل', 'تعرض الصفحة الرئيسية فحصًا محليًا مكتملًا للقراءة فقط، وليس تسجيلًا لإجراء مؤثر أو قرار الموافقة عليه. استخدم المحرّك المحلي للاطلاع على مسارات الموافقة المدعومة.']
     ]
   },
   android: {

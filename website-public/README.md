@@ -10,10 +10,12 @@ The build creates a new `dist-pages/` directory. Serve that directory with a sta
 
 The Public Pages workflow builds and tests the artifact on pull requests. Once GitHub Pages uses **GitHub Actions** as its source in the repository’s Pages settings, the workflow deploys successful builds from `main`. The deployment job uses the `github-pages` environment.
 
-The ten routes in each language are Home, Product, Approvals, Privacy, Android,
-Guide (at the existing /install/ address), About, Terms, Reports and Contact.
-The homepage simulation uses only in-memory fixtures. It does not send input
-to a model, use persistent browser storage, access files or call the Runtime.
+The public routes in each language are Home, Product, Approvals, Privacy, Android,
+Guide (at the existing /install/ address), Connect, About, Terms, Reports and Contact.
+The homepage shows a prerecorded, read-only local Workbench execution and an
+explicit recorded evidence summary from the same task. It has no task input or
+execution controls and does not call the Runtime. The separate Connect page
+retains the existing explicit local pairing flow; it is not a hosted Runtime.
 
 See [the redesign verification report](review/README.md) for recording provenance,
 browser tests and review screenshots. The build copies only the public allowlist;

@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const WorkflowDefinition = require('../../../../src/core/workflow/workflow-definition');
 const WorkflowInstance = require('../../../../src/core/workflow/workflow-instance');
 const MissionEventProjection = require('../../../../src/core/workflow/mission-event-projection');
+const MissionEventRecovery = require('../../../../src/core/workflow/mission-event-recovery');
 const { applyEventDataPolicy } = require('../../../../src/core/security/event-data-policy');
 
 function definition() {
@@ -208,4 +209,57 @@ test('legacy replacement input takes precedence over original workflow creation 
   });
 
   assert.deepEqual(projection.rebuild(events).input, snapshot.input);
+});
+
+test('replay redacts legacy workflow.step.failed error messages and keeps allowlisted diagnostic codes', () => {
+  const raw = 'legacy private failure detail';
+  const legacyFailureStream = error => {
+    const events = stream().slice(0, 4);
+    events.push({
+      id: 'legacy-step-failed',
+      aggregateId: 'wf-36',
+      sequence: 5,
+      type: 'workflow.step.failed',
+      timestamp: '2026-10-08T10:00:04.000Z',
+      data: { workflowId: 'wf-36', stepId: 'prepare', error }
+    });
+    return events;
+  };
+
+  const allowed = new MissionEventProjection().rebuild(legacyFailureStream({ code: 'TOOL_TIMEOUT', message: raw }));
+  assert.deepEqual(allowed.steps.prepare.error, { code: 'TOOL_TIMEOUT', message: '[redacted]' });
+  assert.doesNotMatch(JSON.stringify(allowed.toJSON()), /legacy private failure detail/);
+
+  const unknown = new MissionEventProjection().rebuild(legacyFailureStream({ code: 'PRIVATE_CODE', message: raw }));
+  assert.deepEqual(unknown.steps.prepare.error, { code: 'WORKFLOW_STEP_FAILED', message: '[redacted]' });
+  assert.doesNotMatch(JSON.stringify(unknown.toJSON()), /legacy private failure detail/);
+});
+
+test('reconciling a legacy step failure event repairs with a redacted error snapshot', async () => {
+  const raw = 'legacy private failure detail';
+  const events = stream().slice(0, 4);
+  events.push({
+    id: 'legacy-step-failed',
+    aggregateId: 'wf-36',
+    sequence: 5,
+    type: 'workflow.step.failed',
+    timestamp: '2026-10-08T10:00:04.000Z',
+    data: { workflowId: 'wf-36', stepId: 'prepare', error: { code: 'TOOL_TIMEOUT', message: raw } }
+  });
+  const snapshot = new MissionEventProjection().rebuild(stream().slice(0, 3)).toJSON();
+  snapshot.checkpoint = { revision: 1, lastSavedAt: '2026-10-08T10:00:02.000Z' };
+  let stored = snapshot;
+  const recovery = new MissionEventRecovery({
+    eventRepository: { async findByAggregateId() { return events; } },
+    workflowRepository: {
+      async findById() { return structuredClone(stored); },
+      async repair(instance) { stored = instance.toJSON(); }
+    }
+  });
+
+  const result = await recovery.reconcile('wf-36', 'local');
+  assert.equal(result.status, 'REPAIRED');
+  assert.deepEqual(result.workflow.steps.prepare.error, { code: 'TOOL_TIMEOUT', message: '[redacted]' });
+  assert.deepEqual(stored.steps.prepare.error, { code: 'TOOL_TIMEOUT', message: '[redacted]' });
+  assert.doesNotMatch(JSON.stringify(stored), /legacy private failure detail/);
 });

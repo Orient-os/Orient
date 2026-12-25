@@ -167,6 +167,28 @@ test('Postgres workflow repair uses tenant-scoped revision compare-and-set', asy
   assert.equal(db.calls[3].values[5], 3);
 });
 
+test('Postgres workflow save redacts step failure errors in the stored payload without mutating the instance', async () => {
+  const db = fakeDb([
+    { rows: [], rowCount: 0 },
+    { rows: [{ workflow_id: 'wf-redact' }], rowCount: 1 }
+  ]);
+  const repo = new PostgresWorkflowRepository(db);
+  const instance = {
+    workflowId: 'wf-redact', tenantId: 'tenant-a', state: 'FAILED', updatedAt: '2026-12-25T10:00:00.000Z',
+    steps: { work: { state: 'FAILED', error: { code: 'TOOL_TIMEOUT', message: 'private postgres failure detail' } } },
+    toJSON() { return this; }
+  };
+
+  await repo.save(instance, 'tenant-a');
+
+  const insert = db.calls.find(call => call.text.includes('INSERT INTO workflows'));
+  assert.ok(insert);
+  const payload = insert.values[4];
+  assert.deepEqual(payload.steps.work.error, { code: 'TOOL_TIMEOUT', message: '[redacted]' });
+  assert.doesNotMatch(JSON.stringify(payload), /private postgres failure detail/);
+  assert.equal(instance.steps.work.error.message, 'private postgres failure detail');
+});
+
 test('Postgres workflow repair refuses an active dispatch claim before updating', async () => {
   const db = fakeDb([
     { rows: [{ payload: { checkpoint: { revision: 3 } } }], rowCount: 1 },

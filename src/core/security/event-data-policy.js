@@ -205,7 +205,7 @@ function sanitizeRecoveryError(value) {
 
 const SAFE_FAILURE_CODES = new Set([
   'EXECUTION_FAILED', 'TOOL_TIMEOUT', 'TOOL_EXECUTION_FAILED', 'WORKFLOW_STEP_FAILED',
-  'WORKFLOW_STEP_TIMEOUT', 'EXECUTION_TIMEOUT', 'EXECUTION_CANCELLED',
+  'WORKFLOW_STEP_TIMEOUT', 'COMPENSATION_FAILED', 'EXECUTION_TIMEOUT', 'EXECUTION_CANCELLED',
   'EXECUTION_STEP_TIMEOUT', 'CIRCUIT_OPEN', 'APPROVAL_REQUIRED', 'APPROVAL_EXPIRED',
   'TOOL_NOT_REGISTERED', 'TOOL_NOT_AUTHORIZED', 'TOOL_EXECUTION_AUTHORIZATION_REQUIRED',
   'ACTION_AUDIT_UNAVAILABLE', 'RESOURCE_LIMITS_UNAVAILABLE', 'WORKSPACE_PATH_FORBIDDEN',
@@ -219,6 +219,27 @@ function safeFailureCode(code, fallback) {
 function sanitizeWorkflowStepError(error) {
   if (!error) return null;
   return { code: safeFailureCode(error.code, 'WORKFLOW_STEP_FAILED'), message: '[redacted]' };
+}
+
+function sanitizeWorkflowSnapshotErrors(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object') return snapshot;
+  let output = snapshot;
+  if (snapshot.steps && typeof snapshot.steps === 'object') {
+    const steps = {};
+    for (const [id, step] of Object.entries(snapshot.steps)) {
+      steps[id] = step && typeof step === 'object' && step.error
+        ? { ...step, error: sanitizeWorkflowStepError(step.error) }
+        : step;
+    }
+    output = { ...output, steps };
+  }
+  if (snapshot.retry && typeof snapshot.retry === 'object' && snapshot.retry.lastError) {
+    output = { ...output, retry: { ...snapshot.retry, lastError: sanitizeWorkflowStepError(snapshot.retry.lastError) } };
+  }
+  if (snapshot.compensation && typeof snapshot.compensation === 'object' && snapshot.compensation.lastError) {
+    output = { ...output, compensation: { ...snapshot.compensation, lastError: sanitizeWorkflowStepError(snapshot.compensation.lastError) } };
+  }
+  return output;
 }
 
 function applyEventDataPolicy(type, data = {}) {
@@ -292,5 +313,6 @@ function sanitizeLoggerMeta(meta = {}) {
 module.exports = Object.freeze({
   applyEventDataPolicy,
   sanitizeWorkflowStepError,
+  sanitizeWorkflowSnapshotErrors,
   sanitizeLoggerMeta
 });

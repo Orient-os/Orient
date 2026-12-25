@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { sanitizeWorkflowSnapshotErrors } = require('../../../core/security/event-data-policy');
 
 const TERMINAL_EXECUTION_STATUSES = ['completed', 'failed', 'cancelled'];
 
@@ -1082,7 +1083,7 @@ class PostgresWorkflowRepository {
   }
 
   async save(instance, tenantId = null, { workerPrincipal = null, persistencePrincipal = null } = {}) {
-    const item = typeof instance.toJSON === 'function' ? instance.toJSON() : { ...instance };
+    const item = sanitizeWorkflowSnapshotErrors(typeof instance.toJSON === 'function' ? instance.toJSON() : { ...instance });
     const effectiveTenant = tenantOrLocal(item.tenantId);
     assertTenant(effectiveTenant, tenantId, 'Workflow');
     if (workerPrincipal && persistencePrincipal) {
@@ -1335,7 +1336,7 @@ class PostgresWorkflowRepository {
   }
 
   async repair(instance, { tenantId = null, expectedRevision = 0, targetRevision, persistencePrincipal = null } = {}) {
-    const item = typeof instance.toJSON === 'function' ? instance.toJSON() : { ...instance };
+    const item = sanitizeWorkflowSnapshotErrors(typeof instance.toJSON === 'function' ? instance.toJSON() : { ...instance });
     const effectiveTenant = tenantOrLocal(item.tenantId);
     assertTenant(effectiveTenant, tenantId, 'Workflow');
     if (!Number.isInteger(expectedRevision) || expectedRevision < 0 ||

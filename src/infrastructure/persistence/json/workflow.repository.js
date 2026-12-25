@@ -3,6 +3,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { assertPrincipalTenant, assertRecordBelongsToPrincipal } = require('../../../core/security/persistence-principal');
 const { validateAcknowledgement, prepareAcknowledgement } = require('../workflow-outbox-utils');
+const { sanitizeWorkflowSnapshotErrors } = require('../../../core/security/event-data-policy');
 
 class WorkflowRepository {
   ensureStorage() {
@@ -150,7 +151,7 @@ class WorkflowRepository {
         code: 'WORKER_DURABLE_FENCING_UNSUPPORTED', status: 503
       });
     }
-    const item = typeof instance.toJSON === 'function' ? instance.toJSON() : { ...instance };
+    const item = sanitizeWorkflowSnapshotErrors(typeof instance.toJSON === 'function' ? instance.toJSON() : { ...instance });
     const effectiveTenantId = item.tenantId || 'local';
     if (tenantId && effectiveTenantId !== tenantId) throw new Error('Workflow tenant mismatch');
     const principal = persistencePrincipal === null ? null : assertPrincipalTenant(persistencePrincipal, effectiveTenantId);
@@ -191,7 +192,7 @@ class WorkflowRepository {
   }
 
   repair(instance, { tenantId = null, expectedRevision = 0, targetRevision, persistencePrincipal = null } = {}) {
-    const item = typeof instance.toJSON === 'function' ? instance.toJSON() : { ...instance };
+    const item = sanitizeWorkflowSnapshotErrors(typeof instance.toJSON === 'function' ? instance.toJSON() : { ...instance });
     const effectiveTenantId = item.tenantId || 'local';
     if (tenantId && effectiveTenantId !== tenantId) throw new Error('Workflow tenant mismatch');
     const principal = persistencePrincipal === null ? null : assertPrincipalTenant(persistencePrincipal, effectiveTenantId);

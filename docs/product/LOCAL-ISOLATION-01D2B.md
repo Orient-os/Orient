@@ -1,6 +1,7 @@
-# ORIENT local isolation 01D-2B1 — native verifier source only
+# ORIENT local isolation 01D-2B1 / 2B2-1 — verifier source and protected-path evidence
 
-**Not installed, imported, wired, or activated.** 2B2 remains paused. No
+**Not installed, imported, wired, or activated.** 2B2-1 is limited to
+protected-path verification; subsequent integration remains paused. No
 provider, model, chat readiness, app, runtime, existing launcher or CI change
 is part of this slice. The existing JS launcher remains unavailable; these
 files do not provide a product command or executable distribution.
@@ -32,8 +33,12 @@ or root. The worker isolation claim remains:
 
 The production source selects only the compile-time path
 `/usr/libexec/orient/local-isolation/launcher`, not argv, environment, user
-configuration, search path, or a caller-supplied digest. It walks fixed
-root-owned non-group/other-writable ancestors with O_DIRECTORY/O_NOFOLLOW, then
+configuration, search path, or a caller-supplied digest. It starts at the fixed root anchor and walks exactly four compile-time
+components, all root-owned and neither group- nor other-writable, with
+O_DIRECTORY/O_NOFOLLOW. For each opened directory, compare fstat with
+fstatat(AT_SYMLINK_NOFOLLOW) of the name relative to the still-open parent
+(or the fixed anchor). Type, owner, mode, device, inode and group must match.
+Directory size/time are not compared. Then it
 opens the candidate O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC. The file must be
 regular, single-linked (`st_nlink == 1`), exactly the pinned size, root-owned
 and protected against runtime writes; hard-linked and setuid/setgid candidates
@@ -123,9 +128,33 @@ runtime test switches. The synthetic positive uses an actual kernel memfd,
 seals, vendored SHA-256 and same-FD execveat, fixed environment, and closes inherited extra
 FDs. Static PIE artifacts are inspected as ELF64 DYN x86-64 with no PT_INTERP
 or DT_NEEDED. The production verifier binary has no socket/bind/accept4 symbols. The exact product compile rejects argv overrides; fixture success is
-not proof of an installed exact product verifier. The real product path walk,
-root-owned directory and leaf checks, and actual reviewed-pin installation are
-not covered by these fixture tests.
+not proof of an installed exact product verifier. The legacy 2B1 path-only
+fixture intentionally bypasses protected path checks. A separate, mutually
+exclusive 2B2-1 compile-time protected-root fixture uses the same directory
+walker and leaf predicates as production. The fixture anchor and expected UID
+are compile-time constants available only in ORIENT_VERIFIED_EXEC_TEST; the
+ancestry above that fixture anchor is out of its proof boundary. Production
+anchor, four directory literals and UID=0 are tested in the production build;
+there is no runtime path or owner override. Definitions of either fixture seam
+in production, simultaneous seams, or a partial protected seam refuse compile.
+
+The protected fixture walks an actual caller-owned hierarchy using the kernel
+fstat/fstatat and O_NOFOLLOW. Positive synthetic Q/A uses the same sealed-FD
+path. Independent negatives: group/other writable anchor and ancestors,
+anchor/ancestor symlink, missing ancestor, leaf symlink, hard link,
+group/other-write, setuid/setgid, missing/size/digest mismatch and a wrong
+expected owner on a real opened anchor. Each refuses before candidate
+execution with no request or stdout. Actual runtime environment or argv
+changes cannot select the compiled root or UID. Pure dir_ok, leaf_ok and
+same_dir tests use deliberately constructed struct stat values to test each
+policy condition and identity mismatch separately, including UID mismatches
+on leaf metadata, without pretending the fixture is root-owned.
+
+Not verified: real fstat of a root-owned installed hierarchy and leaf on a
+product device, trusted installation of the verifier, or any root execution
+(which remains expressly prohibited). The protected fixture demonstrates the
+shared walker/predicates using a caller-owned anchor and compile-time test UID,
+not root-owned installation.
 
 Real kernel negatives include wrong initial size, same-size tamper (direct
 unverified synthetic fixture RED control), symlink/FIFO, synchronized actual
@@ -150,7 +179,11 @@ Run the focused test:
 node --test test/integration/local-isolation-verified-exec.integration.test.js
 ```
 
-The full Node discovery includes it; no workflows are changed. A separate
-actual reviewed-pin product-positive receipt using the real artifact and
-independent PASS are required before any 2B2 work. The test fixture cannot
-supply that receipt or authorize installation, integration, or activation.
+The full Node discovery includes it; no workflows are changed. The prior
+01D-2B1 manual diagnostic [run 51821604360](https://github.com/Orient-os/Orient/actions/runs/51821604360)
+proved exact pinned stripped launcher/policy, same-size tamper rejection and
+actual READY/A in the pinned image for reviewed head 7225a32f using the
+**legacy path-only** fixture. This is not evidence of installation or of the
+2B2-1 protected-root fixture; it cannot authorize product installation,
+model/provider wiring or activation. No rerun of that workflow is implied by
+this source change.

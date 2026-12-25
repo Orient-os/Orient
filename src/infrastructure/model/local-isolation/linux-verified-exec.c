@@ -15,6 +15,7 @@
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/types.h>
 #include <unistd.h>
 
 #if !defined(__linux__) || !defined(__x86_64__) || defined(__ILP32__)
@@ -28,12 +29,18 @@
 #define MFD_EXEC 0x0010U
 #endif
 
-#if !defined(ORIENT_VERIFIED_EXEC_TEST) && (defined(ORIENT_TEST_CANDIDATE_PATH) || defined(ORIENT_TEST_PIN_SIZE) || defined(ORIENT_TEST_PIN_SHA256) || defined(ORIENT_TEST_COPY_PAUSE) || defined(ORIENT_TEST_SEAL_REFUSAL) || defined(ORIENT_TEST_INCOMPLETE_SEALS) || defined(ORIENT_TEST_SEALED_WRITES) || defined(ORIENT_TEST_HASH_READ_FAULT) || defined(ORIENT_TEST_NO_AF_ALG) || defined(ORIENT_TEST_EXEC_DENIAL))
+#if !defined(ORIENT_VERIFIED_EXEC_TEST) && (defined(ORIENT_TEST_CANDIDATE_PATH) || defined(ORIENT_TEST_PROTECTED_ROOT) || defined(ORIENT_TEST_EXPECTED_UID) || defined(ORIENT_TEST_PIN_SIZE) || defined(ORIENT_TEST_PIN_SHA256) || defined(ORIENT_TEST_COPY_PAUSE) || defined(ORIENT_TEST_SEAL_REFUSAL) || defined(ORIENT_TEST_INCOMPLETE_SEALS) || defined(ORIENT_TEST_SEALED_WRITES) || defined(ORIENT_TEST_HASH_READ_FAULT) || defined(ORIENT_TEST_NO_AF_ALG) || defined(ORIENT_TEST_EXEC_DENIAL))
 #error "Fixture seams require ORIENT_VERIFIED_EXEC_TEST and are not product runtime options"
 #endif
 
 #ifdef ORIENT_VERIFIED_EXEC_TEST
-#ifndef ORIENT_TEST_CANDIDATE_PATH
+#if defined(ORIENT_TEST_PROTECTED_ROOT) != defined(ORIENT_TEST_EXPECTED_UID)
+#error "Protected fixture root and UID must be defined together"
+#endif
+#if defined(ORIENT_TEST_PROTECTED_ROOT) && defined(ORIENT_TEST_CANDIDATE_PATH)
+#error "Fixture path modes are mutually exclusive"
+#endif
+#if !defined(ORIENT_TEST_CANDIDATE_PATH) && !defined(ORIENT_TEST_PROTECTED_ROOT)
 #error "Fixture candidate path must be fixed at compile time"
 #endif
 #if defined(ORIENT_TEST_PIN_SIZE) != defined(ORIENT_TEST_PIN_SHA256)
@@ -111,47 +118,99 @@ static int same_source(const struct stat *a, const struct stat *b)
         a->st_ctim.tv_sec == b->st_ctim.tv_sec && a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
 }
 
-#ifndef ORIENT_VERIFIED_EXEC_TEST
-static int protected_dir(int fd)
+/* The legacy path-only fixture deliberately retains its original proof
+ * boundary. Production and the independent protected fixture use one walker
+ * and identical stat predicates; their only difference is the compile-time
+ * anchor and expected owner. No mutable caller input selects either. */
+#if defined(ORIENT_PROTECTED_WALK) || defined(EXPECTED_OWNER_UID)
+#error "Internal protected path constants cannot be supplied by the caller"
+#endif
+#if !defined(ORIENT_VERIFIED_EXEC_TEST) || defined(ORIENT_TEST_PROTECTED_ROOT)
+#define ORIENT_PROTECTED_WALK 1
+#ifdef ORIENT_VERIFIED_EXEC_TEST
+#define EXPECTED_OWNER_UID ((uid_t)ORIENT_TEST_EXPECTED_UID)
+_Static_assert((uintmax_t)ORIENT_TEST_EXPECTED_UID < (uintmax_t)(uid_t)-1,
+               "Fixture expected UID outside valid range");
+static const char protected_anchor[] = ORIENT_TEST_PROTECTED_ROOT;
+#else
+#define EXPECTED_OWNER_UID ((uid_t)0)
+_Static_assert(EXPECTED_OWNER_UID == 0, "Product path owner must be root");
+static const char protected_anchor[] = "/";
+#endif
+static const char *const product_dirs[] = { "usr", "libexec", "orient", "local-isolation" };
+_Static_assert(sizeof(product_dirs)/sizeof(product_dirs[0]) == 4,
+               "Product path must have exactly four directory components");
+
+static int dir_ok(const struct stat *st, uid_t expected)
 {
-    struct stat st;
-    return fstat(fd, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == 0 &&
-        !(st.st_mode & (S_IWGRP|S_IWOTH));
+    return S_ISDIR(st->st_mode) && st->st_uid == expected &&
+        !(st->st_mode & (S_IWGRP|S_IWOTH));
+}
+
+static int leaf_ok(const struct stat *st, uid_t expected)
+{
+    return exact_regular(st) && st->st_uid == expected &&
+        !(st->st_mode & (S_IWGRP|S_IWOTH));
+}
+
+/* The name must still refer to the checked opened directory. Metadata
+ * relevant to path protection and identity must agree; directory times/size
+ * are not compared because ordinary entry changes are independent of this
+ * policy. Parent descriptors remain open until the relative check finishes. */
+static int same_dir(const struct stat *opened, const struct stat *named,
+                    uid_t expected)
+{
+    return dir_ok(opened, expected) && dir_ok(named, expected) &&
+        opened->st_dev == named->st_dev && opened->st_ino == named->st_ino &&
+        opened->st_mode == named->st_mode && opened->st_uid == named->st_uid &&
+        opened->st_gid == named->st_gid;
+}
+
+static int protected_directory(int fd, int parent, const char *name)
+{
+    struct stat opened, named;
+    return fstat(fd, &opened) == 0 &&
+        fstatat(parent, name, &named, AT_SYMLINK_NOFOLLOW) == 0 &&
+        same_dir(&opened, &named, EXPECTED_OWNER_UID);
 }
 #endif
 
-/* Candidate path is a compile-time constant, not a caller/environment
- * selection. Product traverses the fixed /usr/libexec/orient/local-isolation
- * hierarchy without symlinks and requires root-owned protected ancestors.
- * The verifier executable itself still needs independently trusted install. */
+/* Product traverses only the fixed /usr/libexec/orient/local-isolation
+ * hierarchy. The protected fixture uses the same walker starting at its
+ * explicitly compiled fixture anchor; ancestry above that anchor is outside
+ * the fixture claim. Actual product installation is independently trusted. */
 static int open_parent(const char **leaf)
 {
     const int flags = O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC;
-#ifdef ORIENT_VERIFIED_EXEC_TEST
+#ifdef ORIENT_PROTECTED_WALK
+    if (protected_anchor[0] != '/') return -1;
+    int dir = open(protected_anchor, flags);
+    if (dir < 0 || !protected_directory(dir, AT_FDCWD, protected_anchor)) {
+        if (dir >= 0) close(dir);
+        TRACE("protected-path-rejected");
+        return -1;
+    }
+    for (size_t i = 0; i < sizeof(product_dirs)/sizeof(product_dirs[0]); ++i) {
+        int next = openat(dir, product_dirs[i], flags);
+        int ok = next >= 0 && protected_directory(next, dir, product_dirs[i]);
+        int closed = close(dir);
+        if (!ok || closed != 0) {
+            if (next >= 0) close(next);
+            TRACE("protected-path-rejected");
+            return -1;
+        }
+        dir = next;
+    }
+    *leaf = "launcher";
+    TRACE("protected-path-ok");
+    return dir;
+#else
     static char fixture[] = ORIENT_TEST_CANDIDATE_PATH;
     char *slash = strrchr(fixture, '/');
     if (!slash || slash == fixture || !slash[1]) return -1;
     *slash = 0;
     *leaf = slash + 1;
     return open(fixture, flags);
-#else
-    static const char *const dirs[] = { "usr", "libexec", "orient", "local-isolation" };
-    int dir = open("/", flags);
-    if (dir < 0 || !protected_dir(dir)) {
-        if (dir >= 0) close(dir);
-        return -1;
-    }
-    for (size_t i = 0; i < sizeof(dirs)/sizeof(dirs[0]); ++i) {
-        int next = openat(dir, dirs[i], flags);
-        close(dir);
-        if (next < 0 || !protected_dir(next)) {
-            if (next >= 0) close(next);
-            return -1;
-        }
-        dir = next;
-    }
-    *leaf = "launcher";
-    return dir;
 #endif
 }
 
@@ -377,8 +436,11 @@ int main(int argc, char **argv)
         TRACE("candidate-rejected");
         goto out;
     }
-#ifndef ORIENT_VERIFIED_EXEC_TEST
-    if (initial.st_uid != 0 || initial.st_mode & (S_IWGRP|S_IWOTH)) goto out;
+#ifdef ORIENT_PROTECTED_WALK
+    if (!leaf_ok(&initial, EXPECTED_OWNER_UID)) {
+        TRACE("candidate-rejected");
+        goto out;
+    }
 #endif
     snapshot = (int)syscall(SYS_memfd_create, "orient-reviewed-launcher", MFD_ALLOW_SEALING|MFD_CLOEXEC|MFD_EXEC);
     if (snapshot < 3 || copy_exact(source, snapshot) != 0 ||

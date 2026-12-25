@@ -1,0 +1,210 @@
+name: Diagnostic local isolation 01D2A reproducible build
+
+on:
+  push:
+    branches:
+      - diagnostic/local-isolation-01d2a-retry-20261225
+
+permissions:
+  contents: read
+
+jobs:
+  build-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout the exact previously reviewed source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ff37e8a160313446363f06291fecdaae9553c20d
+          path: reviewed-source
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+
+      - name: Verify inputs and build twice offline in the pinned amd64 image
+        id: build
+        shell: bash
+        working-directory: reviewed-source
+        run: |
+          set -euo pipefail
+          umask 077
+          PIN=ff37e8a160313446363f06291fecdaae9553c20d
+          TREE=e4a431cd6bd8f8583960303c6a9c2b5a5d830f07
+          INDEX=sha256:5a07fd96b737548c7e4a006560bbec0b7b9ee49903d23b25d0241def7d372567
+          MANIFEST=sha256:8a3332cd18b3eb6f4e36f092e99b9e6f2f4b9cae7571a6538c7c6c4958d8c10b
+          CONFIG=sha256:d6f88364c98b24e2ce51ce88ac0ff95d90eae6ada4fb862dddfc10f9dbb81748
+          IMAGE="docker.io/library/gcc@$MANIFEST"
+          POLICY_SHA=5cd38a0c4efc2a19ec13de1bdbe71b2bf4aa905b7b63689e9581d09cc40c0050
+          PREFIX=src/infrastructure/model/local-isolation
+          POLICY_TEST=test/integration/local-isolation-linux.integration.test.js
+          POLICY_TEST_BLOB=c101990f8d99d361c4c52ffd86fd2c8d88065047
+          test "$(git rev-parse HEAD)" = "$PIN"
+          test "$(git rev-parse HEAD^{tree})" = "$TREE"
+          test "$(uname -m)" = x86_64
+          test "$(id -u)" -ne 0
+          EPOCH="$(git show -s --format=%ct "$PIN")"
+          test "$EPOCH" -gt 0
+          work="$(mktemp -d "$RUNNER_TEMP/orient-01d2a-build.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          evidence="$(mktemp -d "$RUNNER_TEMP/orient-01d2a-evidence.XXXXXX")"
+          mkdir "$work/src1" "$work/src2" "$work/out1" "$work/out2"
+          {
+            echo "index=$INDEX platform_manifest=$MANIFEST config=$CONFIG platform=linux/amd64"
+            echo "commit=$PIN tree=$TREE source_date_epoch=$EPOCH"
+            echo "checkout pin source: ff37e8a:.github/workflows/strict-ci.yml:L30; uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7; actions/checkout commit verified before push"
+            echo 'Diagnostic build only; no launcher execution, model, product pin, or deployment.'
+            echo 'Two builds on the same runner are not an independently reproduced build.'
+          } | tee "$work/evidence.txt"
+
+          # Read exact Git objects, not mutable working-tree files or branch HEAD.
+          for f in linux-launcher.c linux-seccomp.c linux-seccomp.h; do
+            case "$f" in
+              linux-launcher.c)
+                blob=68dce93dec07c95729d7f8c88a0d699e8e72c5a2
+                sha=b0b93b072bd53b0df986f82b8935e6c37b21a645a3650e0afa50c2ed44b9714c ;;
+              linux-seccomp.c)
+                blob=a7a2cd365dac6c6843cc9226c1e8066f44ed2049
+                sha=5931aa2ded9eb4781973f79b79c8ca3b549942d4745137869377def5e5850ca7 ;;
+              linux-seccomp.h)
+                blob=7511a8f001284806a1b810d4adf9ed419d9b6307
+                sha=7359ce7b16aee224e740d8e5f6edf7dc300cdab9d4e8544bbd9d2f4a2f23b1d9 ;;
+            esac
+            test "$(git rev-parse "$PIN:$PREFIX/$f")" = "$blob"
+            for n in 1 2; do
+              file="$work/src$n/$f"
+              git cat-file blob "$PIN:$PREFIX/$f" > "$file"
+              test "$(git hash-object "$file")" = "$blob"
+              printf '%s  %s\n' "$sha" "$file" | sha256sum --check --status
+              chmod 0444 "$file"
+            done
+            cmp -- "$work/src1/$f" "$work/src2/$f"
+            printf 'source %s blob=%s sha256=%s\n' "$f" "$blob" "$sha" | tee -a "$work/evidence.txt"
+          done
+
+          # Establish the policy expectation before obtaining/executing any image.
+          test "$(git rev-parse "$PIN:$POLICY_TEST")" = "$POLICY_TEST_BLOB"
+          git cat-file blob "$PIN:$POLICY_TEST" > "$work/reviewed-policy-test.js"
+          test "$(git hash-object "$work/reviewed-policy-test.js")" = "$POLICY_TEST_BLOB"
+          python3 - "$work/reviewed-policy-test.js" "$work/expected-policy.bin" "$POLICY_SHA" <<'PY' | tee -a "$work/evidence.txt"
+          import hashlib, pathlib, re, sys
+          text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+          matches = re.findall(r"^const EXPECTED_PRODUCTION_POLICY = `([0-9a-f \n]+)`;$", text, re.M)
+          if len(matches) != 1:
+              raise SystemExit("expected exactly one reviewed literal policy")
+          rows = [row for row in matches[0].splitlines() if row.strip()]
+          if len(rows) != 39 or any(re.fullmatch(r"[0-9a-f]{2}( [0-9a-f]{2}){7}", row) is None for row in rows):
+              raise SystemExit("reviewed policy must have 39 exact 8-byte rows")
+          expected = bytes.fromhex(" ".join(rows))
+          digest = hashlib.sha256(expected).hexdigest()
+          if len(expected) != 312 or digest != sys.argv[3]:
+              raise SystemExit("reviewed policy SHA or size mismatch")
+          pathlib.Path(sys.argv[2]).write_bytes(expected)
+          print(f"reviewed EXPECTED_PRODUCTION_POLICY: size={len(expected)} sha256={digest}")
+          PY
+          echo "reviewed policy test blob=$POLICY_TEST_BLOB" | tee -a "$work/evidence.txt"
+
+          # The only network-dependent build prerequisite is an explicit pull
+          # by the verified platform-manifest digest, never a mutable tag.
+          docker pull --platform linux/amd64 "$IMAGE"
+          test "$(docker image inspect --format '{{.Id}}' "$IMAGE")" = "$CONFIG"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$IMAGE")" = linux/amd64
+          docker image inspect --format '{{json .RepoDigests}}' "$IMAGE" |
+            python3 -c 'import json,sys; ds=json.load(sys.stdin); assert any(x.endswith("@"+sys.argv[1]) for x in ds), ds' "$MANIFEST"
+          docker image inspect --format 'image_id={{.Id}} platform={{.Os}}/{{.Architecture}} repo_digests={{json .RepoDigests}}' "$IMAGE" |
+            tee -a "$work/evidence.txt"
+
+          for n in 1 2; do
+            echo "build $n: isolated source and output mounts; network=none; pull=never" | tee -a "$work/evidence.txt"
+            docker run --rm --pull=never --platform linux/amd64 --network=none \
+              --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+              --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,nosuid,nodev,size=128m \
+              --mount "type=bind,src=$work/src$n,dst=/src,readonly" \
+              --mount "type=bind,src=$work/out$n,dst=/out" \
+              --workdir /src --entrypoint /usr/bin/env "$IMAGE" \
+              -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp TMPDIR=/tmp LC_ALL=C TZ=UTC \
+              SOURCE_DATE_EPOCH="$EPOCH" /bin/sh -ec '
+                umask 022
+                test "$(uname -m)" = x86_64
+                test "$(id -u)" -ne 0
+                set -x
+                /usr/local/bin/gcc -v
+                test "$(/usr/local/bin/gcc -dumpfullversion)" = 14.4.0
+                test "$(/usr/local/bin/gcc -dumpmachine)" = x86_64-linux-gnu
+                ld --version
+                getconf GNU_LIBC_VERSION
+                dpkg-query -W libc6 libc6-dev binutils
+                archive="$(/usr/local/bin/gcc -print-file-name=libc.a)"
+                case "$archive" in /*) ;; *) exit 1 ;; esac
+                test -r "$archive"
+                /usr/local/bin/gcc -std=gnu11 -O2 -Wall -Wextra -Werror \
+                  -static-pie -fPIE -march=x86-64 -mtune=generic \
+                  -ffile-prefix-map=/src=. -fdebug-prefix-map=/src=. -fmacro-prefix-map=/src=. \
+                  -fno-ident -Wl,--build-id=none,-z,relro,-z,now,-z,noexecstack \
+                  /src/linux-launcher.c /src/linux-seccomp.c -o /out/launcher
+                readelf -Wh /out/launcher > /tmp/elf-header.txt
+                readelf -Wl /out/launcher > /tmp/elf-segments.txt
+                readelf -Wd /out/launcher > /tmp/elf-dynamic.txt
+                cat /tmp/elf-header.txt /tmp/elf-segments.txt /tmp/elf-dynamic.txt
+                grep -Eq "Class:[[:space:]]+ELF64" /tmp/elf-header.txt
+                grep -Eq "Machine:[[:space:]]+.*X86-64" /tmp/elf-header.txt
+                grep -Eq "Type:[[:space:]]+DYN" /tmp/elf-header.txt
+                if grep -Eq "[[:space:]]INTERP[[:space:]]" /tmp/elf-segments.txt; then
+                  echo "Unexpected PT_INTERP" >&2; exit 1
+                fi
+                if grep -Eq "\(NEEDED\)" /tmp/elf-dynamic.txt; then
+                  echo "Unexpected DT_NEEDED" >&2; exit 1
+                fi
+                objcopy --dump-section .orient_seccomp=/out/policy.bin /out/launcher /tmp/inspect-copy
+                readelf -SW /out/launcher
+                test "$(wc -c < /out/policy.bin)" -eq 312
+                sha256sum /out/launcher /out/policy.bin
+                wc -c /out/launcher /out/policy.bin
+                echo "compile, ELF checks and policy extraction exit=0 (launcher not executed)"
+              ' 2>&1 | tee -a "$work/evidence.txt"
+            test -f "$work/out$n/launcher" && test ! -L "$work/out$n/launcher"
+            test -f "$work/out$n/policy.bin" && test ! -L "$work/out$n/policy.bin"
+            test "$(wc -c < "$work/out$n/policy.bin")" -eq 312
+            printf '%s  %s\n' "$POLICY_SHA" "$work/out$n/policy.bin" | sha256sum --check --status
+            cmp -- "$work/expected-policy.bin" "$work/out$n/policy.bin"
+            printf 'build %s extracted policy bytes equal reviewed literal: exit=0\n' "$n" | tee -a "$work/evidence.txt"
+          done
+
+          # Entire executable and policy, not just a compiler/source/version hash.
+          cmp -- "$work/out1/launcher" "$work/out2/launcher"
+          cmp -- "$work/out1/policy.bin" "$work/out2/policy.bin"
+          test "$(wc -c < "$work/out1/launcher")" -gt 0
+          test "$(wc -c < "$work/out1/launcher")" -eq "$(wc -c < "$work/out2/launcher")"
+          {
+            echo "whole launcher cmp exit=0; policy cmp exit=0"
+            for n in 1 2; do
+              for f in launcher policy.bin; do
+                file="$work/out$n/$f"
+                hash="$(sha256sum -- "$file" | cut -d " " -f1)"
+                printf 'build %s %s bytes=%s sha256=%s\n' "$n" "$f" "$(wc -c < "$file")" "$hash"
+              done
+            done
+            echo "PASS same-runner reproducible build only; independent byte inspection pending; 2B disabled."
+          } | tee -a "$work/evidence.txt"
+
+          # Copy only the verified bytes and minimal evidence. No executable
+          # invocation, package, deployment, secrets, or other build files.
+          cp -- "$work/out1/launcher" "$evidence/launcher"
+          cp -- "$work/out1/policy.bin" "$evidence/policy.bin"
+          cp -- "$work/evidence.txt" "$evidence/evidence.txt"
+          chmod 0444 "$evidence/launcher" "$evidence/policy.bin" "$evidence/evidence.txt"
+          cmp -- "$work/out2/launcher" "$evidence/launcher"
+          cmp -- "$work/expected-policy.bin" "$evidence/policy.bin"
+          echo "artifact_dir=$evidence" >> "$GITHUB_OUTPUT"
+
+      - name: Preserve verified diagnostic bytes for independent inspection
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: orient-01d2a-ff37e8a-linux-amd64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ steps.build.outputs.artifact_dir }}/launcher
+            ${{ steps.build.outputs.artifact_dir }}/policy.bin
+            ${{ steps.build.outputs.artifact_dir }}/evidence.txt
+          if-no-files-found: error
+          retention-days: 7

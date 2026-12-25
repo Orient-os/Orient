@@ -1,0 +1,105 @@
+name: ORIENT rootless UDS diagnostic only
+on:
+  push:
+    branches: ['diagnostic/rootless-uds-01d1-20261225']
+    paths: ['.github/workflows/rootless-uds-diagnostic.yml']
+permissions: {}
+jobs:
+  probe:
+    name: Rootless UDS probe (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    steps:
+      - name: Measure namespace and pathname socket support
+        shell: bash
+        run: |
+          set +e
+          echo '=== environment (non-root required) ==='
+          cat /etc/os-release
+          uname -r
+          id -u
+          grep -E '^(CapEff|NoNewPrivs|Seccomp):' /proc/self/status
+          for p in /sys/kernel/security/lsm /proc/self/attr/current /proc/sys/user/max_user_namespaces /proc/sys/kernel/unprivileged_userns_clone /proc/sys/kernel/apparmor_restrict_unprivileged_userns; do
+            printf '%s: ' "$p"; cat "$p" 2>&1; echo "READ_EXIT=$?"
+          done
+          if [ "$(id -u)" = 0 ]; then echo 'PROBE_ABORT=root user'; exit 1; fi
+          echo '=== namespace creation ==='
+          timeout 10s unshare --user --map-root-user --net sh -c 'id -u; readlink /proc/self/ns/net; cat /proc/self/net/dev; cat /proc/self/net/route'
+          echo "UNSHARE_EXIT=$?"
+          echo '=== loopback setup in a new namespace only ==='
+          timeout 10s unshare --user --map-root-user --net sh -c 'ip link set lo up && ip -o link show && ip route show'
+          echo "LO_UP_EXIT=$?"
+          echo '=== bubblewrap availability ==='
+          if command -v bwrap >/dev/null; then
+            bwrap --version
+            timeout 10s bwrap --unshare-user --unshare-net --ro-bind / / --proc /proc --dev /dev -- /bin/sh -c 'cat /proc/self/net/dev; cat /proc/self/net/route'
+            echo "BWRAP_EXIT=$?"
+          else
+            echo 'BWRAP_NOT_RUN=not installed'
+          fi
+          echo '=== UDS and peer credentials (no external network) ==='
+          timeout 25s python3 - <<'PY'
+          import errno, json, os, select, socket, stat, struct, subprocess, sys, tempfile
+          worker = r"""
+          import json, os, socket, stat, struct, sys
+          path, parent = sys.argv[1], int(sys.argv[2])
+          dev = [x.strip() for x in open('/proc/self/net/dev').read().splitlines()[2:]]
+          route = open('/proc/self/net/route').read().splitlines()[1:]
+          assert len(dev) == 1 and dev[0].startswith('lo:') and not route
+          os.umask(0o077)
+          with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+              s.bind(path)
+              s.listen(1)
+              s.settimeout(8)
+              print(json.dumps({'ready': True, 'netns': os.readlink('/proc/self/ns/net'), 'uid_inside': os.getuid(), 'dev': dev, 'route': route, 'mode': oct(stat.S_IMODE(os.stat(path).st_mode))}), flush=True)
+              conn, _ = s.accept()
+              with conn:
+                  conn.settimeout(5)
+                  peer = struct.unpack('3i', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+                  print(json.dumps({'worker_peer_pid': peer[0], 'worker_peer_uid': peer[1], 'worker_peer_gid': peer[2]}), flush=True)
+                  assert peer[0] == parent and peer[1] == os.getuid()
+                  assert conn.recv(64) == b'orient-synthetic-probe'
+                  conn.sendall(b'owned-peer-ok')
+          """
+          with tempfile.TemporaryDirectory(prefix='orient-uds-') as directory:
+              os.chmod(directory, 0o700)
+              path = directory + '/peer.sock'
+              host_netns = os.readlink('/proc/self/ns/net')
+              proc = subprocess.Popen(['unshare', '--user', '--map-root-user', '--net', sys.executable, '-c', worker, path, str(os.getpid())], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+              try:
+                  ready, _, _ = select.select([proc.stdout], [], [], 10)
+                  if not ready: raise TimeoutError('worker readiness deadline')
+                  line = proc.stdout.readline()
+                  if not line: raise RuntimeError('child failed before socket readiness')
+                  result = json.loads(line)
+                  print('WORKER_READY=' + json.dumps(result))
+                  assert result['netns'] != host_netns
+                  assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+                  assert os.stat(path).st_uid == os.getuid()
+                  with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                      client.settimeout(5)
+                      client.connect(path)
+                      peer = struct.unpack('3i', client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+                      print('HOST_PEERCRED=' + json.dumps({'pid': peer[0], 'uid': peer[1], 'gid': peer[2], 'expected_pid': proc.pid, 'expected_uid': os.getuid()}))
+                      assert peer[0] == proc.pid and peer[1] == os.getuid()
+                      client.sendall(b'orient-synthetic-probe')
+                      assert client.recv(64) == b'owned-peer-ok'
+                  stdout, stderr = proc.communicate(timeout=5)
+                  print(stdout, end='')
+                  if stderr: print('WORKER_STDERR=' + stderr)
+                  assert proc.returncode == 0, proc.returncode
+                  print('UDS_PEERCRED=PASS')
+              except Exception as exc:
+                  if proc.poll() is None: proc.kill()
+                  stdout, stderr = proc.communicate(timeout=5)
+                  print('UDS_PEERCRED=FAIL', type(exc).__name__, str(exc), 'child_exit', proc.returncode)
+                  if stdout: print(stdout, end='')
+                  if stderr: print('WORKER_STDERR=' + stderr)
+                  sys.exit(1)
+          PY
+          echo "UDS_EXIT=$?"
+          echo 'DIAGNOSTIC_COMPLETE (workflow success means probe ran, not OS support)'

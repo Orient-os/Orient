@@ -1,0 +1,201 @@
+name: ORIENT — Manual local isolation pin diagnostic
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-pin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout the dispatched source revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          path: candidate-source
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Checkout previously reviewed launcher source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ff37e8a160313446363f06291fecdaae9553c20d
+          path: reviewed-source
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Build and check exact reviewed artifact, reject tamper, prove synthetic Q/A
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          logdir="$RUNNER_TEMP/orient-pin-diagnostic-log"
+          mkdir -p "$logdir"
+          (
+          work=$(mktemp -d "$RUNNER_TEMP/orient-pin-diagnostic.XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          candidate="$GITHUB_WORKSPACE/candidate-source"
+          reviewed="$GITHUB_WORKSPACE/reviewed-source"
+          prefix=src/infrastructure/model/local-isolation
+          pin=41a882ab400593f984a5a26ce13cdcaac716e092362367b71dd7c36934ba2e9f
+          policy=5cd38a0c4efc2a19ec13de1bdbe71b2bf4aa905b7b63689e9581d09cc40c0050
+          image=docker.io/library/gcc@sha256:8a3332cd18b3eb6f4e36f092e99b9e6f2f4b9cae7571a6538c7c6c4958d8c10b
+          config=sha256:d6f88364c98b24e2ce51ce88ac0ff95d90eae6ada4fb862dddfc10f9dbb81748
+          test "$(git -C "$candidate" rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C "$reviewed" rev-parse HEAD)" = ff37e8a160313446363f06291fecdaae9553c20d
+          test "$(git -C "$reviewed" rev-parse HEAD^{tree})" = e4a431cd6bd8f8583960303c6a9c2b5a5d830f07
+          test "$(git -C "$candidate" rev-parse "HEAD:$prefix/launcher-pin.h")" = 6cce132e79ce68227b4b1674815db78ac5836f10
+          test "$(uname -m)" = x86_64
+          test "$(id -u)" -ne 0
+          test -f "$candidate/$prefix/linux-verified-exec.c"
+          printf 'dispatch=%s candidate_tree=%s uid=%s kernel=%s\n' "$GITHUB_SHA" "$(git -C "$candidate" rev-parse HEAD^{tree})" "$(id -u)" "$(uname -r)"
+          echo 'Diagnostic only: path-only fixture, exact embedded pin; no installation, model, provider, production activation or deployment.'
+          mkdir "$work/src" "$work/out" "$work/candidate"
+          for f in linux-launcher.c linux-seccomp.c linux-seccomp.h; do
+            case "$f" in
+              linux-launcher.c) blob=68dce93dec07c95729d7f8c88a0d699e8e72c5a2;;
+              linux-seccomp.c) blob=a7a2cd365dac6c6843cc9226c1e8066f44ed2049;;
+              linux-seccomp.h) blob=7511a8f001284806a1b810d4adf9ed419d9b6307;;
+            esac
+            test "$(git -C "$reviewed" rev-parse "HEAD:$prefix/$f")" = "$blob"
+            git -C "$reviewed" cat-file blob "HEAD:$prefix/$f" > "$work/src/$f"
+            test "$(git -C "$reviewed" hash-object "$work/src/$f")" = "$blob"
+            chmod 0444 "$work/src/$f"
+          done
+          epoch=$(git -C "$reviewed" show -s --format=%ct HEAD)
+          test "$epoch" = 1798195415
+          docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect --format '{{.Id}}' "$image")" = "$config"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+          docker run --rm --pull=never --platform linux/amd64 --network=none \
+            --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+            --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,nosuid,nodev,size=128m \
+            --mount "type=bind,src=$work/src,dst=/src,readonly" \
+            --mount "type=bind,src=$work/out,dst=/out" \
+            --workdir /src --entrypoint /usr/bin/env "$image" \
+            -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp TMPDIR=/tmp LC_ALL=C TZ=UTC \
+            SOURCE_DATE_EPOCH="$epoch" /bin/sh -ec '
+              umask 022
+              test "$(id -u)" -ne 0
+              test "$(/usr/local/bin/gcc -dumpfullversion)" = 14.4.0
+              /usr/local/bin/gcc -std=gnu11 -O2 -Wall -Wextra -Werror \
+                -static-pie -fPIE -march=x86-64 -mtune=generic \
+                -ffile-prefix-map=/src=. -fdebug-prefix-map=/src=. -fmacro-prefix-map=/src=. \
+                -fno-ident -Wl,--build-id=none,-z,relro,-z,now,-z,noexecstack \
+                /src/linux-launcher.c /src/linux-seccomp.c -o /out/launcher
+              strip --strip-all /out/launcher
+              objcopy --dump-section .orient_seccomp=/out/policy.bin /out/launcher /tmp/inspect-copy
+            '
+          test -f "$work/out/launcher" && test ! -L "$work/out/launcher"
+          test "$(wc -c < "$work/out/launcher")" -eq 737960
+          printf '%s  %s\n' "$pin" "$work/out/launcher" | sha256sum --check
+          test "$(wc -c < "$work/out/policy.bin")" -eq 312
+          printf '%s  %s\n' "$policy" "$work/out/policy.bin" | sha256sum --check
+          wc -c "$work/out/launcher" "$work/out/policy.bin"
+          sha256sum "$work/out/launcher" "$work/out/policy.bin"
+          readelf -Wh "$work/out/launcher" > "$work/elf-header.txt"
+          readelf -Wl "$work/out/launcher" > "$work/elf-segments.txt"
+          readelf -Wd "$work/out/launcher" > "$work/elf-dynamic.txt"
+          grep -Eq 'Class:[[:space:]]+ELF64' "$work/elf-header.txt"
+          grep -Eq 'Type:[[:space:]]+DYN' "$work/elf-header.txt"
+          grep -Eq 'Machine:[[:space:]]+.*X86-64' "$work/elf-header.txt"
+          if grep -Eq '[[:space:]]INTERP[[:space:]]' "$work/elf-segments.txt"; then exit 1; fi
+          if grep -Eq '\(NEEDED\)' "$work/elf-dynamic.txt"; then exit 1; fi
+          echo 'Exact stripped launcher bytes and ELF properties: PASS'
+          # Same immutable image for the verifier and subsequent actual Q/A.
+          # The path seam permits a fixture directory, not a digest override.
+          # Product path traversal/ownership and trusted installation are NOT tested.
+          docker run --rm --pull=never --platform linux/amd64 --network=none \
+            --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+            --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,nosuid,nodev,size=128m \
+            --mount "type=bind,src=$candidate/$prefix,dst=/verify-src,readonly" \
+            --mount "type=bind,src=$work/out,dst=/out" \
+            --entrypoint /usr/bin/env "$image" \
+            -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp TMPDIR=/tmp LC_ALL=C TZ=UTC \
+            /usr/local/bin/gcc -std=gnu11 -O2 -D_FORTIFY_SOURCE=3 -Wall -Wextra -Werror \
+              -static-pie -fPIE -Wl,--build-id=none,-z,relro,-z,now,-z,noexecstack \
+              -DORIENT_VERIFIED_EXEC_TEST '-DORIENT_TEST_CANDIDATE_PATH="/candidate/launcher"' \
+              /verify-src/linux-verified-exec.c -o /out/verified-exec
+          echo 'Same pipeline: copy → seal → SHA256 sealed FD → same-FD execveat; fixed fixture path only, original digest and size, no protected product install claim.'
+          python3 -I - "$work" "$pin" "$image" <<'PY'
+          import hashlib, os, pathlib, select, signal, subprocess, sys, time, uuid
+          work, pin, image = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+          path = work / 'candidate' / 'launcher'
+          original = (work / 'out' / 'launcher').read_bytes()
+          assert len(original) == 737960 and hashlib.sha256(original).hexdigest() == pin
+          executable = work / 'out' / 'verified-exec'
+          assert executable.is_file() and not executable.is_symlink()
+          assert os.getuid() != 0
+          stages = b'copy-exact-eof\nseals-exact\n'
+          tampered = bytearray(original); tampered[-1] ^= 1
+          assert len(tampered) == len(original) and hashlib.sha256(tampered).hexdigest() != pin
+          path.write_bytes(tampered); path.chmod(0o600)
+          print('same-size tampered sha256=' + hashlib.sha256(tampered).hexdigest(), flush=True)
+          def start():
+              name = 'orient-pin-' + uuid.uuid4().hex
+              # No entrypoint from the image, host socket, secrets, capability,
+              # privileged mode or network; default Docker seccomp stays enabled.
+              args = ['docker', 'run', '--rm', '-i', '--name', name, '--pull=never',
+                      '--platform', 'linux/amd64', '--network=none', '--read-only',
+                      '--cap-drop=ALL', '--security-opt=no-new-privileges',
+                      '--user', f'{os.getuid()}:{os.getgid()}',
+                      '--tmpfs', '/tmp:rw,nosuid,nodev,mode=1777,size=128m',
+                      '--mount', f'type=bind,src={work / "candidate"},dst=/candidate,readonly',
+                      '--mount', f'type=bind,src={executable},dst=/verify,readonly',
+                      '--entrypoint', '/verify', image]
+              p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, start_new_session=True)
+              return p, name
+          def cleanup(p, name):
+              if p.poll() is None:
+                  subprocess.run(['docker', 'rm', '-f', name], stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, timeout=10, check=False)
+                  if p.poll() is None:
+                      os.killpg(p.pid, signal.SIGKILL)
+                  p.communicate(timeout=2)
+          p, name = start()
+          try:
+              out, err = p.communicate(input=b'', timeout=12)
+              print(f'tamper exit={p.returncode} stdout={out!r} stderr={err!r} request_sent=0', flush=True)
+              assert p.returncode == 1 and out == b'' and err == stages + b'hash-mismatch\n'
+          finally:
+              cleanup(p, name)
+          print('Same-size tamper rejected before exec; no request or answer: PASS', flush=True)
+          path.write_bytes(original); path.chmod(0o600)
+          assert hashlib.sha256(path.read_bytes()).hexdigest() == pin
+          p, name = start()
+          try:
+              deadline = time.monotonic() + 12
+              ready = b''
+              while len(ready) < 6:
+                  wait = max(0, deadline - time.monotonic())
+                  readable, _, _ = select.select([p.stdout], [], [], wait)
+                  if not readable: raise TimeoutError('actual launcher READY missing')
+                  chunk = os.read(p.stdout.fileno(), 6 - len(ready))
+                  if not chunk: break
+                  ready += chunk
+              if ready != b'READY\n':
+                  out, err = p.communicate(input=b'', timeout=1)
+                  print(f'actual readiness failure exit={p.returncode} stdout={ready+out!r} stderr={err!r} request_sent=0', flush=True)
+                  raise AssertionError('actual pinned launcher did not reach READY')
+              print('actual launcher READY received; send one synthetic Q', flush=True)
+              out, err = p.communicate(input=b'Q', timeout=max(0.1, deadline-time.monotonic()))
+              print(f'actual exit={p.returncode} stdout={ready+out!r} stderr={err!r}', flush=True)
+              assert p.returncode == 0 and out == b'A\n'
+              assert err == stages + b'hash-match\nexec-attempt-same-sealed-fd\n'
+          finally:
+              cleanup(p, name)
+          print('Actual reviewed pinned launcher same-sealed-FD Q/A in pinned image network=none: PASS', flush=True)
+          PY
+          ) 2>&1 | tee "$logdir/evidence.txt"
+      - name: Upload diagnostic evidence log only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: local-isolation-pin-diagnostic-${{ github.run_id }}
+          path: ${{ runner.temp }}/orient-pin-diagnostic-log/evidence.txt
+          if-no-files-found: error
+          retention-days: 7

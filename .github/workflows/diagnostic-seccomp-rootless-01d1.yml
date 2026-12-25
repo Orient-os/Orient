@@ -39,6 +39,9 @@ jobs:
           #include <linux/audit.h>
           #include <linux/filter.h>
           #include <linux/seccomp.h>
+          #include <pthread.h>
+          #include <signal.h>
+          #include <stdatomic.h>
           #include <stddef.h>
           #include <stdint.h>
           #include <stdio.h>
@@ -67,12 +70,64 @@ jobs:
           static int baseline_bad=0;
           static void base(const char *name,long r,int e,int expected1,int expected2) {
             printf("PRE %s return=%ld errno=%d\n",name,r,e);
-            if(r!=-1 || (e!=expected1 && e!=expected2)) {
+            /* EAFNOSUPPORT is only a structural control for AF_INET socketpair,
+               not a claim of filter enforcement; AF_UNIX socketpair has a
+               positive prefilter control. EPERM/ENOSYS are always inconclusive. */
+            if(r!=-1 || e==EPERM || e==ENOSYS || (e!=expected1 && e!=expected2)) {
               fprintf(stderr,"PRE %s ambiguous/unsupported; cannot attribute to installed filter\n",name);
               baseline_bad=1;
+            } else {
+              printf("PRE %s baseline accepted errno=%d (not a filter result)\n",name,e);
             }
           }
           #define BASE(name,e1,e2,...) do { errno=0; long q=syscall(__VA_ARGS__); int e=errno; base(name,q,e,e1,e2); } while(0)
+          /* A real i386 ABI transition from a 64-bit image, not a mocked
+             architecture field. i386 direct socket syscall 359 (no connection). */
+          static int compat_socket(void) {
+            int result;
+            __asm__ volatile("int $0x80" : "=a"(result) : "0"(359), "b"(AF_INET), "c"(SOCK_STREAM), "d"(0) : "memory", "cc");
+            return result;
+          }
+          static void baseline_compat(void) {
+            pid_t probe=fork(); CHECK(probe>=0);
+            if(probe==0) {
+              int result=compat_socket();
+              printf("PRE i386 int80 socket(AF_INET) return=%d\n",result);
+              _exit(result>=0 && close(result)==0?0:2);
+            }
+            int st; CHECK(waitpid(probe,&st,0)==probe);
+            if(!WIFEXITED(st)||WEXITSTATUS(st)!=0) {
+              printf("PRE i386 int80 unavailable/ambient blocked status=%d\n",st);
+              baseline_bad=1;
+            } else puts("PRE i386 int80 positive control passed");
+          }
+          static _Atomic int thread_ready, thread_release, thread_done;
+          static _Atomic long thread_tid;
+          static void spin_until(_Atomic int *flag) {
+            while(!atomic_load_explicit(flag,memory_order_acquire))
+              __asm__ volatile("pause" ::: "memory");
+          }
+          static void *tsync_peer(void *unused) {
+            (void)unused;
+            long tid=syscall(SYS_gettid);
+            CHECK(tid>0);
+            atomic_store_explicit(&thread_tid,tid,memory_order_relaxed);
+            int s=(int)syscall(SYS_socket,AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0);
+            CHECK(s>=0 && close(s)==0);
+            printf("PRE existing thread tid=%ld positive socket; NoNewPrivs=%d Seccomp=%d\n",tid,
+              prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0),prctl(PR_GET_SECCOMP,0,0,0,0));
+            atomic_store_explicit(&thread_ready,1,memory_order_release);
+            spin_until(&thread_release);
+            CHECK(prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)==1);
+            CHECK(prctl(PR_GET_SECCOMP,0,0,0,0)==2);
+            DENY("TSYNC existing thread socket AF_INET",SYS_socket,AF_INET,SOCK_STREAM,0);
+            printf("POST existing thread tid=%ld NoNewPrivs=1 Seccomp=2\n",tid);
+            atomic_store_explicit(&thread_done,1,memory_order_release);
+            /* Raw thread-only exit avoids libc pthread teardown/futex and
+               retains the exact same postfilter syscall allowlist. */
+            syscall(SYS_exit,0);
+            __builtin_unreachable();
+          }
           static void install(void) {
             struct sock_filter ins[] = {
               BPF_STMT(BPF_LD|BPF_W|BPF_ABS,offsetof(struct seccomp_data,arch)),
@@ -161,13 +216,27 @@ jobs:
             BASE("connect invalid fd",EBADF,EBADF,SYS_connect,-1,NULL,0);
             BASE("io_uring_setup invalid",EINVAL,EFAULT,SYS_io_uring_setup,0,NULL);
             BASE("io_uring_enter invalid",EBADF,EBADF,SYS_io_uring_enter,-1,0,0,0,NULL,0);
-            BASE("io_uring_register invalid",EBADF,EBADF,SYS_io_uring_register,-1,0,NULL,0);
+            /* Kernels may validate the register operation before resolving
+               its invalid FD; both EBADF and EINVAL are meaningful prefilters. */
+            BASE("io_uring_register invalid",EBADF,EINVAL,SYS_io_uring_register,-1,0,NULL,0);
             char *args[]={"nonexistent",NULL};
             char *env[]={NULL};
             BASE("execve nonexistent",ENOENT,ENOENT,SYS_execve,"/nonexistent-seccomp-canary",args,env);
             BASE("execveat nonexistent",ENOENT,ENOENT,SYS_execveat,AT_FDCWD,"/nonexistent-seccomp-canary",args,env,0);
+            baseline_compat();
+            pthread_t peer_thread;
+            long main_tid=syscall(SYS_gettid);
+            CHECK(main_tid>0);
+            CHECK(pthread_create(&peer_thread,NULL,tsync_peer,NULL)==0);
+            spin_until(&thread_ready);
+            CHECK(atomic_load_explicit(&thread_tid,memory_order_relaxed)!=main_tid);
+            printf("PRE TSYNC threads=2 main tid=%ld peer tid=%ld\n",main_tid,
+              atomic_load_explicit(&thread_tid,memory_order_relaxed));
             audit_fds(expected);
             install();
+            atomic_store_explicit(&thread_release,1,memory_order_release);
+            spin_until(&thread_done);
+            puts("POST TSYNC two existing threads checked; no postfilter pthread creation (clone intentionally denied)");
             DENY("socket AF_INET",SYS_socket,AF_INET,SOCK_STREAM,0);
             DENY("socket AF_INET6",SYS_socket,AF_INET6,SOCK_STREAM,0);
             DENY("socket AF_UNIX",SYS_socket,AF_UNIX,SOCK_STREAM,0);
@@ -197,6 +266,8 @@ jobs:
             DENY("execveat",SYS_execveat,AT_FDCWD,"/nonexistent-seccomp-canary",args,env,0);
             DENY("x32 ABI socket",0x40000000UL|SYS_socket,AF_INET,SOCK_STREAM,0);
             DENY("reopen proc FD",SYS_openat,AT_FDCWD,"/proc/self/fd/3",O_RDONLY,0);
+            DENY("clone",SYS_clone,0,NULL,NULL,NULL,0);
+            DENY("clone3",SYS_clone3,NULL,0);
             long child=syscall(SYS_fork); CHECK(child>=0);
             if(child==0) {
               DENY("child socket INET",SYS_socket,AF_INET,SOCK_STREAM,0);
@@ -204,6 +275,16 @@ jobs:
               _exit(0);
             }
             int status; CHECK(syscall(SYS_wait4,child,&status,0,NULL)==child && WIFEXITED(status) && WEXITSTATUS(status)==0);
+            long compat=syscall(SYS_fork); CHECK(compat>=0);
+            if(compat==0) {
+              int result=compat_socket();
+              printf("FAIL postfilter i386 int80 socket(AF_INET) returned %d instead of SIGSYS\n",result);
+              _exit(1);
+            }
+            int compat_status;
+            CHECK(syscall(SYS_wait4,compat,&compat_status,0,NULL)==compat);
+            CHECK(WIFSIGNALED(compat_status) && WTERMSIG(compat_status)==SIGSYS);
+            puts("POST i386 int80 child killed by SIGSYS (arch guard)");
             int accepted=(int)syscall(SYS_accept4,3,NULL,NULL,SOCK_CLOEXEC); CHECK(accepted==4);
             int domain=0; socklen_t len=sizeof(domain);
             CHECK(getsockopt(accepted,SOL_SOCKET,SO_DOMAIN,&domain,&len)==0 && domain==AF_UNIX);
@@ -253,11 +334,51 @@ jobs:
             return 0;
           }
           C
-          cc -std=gnu11 -O2 -Wall -Wextra -Werror canary.c -o canary
+          # Separate true ELF32 prefilter probe; no new image is executed after
+          # filter installation, because execve/execveat are denied.
+          if command -v as >/dev/null && command -v ld >/dev/null; then
+            cat > compat32.s <<'ASM'
+          .global _start
+          .text
+          _start:
+            mov $359, %eax
+            mov $2, %ebx
+            mov $1, %ecx
+            xor %edx, %edx
+            int $0x80
+            test %eax, %eax
+            js fail
+            mov %eax, %ebx
+            mov $6, %eax
+            int $0x80
+            test %eax, %eax
+            jne fail
+            xor %ebx, %ebx
+            jmp finish
+          fail:
+            mov $2, %ebx
+          finish:
+            mov $1, %eax
+            int $0x80
+          ASM
+            set +e
+            as --32 compat32.s -o compat32.o && ld -m elf_i386 compat32.o -o compat32 && timeout 5s ./compat32
+            elf32_status=$?
+            set -e
+            printf 'true ELF32 prefilter probe exit=%s (no postfilter exec)\n' "$elf32_status"
+          else
+            elf32_status=127
+            echo 'true ELF32 prefilter probe unavailable (as/ld missing); int80 canary still required'
+          fi
+          cc -std=gnu11 -O2 -Wall -Wextra -Werror -pthread canary.c -o canary
           echo 'compile exit=0'
           set +e
-          ./canary
+          timeout --kill-after=5s 45s ./canary
           status=$?
           set -e
           printf 'canary exit=%s\n' "$status"
+          if [[ "$status" -eq 0 && "$elf32_status" -ne 0 ]]; then
+            echo 'INCONCLUSIVE true ELF32 baseline; int80 arch guard results do not certify a separate 32-bit image'
+            exit 2
+          fi
           exit "$status"

@@ -135,7 +135,15 @@ function openConversationStore({engine,repoRoot,maintenanceLock,schemaVersion=2}
       if(kind==='append'&&!c)fail('CONVERSATION_NOT_FOUND');
       return tickets.issue(principal,kind,record,c);
     }
-    function admit(principal,ticket,input,kind,terminal=null){
+    // A guarded attempt carries the coordinator's process-local cancellation
+    // signal. Authority is checked inside the store's synchronous transaction,
+    // not only in the caller. No asynchronous callback can run between the
+    // final check and the adapter mutation/commit. Legacy direct callers lack
+    // an inference fence; they cannot finish a guarded attempt as unguarded.
+    function checkFence(signal){
+      if(signal!==null&&(!(signal instanceof AbortSignal)||signal.aborted))fail('CONVERSATION_SCOPE_DISABLED');
+    }
+    function admit(principal,ticket,input,kind,terminal=null,fenceSignal=null){
       if(terminal&&schemaVersion!==3)fail('CONVERSATION_SCHEMA_UNSUPPORTED');
       if(kind!=='create'&&kind!=='append')fail('CONVERSATION_REQUEST_INVALID');
       const scope=ownScope(principal);checkBarrier(scope);ensureUsable(scope);
@@ -146,6 +154,7 @@ function openConversationStore({engine,repoRoot,maintenanceLock,schemaVersion=2}
       const result=transact(scope,record=>{
         if(!record)fail('CONVERSATION_NOT_FOUND');
         ready(record);
+        checkFence(fenceSignal);
         const reserved=reserve(record,req,kind,t.createEpoch);
         if(!terminal)return reserved;
         // Neither a PENDING payload nor an active/model slot ever escapes
@@ -154,12 +163,12 @@ function openConversationStore({engine,repoRoot,maintenanceLock,schemaVersion=2}
         const {state,...fields}=terminal;
         const committed=transition(record,{conversationId:r.conversationId,turnId:r.turnId,attemptId:r.attemptId,
           generation:r.generation,conversationGeneration:r.conversationGeneration,...fields},state);
-        if(state==='COMPLETED')committed.result.answer=fields.answer;
-        return committed;
+        return state==='COMPLETED'?{...committed,result:{...committed.result,answer:fields.answer}}:committed;
       },{create:kind==='create'});
       if(terminal)return Object.freeze(result);
       const controller=new AbortController();
-      activeAttempts.set(result.attemptId,{scope:key(scope),conversationId:result.conversationId,controller});
+      activeAttempts.set(result.attemptId,{scope:key(scope),conversationId:result.conversationId,controller,
+        fenceSignal,sessionId:principal.sessionId});
       return Object.freeze({...result,signal:controller.signal});
     }
     function finish(principal,req,state) {
@@ -168,6 +177,12 @@ function openConversationStore({engine,repoRoot,maintenanceLock,schemaVersion=2}
       const result=transact(scope,record=>{
         if(record===null)fail('CONVERSATION_NOT_FOUND');
         ready(record);
+        const active=activeAttempts.get(req.attemptId);
+        if(active?.fenceSignal!==null&&active?.fenceSignal!==undefined){
+          if(active.scope!==key(scope)||active.conversationId!==req.conversationId||active.sessionId!==principal.sessionId)
+            fail('CONVERSATION_TURN_CONFLICT');
+          if(state==='COMPLETED')checkFence(active.fenceSignal);
+        }
         return transition(record,req,state);
       });
       const active=activeAttempts.get(result.attemptId);
@@ -199,8 +214,8 @@ function openConversationStore({engine,repoRoot,maintenanceLock,schemaVersion=2}
     return Object.freeze({
       issueCreate(principal){return issue(principal,'create');},
       issueAppend(principal,id){if(!validId(id))fail('CONVERSATION_REQUEST_INVALID');return issue(principal,'append',id);},
-      createAndReserve(principal,ticket,input){return admit(principal,ticket,input,'create');},
-      appendAndReserve(principal,ticket,input){return admit(principal,ticket,input,'append');},
+      createAndReserve(principal,ticket,input,fenceSignal=null){return admit(principal,ticket,input,'create',null,fenceSignal);},
+      appendAndReserve(principal,ticket,input,fenceSignal=null){return admit(principal,ticket,input,'append',null,fenceSignal);},
       ...(schemaVersion===3?{
         recordLocalNotReady(principal,kind,ticket,input){
           return admit(principal,ticket,input,kind,{state:'FAILED',failureCode:'LOCAL_MODEL_NOT_READY'});

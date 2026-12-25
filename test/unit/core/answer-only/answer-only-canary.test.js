@@ -8,7 +8,7 @@ function allowed(root,f){
  return [repo,path.join(repo,'data'),agent,'/dev/null'].includes(p)||['conversations-v2','.orient-maintenance.lock'].some(n=>p===path.join(agent,n)||p.startsWith(path.join(agent,n)+path.sep));
 }
 const skip=process.platform!=='linux'?'Linux descriptor/core limit proof required':!fs.existsSync(PRLIMIT)?'prlimit unavailable':false;
-for(const engine of ['json','sqlite'])test(engine+' answer-only isolated synthetic loopback canary',{skip},()=>{
+for(const engine of ['json','sqlite'])for(const mode of ['canary','revoked-canary'])test(engine+' answer-only isolated synthetic loopback '+mode,{skip},()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'orient-answer-canary-'));
  try{
   for(const n of ['repo','tmp','home','xdg','logs','dumps'])fs.mkdirSync(path.join(root,n),{mode:0o700});
@@ -16,7 +16,7 @@ for(const engine of ['json','sqlite'])test(engine+' answer-only isolated synthet
   const env={LANG:'C',LC_ALL:'C',TZ:'UTC',ORIENT_TEST_ANSWER_NONCE:nonce,HOME:path.join(root,'home'),TMPDIR:path.join(root,'tmp'),TMP:path.join(root,'tmp'),TEMP:path.join(root,'tmp'),XDG_DATA_HOME:path.join(root,'xdg'),XDG_CACHE_HOME:path.join(root,'xdg'),XDG_CONFIG_HOME:path.join(root,'xdg'),ORIENT_LOG_DIR:path.join(root,'logs'),NODE_OPTIONS:''};
   const child=path.resolve(__dirname,'../../../helpers/answer-only-fixture-child.js');
   const trace=process.env.ORIENT_ANSWER_ONLY_SYSCALL_TRACE==='1';
-  const args=trace?[STRACE,'-ff','-qq','-yy','-s','0','-e','trace=open,openat,openat2,creat,rename,renameat,renameat2,unlink,unlinkat,mkdir,mkdirat,truncate,ftruncate,connect,sendto,sendmsg','-o',path.join(root,'trace.log'),process.execPath,child,root,engine,'canary']:[process.execPath,child,root,engine,'canary'];
+  const args=trace?[STRACE,'-ff','-qq','-yy','-s','0','-e','trace=open,openat,openat2,creat,rename,renameat,renameat2,unlink,unlinkat,mkdir,mkdirat,truncate,ftruncate,connect,sendto,sendmsg','-o',path.join(root,'trace.log'),process.execPath,child,root,engine,mode]:[process.execPath,child,root,engine,mode];
   const r=spawnSync(PRLIMIT,['--core=0:0','--',...args],{cwd:root,env,shell:false,encoding:'utf8',timeout:30000});
   assert.equal(r.error,undefined);assert.equal(r.status,0,r.stderr);assert.equal(r.signal,null);
   for(const n of needles)assert.ok(!r.stdout.includes(n)&&!r.stderr.includes(n),'canary escaped diagnostics');

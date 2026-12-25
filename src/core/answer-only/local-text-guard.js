@@ -88,6 +88,8 @@ function createLocalTextGuard({model,digest,contextTokens,verifyIsolation,port=1
     assertSignal(signal);
     try {if(verifyIsolation()!==true)throw unavailable();}
     catch {throw unavailable();}
+    // The trusted isolation check itself may synchronously revoke authority.
+    assertSignal(signal);
   }
   async function verify(signal) {
     isolation(signal);

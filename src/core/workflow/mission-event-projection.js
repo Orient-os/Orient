@@ -1,6 +1,7 @@
 const AppError = require('../errors/AppError');
 const WorkflowDefinition = require('./workflow-definition');
 const WorkflowInstance = require('./workflow-instance');
+const { sanitizeWorkflowStepError } = require('../security/event-data-policy');
 
 const EVENT_TYPES = Object.freeze({
   CREATED: 'workflow.created',
@@ -159,10 +160,15 @@ class MissionEventProjection {
         instance.markStepCompleted(data.stepId, data.result, this.clock);
         if (data.executionId) instance.metadata = { ...instance.metadata, executionId: data.executionId };
         break;
-      case EVENT_TYPES.STEP_FAILED:
-        instance.markStepFailed(data.stepId, data.error || new Error('Workflow step failed'), this.clock);
+      case EVENT_TYPES.STEP_FAILED: {
+        const error = sanitizeWorkflowStepError(data.error) || {
+          code: 'WORKFLOW_STEP_FAILED',
+          message: '[redacted]'
+        };
+        instance.markStepFailed(data.stepId, error, this.clock);
         instance.metadata = { ...instance.metadata, failedStepId: data.stepId };
         break;
+      }
       case EVENT_TYPES.STEP_RETRY:
         instance.resetStepForRetry(data.stepId);
         if (data.retry && typeof data.retry === 'object') instance.retry = structuredClone(data.retry);

@@ -3,6 +3,7 @@
 const {randomBytes,createHmac,timingSafeEqual}=require('node:crypto');
 const {createPersistencePrincipal}=require('../../../core/security/persistence-principal');
 const {validateLocalRuntimeRequest}=require('../browser-runtime-origin-policy');
+const {isUserChatLifecycle}=require('../../../core/answer-only/user-chat-lifecycle');
 
 const MAX_BODY_BYTES=4096,MAX_TURN_BODY_BYTES=32768,BODY_TIMEOUT_MS=5000;
 const TOKEN=/^[A-Za-z0-9_-]{43}$/;
@@ -88,8 +89,9 @@ function utf8Body(req,maxBytes){
 // resolver and the server-configured tenant are used. The mutation guard
 // validates bounded bodies before the caller validates the operation and
 // rechecks the current session; the caller closes rejected connections.
-function createUserAnswerSessionGuard({userSessionResolver,tenantId}={}){
+function createUserAnswerSessionGuard({userSessionResolver,tenantId,lifecycle=null}={}){
   if(typeof userSessionResolver!=='function'||typeof tenantId!=='string')throw new TypeError('USER_CHAT_CONFIG_INVALID');
+  if(lifecycle!==null&&!isUserChatLifecycle(lifecycle))throw new TypeError('USER_CHAT_CONFIG_INVALID');
   const tagKey=randomBytes(32);
   function authenticate(req){
     if(!localOrigin(req,false))return deny(403,'USER_ORIGIN_REJECTED','csrf_rejected');
@@ -101,8 +103,9 @@ function createUserAnswerSessionGuard({userSessionResolver,tenantId}={}){
       const principal=createPersistencePrincipal({tenantId,userId:s.userId,sessionId:s.sessionId,role:'user'});
       if(!principal.tenantId.isWellFormed()||!principal.userId.isWellFormed()||!principal.sessionId.isWellFormed())
         return deny(401,'USER_AUTH_REQUIRED','unauthenticated');
+      if(lifecycle&&!lifecycle.canAuthenticate(principal,s.expiresAt))return deny(401,'USER_AUTH_REQUIRED','unauthenticated');
       const sessionTag=createHmac('sha256',tagKey).update(JSON.stringify([principal.tenantId,principal.userId,principal.sessionId])).digest('hex');
-      return Object.freeze({ok:true,principal,sessionTag,csrfToken,authenticationOutcome:'authenticated'});
+      return Object.freeze({ok:true,principal,sessionTag,csrfToken,expiresAt:s.expiresAt,authenticationOutcome:'authenticated'});
     }catch{return deny(401,'USER_AUTH_REQUIRED','unauthenticated');}
   }
   function verifyMutationIdentity(req){
@@ -171,10 +174,11 @@ function createUserAnswerSessionRoute(options){
 }
 function createUserAnswerRoutes(options){
   const guard=createUserAnswerSessionGuard(options);
+  if(typeof options.storeAccess==='function'&&!isUserChatLifecycle(options.lifecycle))throw new TypeError('USER_CHAT_CONFIG_INVALID');
   return Object.freeze({
     session:sessionRoute(guard),
     turn:typeof options.storeAccess==='function'
-      ? require('./user-answer-turn.routes').createUserAnswerTurnRoute({guard,storeAccess:options.storeAccess,maxTurnBytes:MAX_TURN_BODY_BYTES,initProof:guard.initProof})
+      ? require('./user-answer-turn.routes').createUserAnswerTurnRoute({guard,storeAccess:options.storeAccess,maxTurnBytes:MAX_TURN_BODY_BYTES,initProof:guard.initProof,lifecycle:options.lifecycle})
       : null
   });
 }

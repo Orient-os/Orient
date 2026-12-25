@@ -2,6 +2,7 @@
 const {INPUT_LIMIT,ANSWER_LIMIT,validId,isContractError}=require('../../../core/conversations/conversation-aggregate');
 const {parseCommand,exact}=require('./user-answer-commands');
 const {createDeterministicAnswerCoordinator}=require('../../../core/answer-only/deterministic-coordinator');
+const {isChatLeaseCurrent}=require('../../../core/answer-only/user-chat-lifecycle');
 const BASE='/api/v1/user/chat';
 const LOOKUP=/^\/api\/v1\/user\/chat\/conversations\/([^/]+)\/requests\/([^/]+)$/;
 const mutations=new Map([[BASE+'/initialize','initialize'],[BASE+'/tickets','ticket'],[BASE+'/turns','turn'],[BASE+'/turns/cancel','cancel']]);
@@ -33,7 +34,7 @@ function failure(error,operation){
     return result(503,'ANSWER_RECEIPT_UNKNOWN',{state:'INDETERMINATE'});
   return result(status,code,{},'authenticated',status===429?{retryAfter:1}:{});
 }
-function createUserAnswerTurnRoute({guard,storeAccess,maxTurnBytes,initProof}){
+function createUserAnswerTurnRoute({guard,storeAccess,maxTurnBytes,initProof,lifecycle}){
   // One lazy coordinator bound to the same lifetime-owned store. No
   // provider, readiness option, transport or caller-injected guard exists.
   let coordinator,coordinatorStore;
@@ -42,7 +43,7 @@ function createUserAnswerTurnRoute({guard,storeAccess,maxTurnBytes,initProof}){
     if(coordinatorStore!==store)throw new Error('CONVERSATION_STORAGE_UNAVAILABLE');
     return coordinator;
   };
-  return async function handle(req,pathname){
+  return async function handle(req,pathname,context){
     const operation=mutations.get(pathname);
     const lookup=LOOKUP.exec(pathname);
     // Malformed / invented namespaces never reach a store or authenticate.
@@ -68,11 +69,16 @@ function createUserAnswerTurnRoute({guard,storeAccess,maxTurnBytes,initProof}){
       if(authenticated.sessionTag!==verified.sessionTag)return result(401,'USER_AUTH_REQUIRED',{},'unauthenticated');
     }
     const p=authenticated.principal;
+    const lease=lifecycle.acquire(p,authenticated.expiresAt,context.signal,context.transport);
+    if(!lease)return result(401,'USER_AUTH_REQUIRED',{},'unauthenticated');
+    context.lease=lease;
     const checkCurrent=()=>{
+      if(!isChatLeaseCurrent(lease,p))return result(401,'USER_AUTH_REQUIRED',{},'unauthenticated');
       const current=lookup?guard.authenticate(req):guard.verifyMutationIdentity(req);
       if(!current.ok)return current;
-      return current.sessionTag===authenticated.sessionTag?null:result(401,'USER_AUTH_REQUIRED',{},'unauthenticated');
+      return current.sessionTag===authenticated.sessionTag&&isChatLeaseCurrent(lease,p)?null:result(401,'USER_AUTH_REQUIRED',{},'unauthenticated');
     };
+    context.check=checkCurrent;
     const currentReceipt=response=>checkCurrent()??response;
     try{
       if(operation!=='initialize'&&!initProof.verify(authenticated,req))
@@ -100,7 +106,7 @@ function createUserAnswerTurnRoute({guard,storeAccess,maxTurnBytes,initProof}){
         const cancelled=store.cancelTicket(p,body.kind,body.ticket);
         return currentReceipt(result(200,'USER_CHAT_TICKET_CANCELLED',{conversationId:cancelled.conversationId,requestId:cancelled.requestId}));
       }
-      const saved=coordinatorFor(store).submit(p,body);
+      const saved=coordinatorFor(store).submit(p,body,lease);
       const completed=saved.state==='COMPLETED'&&saved.failureCode===null&&
         typeof saved.answer==='string'&&saved.answer.trim()&&saved.answer.isWellFormed()&&saved.answer.length<=ANSWER_LIMIT;
       const notReady=saved.state==='FAILED'&&saved.failureCode==='LOCAL_MODEL_NOT_READY'&&!Object.hasOwn(saved,'answer');

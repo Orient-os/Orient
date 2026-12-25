@@ -143,7 +143,11 @@ function openConversationStore({engine,repoRoot,maintenanceLock,schemaVersion=2}
     function checkFence(signal){
       if(signal!==null&&(!(signal instanceof AbortSignal)||signal.aborted))fail('CONVERSATION_SCOPE_DISABLED');
     }
-    function admit(principal,ticket,input,kind,terminal=null,fenceSignal=null){
+    function checkChatLease(lease,principal){
+      if(lease!==null&&!require('../../../core/answer-only/user-chat-lifecycle').isChatLeaseCurrent(lease,principal))
+        fail('CONVERSATION_SCOPE_DISABLED');
+    }
+    function admit(principal,ticket,input,kind,terminal=null,fenceSignal=null,chatLease=null){
       if(terminal&&schemaVersion!==3)fail('CONVERSATION_SCHEMA_UNSUPPORTED');
       if(kind!=='create'&&kind!=='append')fail('CONVERSATION_REQUEST_INVALID');
       const scope=ownScope(principal);checkBarrier(scope);ensureUsable(scope);
@@ -154,13 +158,14 @@ function openConversationStore({engine,repoRoot,maintenanceLock,schemaVersion=2}
       const result=transact(scope,record=>{
         if(!record)fail('CONVERSATION_NOT_FOUND');
         ready(record);
-        checkFence(fenceSignal);
+        checkFence(fenceSignal);checkChatLease(chatLease,principal);
         const reserved=reserve(record,req,kind,t.createEpoch);
         if(!terminal)return reserved;
         // Neither a PENDING payload nor an active/model slot ever escapes
         // this transaction. Only its terminal record is serialized.
         const r=reserved.result;
         const {state,...fields}=terminal;
+        checkChatLease(chatLease,principal);
         const committed=transition(record,{conversationId:r.conversationId,turnId:r.turnId,attemptId:r.attemptId,
           generation:r.generation,conversationGeneration:r.conversationGeneration,...fields},state);
         return state==='COMPLETED'?{...committed,result:{...committed.result,answer:fields.answer}}:committed;
@@ -168,7 +173,7 @@ function openConversationStore({engine,repoRoot,maintenanceLock,schemaVersion=2}
       if(terminal)return Object.freeze(result);
       const controller=new AbortController();
       activeAttempts.set(result.attemptId,{scope:key(scope),conversationId:result.conversationId,controller,
-        fenceSignal,sessionId:principal.sessionId});
+        fenceSignal,chatLease,sessionId:principal.sessionId});
       return Object.freeze({...result,signal:controller.signal});
     }
     function finish(principal,req,state) {
@@ -178,10 +183,10 @@ function openConversationStore({engine,repoRoot,maintenanceLock,schemaVersion=2}
         if(record===null)fail('CONVERSATION_NOT_FOUND');
         ready(record);
         const active=activeAttempts.get(req.attemptId);
-        if(active?.fenceSignal!==null&&active?.fenceSignal!==undefined){
+        if(active&&(active.fenceSignal!==null||active.chatLease!==null)){
           if(active.scope!==key(scope)||active.conversationId!==req.conversationId||active.sessionId!==principal.sessionId)
             fail('CONVERSATION_TURN_CONFLICT');
-          if(state==='COMPLETED')checkFence(active.fenceSignal);
+          if(state==='COMPLETED'){checkFence(active.fenceSignal);checkChatLease(active.chatLease,principal);}
         }
         return transition(record,req,state);
       });
@@ -214,19 +219,19 @@ function openConversationStore({engine,repoRoot,maintenanceLock,schemaVersion=2}
     return Object.freeze({
       issueCreate(principal){return issue(principal,'create');},
       issueAppend(principal,id){if(!validId(id))fail('CONVERSATION_REQUEST_INVALID');return issue(principal,'append',id);},
-      createAndReserve(principal,ticket,input,fenceSignal=null){return admit(principal,ticket,input,'create',null,fenceSignal);},
-      appendAndReserve(principal,ticket,input,fenceSignal=null){return admit(principal,ticket,input,'append',null,fenceSignal);},
+      createAndReserve(principal,ticket,input,fenceSignal=null,chatLease=null){return admit(principal,ticket,input,'create',null,fenceSignal,chatLease);},
+      appendAndReserve(principal,ticket,input,fenceSignal=null,chatLease=null){return admit(principal,ticket,input,'append',null,fenceSignal,chatLease);},
       ...(schemaVersion===3?{
-        recordLocalNotReady(principal,kind,ticket,input){
-          return admit(principal,ticket,input,kind,{state:'FAILED',failureCode:'LOCAL_MODEL_NOT_READY'});
+        recordLocalNotReady(principal,kind,ticket,input,chatLease=null){
+          return admit(principal,ticket,input,kind,{state:'FAILED',failureCode:'LOCAL_MODEL_NOT_READY'},null,chatLease);
         },
-        recordLocalStaticReply(principal,kind,ticket,input,disposition){
+        recordLocalStaticReply(principal,kind,ticket,input,disposition,chatLease=null){
           // Accept only the closed deterministic contract, never arbitrary
           // answer strings supplied under the name of a static reply.
           const {classifyText,validateDisposition,staticReply}=require('../../../core/answer-only/classifier-contract');
           if(!['ACTION','UNSUPPORTED_ACTION','CLARIFY'].includes(disposition)||validateDisposition(classifyText(input))!==disposition)
             fail('CONVERSATION_REQUEST_INVALID');
-          return admit(principal,ticket,input,kind,{state:'COMPLETED',answer:staticReply(disposition,input)});
+          return admit(principal,ticket,input,kind,{state:'COMPLETED',answer:staticReply(disposition,input)},null,chatLease);
         },
         cancelTicket(principal,kind,ticket){
           const scope=ownScope(principal);checkBarrier(scope);ensureUsable(scope);

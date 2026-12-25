@@ -4,6 +4,7 @@ const {assertPersistencePrincipal}=require('../security/persistence-principal');
 const {INPUT_LIMIT,ANSWER_LIMIT}=require('../conversations/conversation-aggregate');
 const {parseDisposition,staticReply,CLASSIFIER_SYSTEM,ANSWER_SYSTEM}=require('./classifier-contract');
 const {assertLocalTextGuard}=require('./local-text-guard');
+const {isChatLeaseCurrent}=require('./user-chat-lifecycle');
 const CLASSIFY_MS=10000, ANSWER_MS=45000, TOTAL_MS=60000, COMMIT_MS=5000;
 const codeError=code=>Object.assign(new Error(code),{code});
 const result=(code,extra={})=>Object.freeze({code,...extra});
@@ -54,6 +55,7 @@ function createAnswerOnlyCoordinator({store,guard}={}) {
     if(!slot.controller.signal.aborted){slot.reason=code;slot.controller.abort();}
   }
   function check(slot,deadline){
+    if(slot.chatLease&&!isChatLeaseCurrent(slot.chatLease,slot.principal))stop(slot,'ANSWER_CANCELLED');
     if(performance.now()>=deadline)stop(slot,'ANSWER_TIMEOUT');
     if(slot.controller.signal.aborted)throw codeError(slot.reason||'ANSWER_FAILED');
   }
@@ -79,37 +81,38 @@ function createAnswerOnlyCoordinator({store,guard}={}) {
       check(slot,deadline);return value;
     }finally{clearTimeout(timer);signal.removeEventListener('abort',onAbort);}
   }
-  async function submit(principal,req,callerSignal) {
+  async function submit(principal,req,callerSignal,chatLease=null) {
     let key;
     try{key=scope(principal);}catch{return result('ANSWER_UNAVAILABLE');}
     if(stopping||!validRequest(req)||(callerSignal!==undefined&&!(callerSignal instanceof AbortSignal)))return result('ANSWER_UNAVAILABLE');
-    if(callerSignal?.aborted)return result('ANSWER_CANCELLED',{state:'CANCELLED'});
+    if(callerSignal?.aborted||(chatLease!==null&&!isChatLeaseCurrent(chatLease,principal)))return result('ANSWER_CANCELLED',{state:'CANCELLED'});
     if(stalled(slots.get(key)))return restartRequired({});
     if(slots.has(key)||slots.size>=2)return result('ANSWER_BUSY',{retryAfterSeconds:1,restartRequired:[...slots.values()].some(stalled)});
     // Snapshot before awaiting; never retain untrusted request object.
     const {kind,ticket,input}=req;
     const start=performance.now(), classifyDeadline=start+CLASSIFY_MS,
       answerDeadline=start+CLASSIFY_MS+ANSWER_MS,totalDeadline=start+TOTAL_MS;
-    const slot={controller:new AbortController(),reason:null,outstanding:0,finished:false,uncertain:false};
+    const slot={controller:new AbortController(),reason:null,outstanding:0,finished:false,uncertain:false,principal,chatLease};
     slots.set(key,slot);
     const fromCaller=()=>stop(slot,'ANSWER_CANCELLED');
     const fromStore=()=>stop(slot,'ANSWER_CANCELLED');
     callerSignal?.addEventListener('abort',fromCaller,{once:true});
-    if(callerSignal?.aborted)fromCaller();
+    chatLease?.signal.addEventListener('abort',fromCaller,{once:true});
+    if(callerSignal?.aborted||chatLease?.signal.aborted)fromCaller();
     let r,commitStarted=false;
     try {
-      await phase(key,slot,classifyDeadline,signal=>guard.verify(signal));
+      await phase(key,slot,classifyDeadline,signal=>guard.verify(signal,chatLease));
       check(slot,classifyDeadline);
-      r=kind==='create'?store.createAndReserve(principal,ticket,input,slot.controller.signal):
-        store.appendAndReserve(principal,ticket,input,slot.controller.signal);
+      r=kind==='create'?store.createAndReserve(principal,ticket,input,slot.controller.signal,chatLease):
+        store.appendAndReserve(principal,ticket,input,slot.controller.signal,chatLease);
       if(r.reserved!==true||r.state!=='PENDING'||!(r.signal instanceof AbortSignal))throw codeError('ANSWER_UNAVAILABLE');
       r.signal.addEventListener('abort',fromStore,{once:true});if(r.signal.aborted)fromStore();
       check(slot,classifyDeadline);
       const messages=history(store,principal,r,input);
-      const classification=await phase(key,slot,classifyDeadline,signal=>guard.complete('classify',[{role:'system',content:CLASSIFIER_SYSTEM},...messages],signal));
+      const classification=await phase(key,slot,classifyDeadline,signal=>guard.complete('classify',[{role:'system',content:CLASSIFIER_SYSTEM},...messages],signal,chatLease));
       const disposition=parseDisposition(classification);
       const answer=disposition==='ANSWER_ONLY'?
-        await phase(key,slot,Math.min(answerDeadline,performance.now()+ANSWER_MS),signal=>guard.complete('answer',[{role:'system',content:ANSWER_SYSTEM},...messages],signal)):
+        await phase(key,slot,Math.min(answerDeadline,performance.now()+ANSWER_MS),signal=>guard.complete('answer',[{role:'system',content:ANSWER_SYSTEM},...messages],signal,chatLease)):
         staticReply(disposition,input);
       if(typeof answer!=='string'||!answer.trim()||!answer.isWellFormed()||answer.length>ANSWER_LIMIT)throw codeError('ANSWER_FAILED');
       const commitDeadline=Math.min(totalDeadline,performance.now()+COMMIT_MS);
@@ -119,10 +122,11 @@ function createAnswerOnlyCoordinator({store,guard}={}) {
       if(saved.state!=='COMPLETED'||saved.turnId!==r.turnId||saved.requestId!==r.requestId)throw codeError('ANSWER_FAILED');
       // A synchronous commit cannot be interrupted. A late durable receipt
       // is deliberately not reported as failure or retried; lookup resolves it.
-      if(performance.now()>=commitDeadline||slot.controller.signal.aborted)
+      if(performance.now()>=commitDeadline||slot.controller.signal.aborted||(chatLease&&!isChatLeaseCurrent(chatLease,principal)))
         return result('ANSWER_RECEIPT_UNKNOWN',{state:'INDETERMINATE',...publicKey(r)});
       return result('ANSWER_COMPLETED',{state:'COMPLETED',...publicKey(r),answer});
     }catch(e){
+      if(chatLease&&!isChatLeaseCurrent(chatLease,principal))stop(slot,'ANSWER_CANCELLED');
       const raw=slot.reason||e?.code;
       const code=raw==='ANSWER_CANCELLED'?'ANSWER_CANCELLED':raw==='ANSWER_TIMEOUT'?'ANSWER_TIMEOUT':
         raw==='ANSWER_FAILED'||raw==='ANSWER_PROVIDER_STOP_UNKNOWN'?'ANSWER_FAILED':'ANSWER_UNAVAILABLE';
@@ -145,7 +149,7 @@ function createAnswerOnlyCoordinator({store,guard}={}) {
       }
     }finally{
       r?.signal?.removeEventListener('abort',fromStore);
-      callerSignal?.removeEventListener('abort',fromCaller);slot.finished=true;release(key,slot);
+      callerSignal?.removeEventListener('abort',fromCaller);chatLease?.signal.removeEventListener('abort',fromCaller);slot.finished=true;release(key,slot);
     }
   }
   return Object.freeze({

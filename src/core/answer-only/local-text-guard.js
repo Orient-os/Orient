@@ -2,6 +2,7 @@
 
 const http = require('node:http');
 const { FORMAT } = require('./classifier-contract');
+const {isChatLeaseCurrent}=require('./user-chat-lifecycle');
 const issuedGuards = new WeakSet();
 const MAX_BODY_BYTES = 512 * 1024;
 const MODEL = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/;
@@ -84,31 +85,33 @@ function createLocalTextGuard({model,digest,contextTokens,verifyIsolation,port=1
      contextTokens<4096||contextTokens>131072||typeof verifyIsolation!=='function'||
      !transport||typeof transport.tags!=='function'||typeof transport.chat!=='function') throw unavailable();
   const tags=transport.tags.bind(transport), chat=transport.chat.bind(transport);
-  function isolation(signal) {
+  function isolation(signal,lease) {
     assertSignal(signal);
+    if(lease!==null&&!isChatLeaseCurrent(lease))throw unavailable();
     try {if(verifyIsolation()!==true)throw unavailable();}
     catch {throw unavailable();}
     // The trusted isolation check itself may synchronously revoke authority.
     assertSignal(signal);
+    if(lease!==null&&!isChatLeaseCurrent(lease))throw unavailable();
   }
-  async function verify(signal) {
-    isolation(signal);
+  async function verify(signal,lease=null) {
+    isolation(signal,lease);
     let value;
     try {value=await tags(signal);}catch{throw unavailable();}
-    isolation(signal);
+    isolation(signal,lease);
     const models=value?.models;
     if(!Array.isArray(models)||models.length>4096)throw unavailable();
     const matches=models.filter(x=>x?.name===model||x?.model===model);
     if(matches.length!==1||matches[0].name!==model||matches[0].model!==model||matches[0].digest!==digest)throw unavailable();
   }
-  async function complete(phase,messages,signal) {
+  async function complete(phase,messages,signal,lease=null) {
     if(phase!=='classify'&&phase!=='answer')throw unavailable();
     const input=exactMessages(messages),predict=phase==='classify'?64:2048;
     // Conservative byte budget plus template overhead. Effective tokenizer
     // and context capacity still need verified model-specific acceptance;
     // never truncate supplied history to fit.
     if(Buffer.byteLength(JSON.stringify(input),'utf8')+256+64*input.length+predict>contextTokens)throw unavailable();
-    await verify(signal);isolation(signal);
+    await verify(signal,lease);isolation(signal,lease);
     const body={model,messages:input,stream:false,options:{num_ctx:contextTokens,num_predict:predict}};
     if(phase==='classify')body.format=FORMAT;
     let response;

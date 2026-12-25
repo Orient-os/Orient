@@ -167,6 +167,7 @@ const answerOnlySessionEnabled=config.answerOnlyEnabled===true && process.platfo
 // The store is opened once, only by an explicitly authenticated initialize
 // operation. GETs and flag-off boot must never create or recover history.
 let userConversationStore=null, userChatStopping=false;
+const userChatLifecycle=answerOnlySessionEnabled?require('./src/core/answer-only/user-chat-lifecycle').createUserChatLifecycle({tenantId:config.defaultTenantId}):null;
 function accessUserConversationStore(initialize=false) {
   if(!answerOnlySessionEnabled||userChatStopping)return null;
   if(!userConversationStore&&initialize){
@@ -270,6 +271,7 @@ const ownerIdentityService = new OwnerIdentityService({
 const ownerAuthService = new OwnerIdentityRuntimeAdapter({ identity: ownerIdentityService });
 const website = createOwnerServer({
   earlyUserSessionRevocation: answerOnlySessionEnabled,
+  userChatLifecycle,
   onUserPairingRevoked: userId => revokePairedAccount('user', userId),
   dataDir: websiteDataDir,
   identity: ownerAuthService,
@@ -616,6 +618,7 @@ const server =
     callerScopedTaskReads: ['json', 'sqlite'].includes(config.persistenceMode),
     answerOnlySessionEnabled,
     userAnswerStoreAccess: answerOnlySessionEnabled ? accessUserConversationStore : null,
+    userChatLifecycle,
     tenantId: config.defaultTenantId,
     ownerId: 'owner',
     unsandboxedExecution
@@ -731,6 +734,7 @@ const createProductionShutdownStages =
 
 function shutdown(signal) {
   userChatStopping=true;
+  userChatLifecycle?.stopAll();
   logger.info(
     'Server shutting down',
     { signal }

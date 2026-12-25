@@ -50,6 +50,7 @@ async function exercise(){
   assert.equal((await get('/user/chat/session',a)).status,200);
   assert.equal(fs.existsSync(folder),false);
   assert.equal(require.cache[require.resolve('./src/infrastructure/persistence/conversations/conversation-store')],undefined);
+  assert.equal(Object.keys(require.cache).some(x=>x.endsWith('/core/answer-only/user-chat-lifecycle.js')),false);
   assert.equal(daemonConnections,0);await new Promise(resolve=>daemon.close(resolve));
   process.kill(process.pid,'SIGTERM');return;
  }

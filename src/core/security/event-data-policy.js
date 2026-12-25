@@ -221,6 +221,27 @@ function sanitizeWorkflowStepError(error) {
   return { code: safeFailureCode(error.code, 'WORKFLOW_STEP_FAILED'), message: '[redacted]' };
 }
 
+function sanitizeWorkflowSnapshotErrors(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object') return snapshot;
+  let output = snapshot;
+  if (snapshot.steps && typeof snapshot.steps === 'object') {
+    const steps = {};
+    for (const [id, step] of Object.entries(snapshot.steps)) {
+      steps[id] = step && typeof step === 'object' && step.error
+        ? { ...step, error: sanitizeWorkflowStepError(step.error) }
+        : step;
+    }
+    output = { ...output, steps };
+  }
+  if (snapshot.retry && typeof snapshot.retry === 'object' && snapshot.retry.lastError) {
+    output = { ...output, retry: { ...snapshot.retry, lastError: sanitizeWorkflowStepError(snapshot.retry.lastError) } };
+  }
+  if (snapshot.compensation && typeof snapshot.compensation === 'object' && snapshot.compensation.lastError) {
+    output = { ...output, compensation: { ...snapshot.compensation, lastError: sanitizeWorkflowStepError(snapshot.compensation.lastError) } };
+  }
+  return output;
+}
+
 function applyEventDataPolicy(type, data = {}) {
   if (typeof type !== 'string' || !Object.prototype.hasOwnProperty.call(EVENT_FIELDS, type)) {
     throw policyError('EVENT_TYPE_UNSUPPORTED', 'Event type is not covered by the event data policy');
@@ -292,5 +313,6 @@ function sanitizeLoggerMeta(meta = {}) {
 module.exports = Object.freeze({
   applyEventDataPolicy,
   sanitizeWorkflowStepError,
+  sanitizeWorkflowSnapshotErrors,
   sanitizeLoggerMeta
 });

@@ -669,3 +669,25 @@ test('SQLite owner export/restore excludes separate conversation DB and leaves t
   assert.equal(fs.existsSync(path.join(source.outputDirectory,'wrong-source.orient')),false);
   assert.deepEqual(sourceChat.snapshot(),beforeSource);
 });
+
+test('SQLite owner export and restore exclude actual v3 conversation database and sidecars',t=>{
+  if(process.platform!=='linux')return t.skip('native Linux conversation storage');
+  const {seedConversationV3,assertNoCanary}=require('../../../helpers/conversation-backup-fixture');
+  const source=createSourceFixture(t),target=createTargetFixture(t,'v3-chat-exclusion');
+  const sourceChat=seedConversationV3(source.repoRoot,'sqlite',TENANT);
+  const targetChat=seedConversationV3(target.repoRoot,'sqlite',TENANT);
+  for(const chat of [sourceChat,targetChat])for(const suffix of ['-wal','-shm','-journal']){
+    fs.writeFileSync(path.join(chat.root,'conversations.sqlite'+suffix),chat.input,{mode:0o600,flag:'wx'});
+  }
+  const beforeSource=sourceChat.snapshot(),beforeTarget=targetChat.snapshot();
+  const archive=exportSqliteArchive(source,'v3-conversation-excluded.orient').destination;
+  assert.equal(parseArchive(archive,TENANT).payloads.size,4);
+  const res=restoreArchive({...sqliteRestoreContext(target),archivePath:archive,password:target.password});
+  assert.equal(res.ok,true);assert.deepEqual(sourceChat.snapshot(),beforeSource);assert.deepEqual(targetChat.snapshot(),beforeTarget);
+  const canaries=[sourceChat.input,targetChat.input];
+  assertNoCanary(assert,source.root,canaries,[sourceChat.root]);
+  assertNoCanary(assert,target.root,canaries,[targetChat.root]);
+  assert.throws(()=>makeArchive({repoRoot:source.repoRoot,ownerDataRoot:source.ownerDataRoot,tenantId:TENANT,
+    appVersion:'test',destination:path.join(source.outputDirectory,'wrong-v3-source.orient'),
+    storageEngine:'sqlite',databaseFile:path.join(sourceChat.root,'conversations.sqlite')}));
+});

@@ -42,3 +42,22 @@ function assertNoCanary(assert,root,canaries,excludedRoots=[]){
   }
 }
 module.exports={seedConversation,assertNoCanary};
+
+// Kept separate from the legacy-root refusal fixture: v3 must not open
+// beside a v1/v2 root. The actual not-ready turn is the v3 canary.
+function seedConversationV3(repoRoot,engine,tenantId){
+  const root=path.join(repoRoot,'data','agent','conversations-v3');
+  const lock=acquireMaintenanceLock({repoRoot});let store;
+  const input='DATA_V3_CANARY_'+randomUUID();
+  try{
+    store=openConversationStore({repoRoot,engine,maintenanceLock:lock,schemaVersion:3});
+    const p=createPersistencePrincipal({tenantId,userId:'synthetic-v3',role:'user',sessionId:randomUUID()});
+    const ticket=store.issueCreate(p);
+    const result=store.recordLocalNotReady(p,'create',ticket.ticket,input);
+    if(result.state!=='FAILED'||result.failureCode!=='LOCAL_MODEL_NOT_READY')throw new Error('V3 fixture did not commit');
+  }finally{store?.close();lock.release();}
+  const snapshot=()=>Object.fromEntries(fs.readdirSync(root).sort().map(name=>
+    [name,createHash('sha256').update(fs.readFileSync(path.join(root,name))).digest('hex')]));
+  return {root,input,snapshot};
+}
+module.exports.seedConversationV3=seedConversationV3;

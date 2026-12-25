@@ -109,12 +109,12 @@ function projectOwnerMetrics(snapshot) {
  return{apiVersion:1,generatedAt,windows,summary};
 }
 
-function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAudit = null, activityAudit = null, ownerAuth = null, ownerMetrics = null, ownerProfile = null, providerRoutes = null, ownerChatStore = null, ownerChatHistoryResolver = null, websiteHandler = null, userSessionResolver = null, callerScopedTaskReads = false, answerOnlySessionEnabled = false, browserRuntimeGateway = null, browserRuntimeVersion = 'unknown', unsandboxedExecution = false, tenantId = 'local', ownerId = 'owner' }) {
+function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAudit = null, activityAudit = null, ownerAuth = null, ownerMetrics = null, ownerProfile = null, providerRoutes = null, ownerChatStore = null, ownerChatHistoryResolver = null, websiteHandler = null, userSessionResolver = null, callerScopedTaskReads = false, answerOnlySessionEnabled = false, userAnswerStoreAccess = null, browserRuntimeGateway = null, browserRuntimeVersion = 'unknown', unsandboxedExecution = false, tenantId = 'local', ownerId = 'owner' }) {
   // The new family has no handler at all when disabled. The negative
   // namespace gate prevents fallthrough into existing owner/generic routes.
-  const answerSessionRoute=answerOnlySessionEnabled===true&&ownerAuth?.enabled===true&&
+  const answerRoutes=answerOnlySessionEnabled===true&&ownerAuth?.enabled===true&&
     typeof userSessionResolver==='function'
-    ? require('./routes/user-answer-session.routes').createUserAnswerSessionRoute({userSessionResolver,tenantId})
+    ? require('./routes/user-answer-session.routes').createUserAnswerRoutes({userSessionResolver,tenantId,storeAccess:userAnswerStoreAccess})
     : null;
   // A non-authorizing, process-local binding prevents an already-open chat tab
   // from reading tasks using a replacement account's cookie.
@@ -183,15 +183,23 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
 
     try {
       if(answerChatNamespace){
-        if(!answerSessionRoute||requestUrl.pathname!=='/api/v1/user/chat/session'){
+        if(!answerRoutes){
           sendJson(res,404,{code:'USER_CHAT_UNAVAILABLE'});return;
         }
-        if(req.method!=='GET'){
-          sendJson(res,405,{code:'METHOD_NOT_ALLOWED'},{Allow:'GET'});return;
+        if(requestUrl.pathname==='/api/v1/user/chat/session'){
+          if(req.method!=='GET'){
+            sendJson(res,405,{code:'METHOD_NOT_ALLOWED'},{Allow:'GET'});return;
+          }
+          const result=answerRoutes.session(req);
+          authenticationOutcome=result.authenticationOutcome;
+          sendJson(res,result.status,result.ok?result.payload:{code:result.code});return;
         }
-        const result=answerSessionRoute(req);
+        const result=answerRoutes.turn?await answerRoutes.turn(req,requestUrl.pathname):null;
+        if(!result){sendJson(res,404,{code:'USER_CHAT_UNAVAILABLE'});return;}
         authenticationOutcome=result.authenticationOutcome;
-        sendJson(res,result.status,result.ok?result.payload:{code:result.code});
+        sendJson(res,result.status,result.payload??{code:result.code},{
+          ...(result.close?{Connection:'close'}:{}),...(result.allow?{Allow:result.allow}:{}),
+          ...(result.retryAfter?{'Retry-After':String(result.retryAfter)}:{})});
         return;
       }
       const requestCookies = parseCookies(req.headers.cookie);

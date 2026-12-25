@@ -1,5 +1,7 @@
 # 2C-01A — ordinary-user session ingress only (not activated)
 
+Historical scope of 2C-01A; see [2C-01B](USER-CHAT-2C-01B.md) for the later, separately reviewed inert turn contract.
+
 This is a narrow authentication/bootstrap slice, not a chat or model
 feature. ORIENT_ANSWER_ONLY_ENABLED defaults to literal 0. The app supplies
 one composition option only if it is 1, native Linux and JSON/SQLite.

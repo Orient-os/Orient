@@ -163,6 +163,18 @@ const { resolveOwnerDataRoot } = require('./src/core/config/owner-data-root');
 const { acquireMaintenanceLock } = require('./src/infrastructure/backup/maintenance-lock');
 const websiteDataDir = resolveOwnerDataRoot({ repoRoot: __dirname });
 const maintenanceLock = acquireMaintenanceLock({ repoRoot: __dirname, kind: 'runtime' });
+const answerOnlySessionEnabled=config.answerOnlyEnabled===true && process.platform==='linux' && ['json','sqlite'].includes(config.persistenceMode);
+// The store is opened once, only by an explicitly authenticated initialize
+// operation. GETs and flag-off boot must never create or recover history.
+let userConversationStore=null, userChatStopping=false;
+function accessUserConversationStore(initialize=false) {
+  if(!answerOnlySessionEnabled||userChatStopping)return null;
+  if(!userConversationStore&&initialize){
+    const {openConversationStore}=require('./src/infrastructure/persistence/conversations/conversation-store');
+    userConversationStore=openConversationStore({repoRoot:__dirname,maintenanceLock,engine:config.persistenceMode,schemaVersion:3});
+  }
+  return userConversationStore;
+}
 const { runStartupRecoveryGate } = require('./src/infrastructure/backup/startup-recovery-gate');
 runStartupRecoveryGate({
   repoRoot: __dirname,
@@ -257,6 +269,7 @@ const ownerIdentityService = new OwnerIdentityService({
 });
 const ownerAuthService = new OwnerIdentityRuntimeAdapter({ identity: ownerIdentityService });
 const website = createOwnerServer({
+  earlyUserSessionRevocation: answerOnlySessionEnabled,
   onUserPairingRevoked: userId => revokePairedAccount('user', userId),
   dataDir: websiteDataDir,
   identity: ownerAuthService,
@@ -601,7 +614,8 @@ const server =
     browserRuntimeVersion: config.version,
     userSessionResolver: website.resolveUserSession,
     callerScopedTaskReads: ['json', 'sqlite'].includes(config.persistenceMode),
-    answerOnlySessionEnabled: config.answerOnlyEnabled===true && process.platform==='linux' && ['json','sqlite'].includes(config.persistenceMode),
+    answerOnlySessionEnabled,
+    userAnswerStoreAccess: answerOnlySessionEnabled ? accessUserConversationStore : null,
     tenantId: config.defaultTenantId,
     ownerId: 'owner',
     unsandboxedExecution
@@ -716,6 +730,7 @@ const createProductionShutdownStages =
   require('./src/core/runtime/production-shutdown-stages');
 
 function shutdown(signal) {
+  userChatStopping=true;
   logger.info(
     'Server shutting down',
     { signal }
@@ -737,6 +752,13 @@ function shutdown(signal) {
     logger
   })).then((failures) => {
     clearTimeout(forceExit);
+    try { userConversationStore?.close(); }
+    catch (error) {
+      // Do not release the lifetime barrier while a conversation handle
+      // could still own a database connection. Exit and require safe recovery.
+      logger.error('Conversation storage close failed', { code: 'CONVERSATION_STORAGE_UNAVAILABLE' });
+      process.exit(1);
+    }
     try { maintenanceLock.release(); } catch (error) {
       logger.error('Maintenance lock release failed', { code: error?.code || 'BACKUP_LOCK_RELEASE_FAILED' });
       failures.push({ stage: 'maintenance-lock', error });

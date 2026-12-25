@@ -1227,3 +1227,19 @@ test('JSON owner export/restore excludes separate user conversations and leaves 
     for(const canary of [sourceChat.input,sourceChat.answer,targetChat.input,targetChat.answer])assert.ok(!log.includes(canary));
   }
 });
+
+test('JSON owner export and restore exclude actual v3 not-ready conversation bytes', t=>{
+  if(process.platform!=='linux')return t.skip('native Linux conversation storage');
+  const {seedConversationV3,assertNoCanary}=require('../../../helpers/conversation-backup-fixture');
+  const source=fixture(t),target=targetFixture(source);
+  const sourceChat=seedConversationV3(source.repoRoot,'json','tenant-a');
+  const targetChat=seedConversationV3(target.repoRoot,'json','tenant-a');
+  const beforeSource=sourceChat.snapshot(),beforeTarget=targetChat.snapshot();
+  const archive=path.join(source.root,'outside','v3-chat-exclusion.orient');
+  makeArchive({repoRoot:source.repoRoot,ownerDataRoot:source.ownerDataRoot,tenantId:'tenant-a',appVersion:'test',destination:archive});
+  assert.equal(parseArchive(archive,'tenant-a').payloads.size,4);
+  const res=restoreArchive({repoRoot:target.repoRoot,ownerDataRoot:target.ownerDataRoot,dataFile:target.dataFile,
+    agentDataDirectory:target.agentDataDirectory,tenantId:'tenant-a',archivePath:archive,password:target.password});
+  assert.equal(res.ok,true);assert.deepEqual(sourceChat.snapshot(),beforeSource);assert.deepEqual(targetChat.snapshot(),beforeTarget);
+  assertNoCanary(assert,source.root,[sourceChat.input,targetChat.input],[sourceChat.root,targetChat.root]);
+});

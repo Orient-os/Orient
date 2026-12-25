@@ -53,6 +53,7 @@ jobs:
           os.umask(0o077)
           with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
               s.bind(path)
+              os.chmod(path, 0o600)
               s.listen(1)
               s.settimeout(8)
               print(json.dumps({'ready': True, 'netns': os.readlink('/proc/self/ns/net'), 'uid_inside': os.getuid(), 'dev': dev, 'route': route, 'mode': oct(stat.S_IMODE(os.stat(path).st_mode))}), flush=True)

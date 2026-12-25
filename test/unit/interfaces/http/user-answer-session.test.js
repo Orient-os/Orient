@@ -13,16 +13,17 @@ function authFixture(){
   stats.user++;
   const raw=req.headers.cookie||'';
   const i=Object.keys(tokens).find(k=>raw.includes(tokens[k])&&active.has(k));
-  return i?{userId:'fixture-user-'+i,sessionId:'fixture-session-'+i,csrfToken:csrf[i]}:null;
+  return i?{userId:'fixture-user-'+i,sessionId:'fixture-session-'+i,csrfToken:csrf[i],expiresAt:Date.now()+60000}:null;
  };
  const ownerAuth={enabled:true,authenticate:()=>{stats.owner++;return null;},status:()=>({passwordChangeRequired:false})};
  return {stats,active,userSessionResolver,ownerAuth};
 }
 async function start(t,options={}){
  const f=authFixture(),audit=[];
+ const userChatLifecycle=options.userAnswerStoreAccess?require('../../../../src/core/answer-only/user-chat-lifecycle').createUserChatLifecycle({tenantId:'server-tenant'}):null;
  const server=createServer({memoryRoutes:{},agentRoutes:{tasks(_req,res){f.stats.downstream++;res.writeHead(200);res.end('{"items":[]}');}},
   ownerAuth:f.ownerAuth,userSessionResolver:f.userSessionResolver,callerScopedTaskReads:true,tenantId:'server-tenant',
-  accessAudit:{record:e=>audit.push(e)},...options});
+  accessAudit:{record:e=>audit.push(e)},userChatLifecycle,...options});
  server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise(r=>server.close(r)));
  const addr=server.address(),origin='http://127.0.0.1:'+addr.port;
  const req=(path,c='',extra={},method='GET')=>fetch(origin+path,{method,redirect:'manual',headers:{Cookie:c,...extra}});

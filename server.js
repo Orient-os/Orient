@@ -136,7 +136,9 @@ function createOwnerServer(options = {}) {
   }
   const userSessions = new Map();
   const earlyUserSessionRevocation=options.earlyUserSessionRevocation===true;
+  const chatLifecycle=earlyUserSessionRevocation?options.userChatLifecycle:null;
   function revokeUserSessions(userId){
+    chatLifecycle?.revokeAccount(userId);
     for(const [token,session] of userSessions)if(session.userId===userId)userSessions.delete(token);
   }
   const sessions = new Map();
@@ -170,8 +172,8 @@ function createOwnerServer(options = {}) {
     if (!match) return null;
     const session = userSessions.get(match[1]);
     const account = users.find(user => user.id === session?.userId);
-    if (!account || account.disabled) { userSessions.delete(match[1]); return null; }
-    if (!session || session.expiresAt <= Date.now()) { userSessions.delete(match[1]); return null; }
+    if (!account || account.disabled) { if(session)chatLifecycle?.revokeSession(session.userId,session.sessionId);userSessions.delete(match[1]); return null; }
+    if (!session || session.expiresAt <= Date.now()) { if(session)chatLifecycle?.revokeSession(session.userId,session.sessionId);userSessions.delete(match[1]); return null; }
     return { token: match[1], ...session };
   }
 
@@ -188,7 +190,15 @@ function createOwnerServer(options = {}) {
 
   function resolveUserSession(req) {
     const session = userSessionFor(req);
-    return session ? { userId: session.userId, sessionId: session.sessionId, csrfToken: session.csrfToken } : null;
+    return session ? { userId: session.userId, sessionId: session.sessionId, csrfToken: session.csrfToken,
+      ...(chatLifecycle?{expiresAt:session.expiresAt}:{}) } : null;
+  }
+
+  // Called only after the logout handler resolves and validates the request.
+  // The fence and deletion are one synchronous decision (no await).
+  function logoutUserSession(req){
+    const session=userSessionFor(req);
+    if(session){chatLifecycle?.revokeSession(session.userId,session.sessionId);userSessions.delete(session.token);}
   }
 
   function userCookie(token, req) {
@@ -347,7 +357,7 @@ function createOwnerServer(options = {}) {
           ? { ...user, password: hashPassword(body.password), updatedAt: new Date().toISOString() }
           : user);
         try { persistUsers(nextUsers); }
-        catch { return sendJson(res, 500, { error: 'تعذر حفظ كلمة المرور بأمان.' }); }
+        catch { chatLifecycle?.revokeAccount(currentUser.id,{uncertain:true});return sendJson(res, 500, { error: 'تعذر حفظ كلمة المرور بأمان.' }); }
         attempts.delete(ip);
         const updatedUser=nextUsers.find(user=>user.id===currentUser.id);
         if(earlyUserSessionRevocation)revokeUserSessions(currentUser.id);
@@ -363,8 +373,7 @@ function createOwnerServer(options = {}) {
       }
 
       if (url.pathname === '/api/auth/logout') {
-        const session = userSessionFor(req);
-        if (session) userSessions.delete(session.token);
+        logoutUserSession(req);
         return sendJson(res, 200, { ok: true }, { 'Set-Cookie': 'orient_user_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' });
       }
       return sendJson(res, 404, { error: 'Not found' });
@@ -387,7 +396,7 @@ function createOwnerServer(options = {}) {
       if (index < 0) return sendJson(res, 404, { error: 'User not found.' });
       const nextUsers = users.map((user, userIndex) => userIndex === index ? { ...user, disabled: body.disabled } : user);
       try { persistUsers(nextUsers); }
-      catch { return sendJson(res, 500, { error: 'Could not safely save the account status.' }); }
+      catch { chatLifecycle?.revokeAccount(userId,{uncertain:true});return sendJson(res, 500, { error: 'Could not safely save the account status.' }); }
       if (body.disabled) {
         if(earlyUserSessionRevocation)revokeUserSessions(userId);
         await options.onUserPairingRevoked?.(userId);
@@ -443,7 +452,7 @@ function createOwnerServer(options = {}) {
         if (!target) return sendJson(res, 404, { error: 'Account not found.' });
         const nextUsers = users.map(user => user.id === userId ? { ...user, disabled: body.disabled, updatedAt: new Date().toISOString() } : user);
         try { persistUsers(nextUsers); }
-        catch { return sendJson(res, 500, { error: 'Could not safely update the account.' }); }
+        catch { chatLifecycle?.revokeAccount(userId,{uncertain:true});return sendJson(res, 500, { error: 'Could not safely update the account.' }); }
         if (body.disabled) {
           if(earlyUserSessionRevocation)revokeUserSessions(userId);
           await options.onUserPairingRevoked?.(userId);
@@ -603,7 +612,7 @@ function createOwnerServer(options = {}) {
 
   return {
     server, handler, stateFile, dataDir, createdBootstrap, resolveUserSession,
-    getAccountMetrics
+    getAccountMetrics, logoutUserSession
   };
 }
 

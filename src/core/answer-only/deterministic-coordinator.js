@@ -9,11 +9,11 @@ function createDeterministicAnswerCoordinator(store){
   if(typeof store?.recordLocalNotReady!=='function'||typeof store?.recordLocalStaticReply!=='function')
     throw new Error('CONVERSATION_STORAGE_UNAVAILABLE');
   return Object.freeze({
-    submit(principal,{kind,ticket,input}){
+    submit(principal,{kind,ticket,input},lease){
       const disposition=validateDisposition(classifyText(input));
       return disposition==='ANSWER_ONLY'
-        ?store.recordLocalNotReady(principal,kind,ticket,input)
-        :store.recordLocalStaticReply(principal,kind,ticket,input,disposition);
+        ?store.recordLocalNotReady(principal,kind,ticket,input,lease)
+        :store.recordLocalStaticReply(principal,kind,ticket,input,disposition,lease);
     }
   });
 }

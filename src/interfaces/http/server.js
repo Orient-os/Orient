@@ -109,12 +109,12 @@ function projectOwnerMetrics(snapshot) {
  return{apiVersion:1,generatedAt,windows,summary};
 }
 
-function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAudit = null, activityAudit = null, ownerAuth = null, ownerMetrics = null, ownerProfile = null, providerRoutes = null, ownerChatStore = null, ownerChatHistoryResolver = null, websiteHandler = null, userSessionResolver = null, callerScopedTaskReads = false, answerOnlySessionEnabled = false, userAnswerStoreAccess = null, browserRuntimeGateway = null, browserRuntimeVersion = 'unknown', unsandboxedExecution = false, tenantId = 'local', ownerId = 'owner' }) {
+function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAudit = null, activityAudit = null, ownerAuth = null, ownerMetrics = null, ownerProfile = null, providerRoutes = null, ownerChatStore = null, ownerChatHistoryResolver = null, websiteHandler = null, userSessionResolver = null, callerScopedTaskReads = false, answerOnlySessionEnabled = false, userAnswerStoreAccess = null, userChatLifecycle = null, browserRuntimeGateway = null, browserRuntimeVersion = 'unknown', unsandboxedExecution = false, tenantId = 'local', ownerId = 'owner' }) {
   // The new family has no handler at all when disabled. The negative
   // namespace gate prevents fallthrough into existing owner/generic routes.
   const answerRoutes=answerOnlySessionEnabled===true&&ownerAuth?.enabled===true&&
     typeof userSessionResolver==='function'
-    ? require('./routes/user-answer-session.routes').createUserAnswerRoutes({userSessionResolver,tenantId,storeAccess:userAnswerStoreAccess})
+    ? require('./routes/user-answer-session.routes').createUserAnswerRoutes({userSessionResolver,tenantId,storeAccess:userAnswerStoreAccess,lifecycle:userChatLifecycle})
     : null;
   // A non-authorizing, process-local binding prevents an already-open chat tab
   // from reading tasks using a replacement account's cookie.
@@ -194,13 +194,29 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
           authenticationOutcome=result.authenticationOutcome;
           sendJson(res,result.status,result.ok?result.payload:{code:result.code});return;
         }
-        const result=answerRoutes.turn?await answerRoutes.turn(req,requestUrl.pathname):null;
-        if(!result){sendJson(res,404,{code:'USER_CHAT_UNAVAILABLE'});return;}
-        authenticationOutcome=result.authenticationOutcome;
-        sendJson(res,result.status,result.payload??{code:result.code},{
-          ...(result.close?{Connection:'close'}:{}),...(result.allow?{Allow:result.allow}:{}),
-          ...(result.retryAfter?{'Retry-After':String(result.retryAfter)}:{})});
-        return;
+        const controller=new AbortController();
+        const context={signal:controller.signal,transport:{req,res},lease:null,check:null};
+        const disconnected=()=>{if(!res.writableFinished)controller.abort();};
+        const aborted=()=>controller.abort();
+        res.once('close',disconnected);req.once('aborted',aborted);req.once('error',aborted);
+        if(res.destroyed||req.aborted)controller.abort();
+        try{
+          let result=answerRoutes.turn?await answerRoutes.turn(req,requestUrl.pathname,context):null;
+          // The handler's own response check precedes an await boundary.
+          // Recheck the exact session/lease in this continuation, then send
+          // synchronously. A disconnected response must not receive text.
+          if(controller.signal.aborted||res.destroyed)return;
+          if(context.check)result=context.check()??result;
+          if(!result){sendJson(res,404,{code:'USER_CHAT_UNAVAILABLE'});return;}
+          authenticationOutcome=result.authenticationOutcome;
+          sendJson(res,result.status,result.payload??{code:result.code},{
+            ...(result.close?{Connection:'close'}:{}),...(result.allow?{Allow:result.allow}:{}),
+            ...(result.retryAfter?{'Retry-After':String(result.retryAfter)}:{})});
+          return;
+        }finally{
+          res.removeListener('close',disconnected);req.removeListener('aborted',aborted);req.removeListener('error',aborted);
+          if(context.lease)userChatLifecycle?.release(context.lease);
+        }
       }
       const requestCookies = parseCookies(req.headers.cookie);
       const ownerCookie = requestCookies.orient_owner_session;

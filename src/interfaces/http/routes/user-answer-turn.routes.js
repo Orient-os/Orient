@@ -1,6 +1,7 @@
 'use strict';
-const {INPUT_LIMIT,validId,isContractError}=require('../../../core/conversations/conversation-aggregate');
+const {INPUT_LIMIT,ANSWER_LIMIT,validId,isContractError}=require('../../../core/conversations/conversation-aggregate');
 const {parseCommand,exact}=require('./user-answer-commands');
+const {createDeterministicAnswerCoordinator}=require('../../../core/answer-only/deterministic-coordinator');
 const BASE='/api/v1/user/chat';
 const LOOKUP=/^\/api\/v1\/user\/chat\/conversations\/([^/]+)\/requests\/([^/]+)$/;
 const mutations=new Map([[BASE+'/initialize','initialize'],[BASE+'/tickets','ticket'],[BASE+'/turns','turn'],[BASE+'/turns/cancel','cancel']]);
@@ -33,6 +34,14 @@ function failure(error,operation){
   return result(status,code,{},'authenticated',status===429?{retryAfter:1}:{});
 }
 function createUserAnswerTurnRoute({guard,storeAccess,maxTurnBytes,initProof}){
+  // One lazy coordinator bound to the same lifetime-owned store. No
+  // provider, readiness option, transport or caller-injected guard exists.
+  let coordinator,coordinatorStore;
+  const coordinatorFor=store=>{
+    if(!coordinator){coordinator=createDeterministicAnswerCoordinator(store);coordinatorStore=store;}
+    if(coordinatorStore!==store)throw new Error('CONVERSATION_STORAGE_UNAVAILABLE');
+    return coordinator;
+  };
   return async function handle(req,pathname){
     const operation=mutations.get(pathname);
     const lookup=LOOKUP.exec(pathname);
@@ -79,6 +88,7 @@ function createUserAnswerTurnRoute({guard,storeAccess,maxTurnBytes,initProof}){
         const found=store.lookupOwnRequest(p,lookup[1],lookup[2]);
         return currentReceipt(result(200,'USER_CHAT_LOOKUP',found.state==='UNKNOWN'?{state:'UNKNOWN'}:{
           state:found.state,conversationId:found.conversationId,turnId:found.turnId,source:found.source,failureCode:found.failureCode,
+          ...(found.state==='COMPLETED'?{answer:found.answer}:{}),
           ...(found.failureCode==='LOCAL_MODEL_NOT_READY'?{message:'الموديل المحلي مش جاهز.'}:{})
         }));
       }
@@ -90,13 +100,19 @@ function createUserAnswerTurnRoute({guard,storeAccess,maxTurnBytes,initProof}){
         const cancelled=store.cancelTicket(p,body.kind,body.ticket);
         return currentReceipt(result(200,'USER_CHAT_TICKET_CANCELLED',{conversationId:cancelled.conversationId,requestId:cancelled.requestId}));
       }
-      const saved=store.recordLocalNotReady(p,body.kind,body.ticket,body.input);
-      if(saved.state!=='FAILED'||saved.source!=='LOCAL'||saved.failureCode!=='LOCAL_MODEL_NOT_READY'||saved.reserved!==false||
+      const saved=coordinatorFor(store).submit(p,body);
+      const completed=saved.state==='COMPLETED'&&saved.failureCode===null&&
+        typeof saved.answer==='string'&&saved.answer.trim()&&saved.answer.isWellFormed()&&saved.answer.length<=ANSWER_LIMIT;
+      const notReady=saved.state==='FAILED'&&saved.failureCode==='LOCAL_MODEL_NOT_READY'&&!Object.hasOwn(saved,'answer');
+      if((!completed&&!notReady)||saved.source!=='LOCAL'||saved.reserved!==false||
          !validId(saved.conversationId)||!validId(saved.requestId)||!validId(saved.turnId))
         return result(503,'ANSWER_RECEIPT_UNKNOWN',{state:'INDETERMINATE'});
-      // A typed committed failure is not an inferred answer and not a dispatch.
-      return currentReceipt(result(200,'LOCAL_MODEL_NOT_READY',{conversationId:saved.conversationId,requestId:saved.requestId,
-        turnId:saved.turnId,state:saved.state,source:saved.source,failureCode:saved.failureCode,message:'الموديل المحلي مش جاهز.'}));
+      // Only return text after a durable terminal receipt. No inferred answer
+      // or model readiness is fabricated by the deterministic path.
+      return currentReceipt(result(200,completed?'ANSWER_COMPLETED':'LOCAL_MODEL_NOT_READY',{
+        conversationId:saved.conversationId,requestId:saved.requestId,turnId:saved.turnId,
+        state:saved.state,source:saved.source,failureCode:saved.failureCode,
+        ...(completed?{answer:saved.answer}:{message:'الموديل المحلي مش جاهز.'})}));
     }catch(error){return currentReceipt(failure(error,operation));}
   };
 }

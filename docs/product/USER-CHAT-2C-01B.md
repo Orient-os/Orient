@@ -1,6 +1,9 @@
 # 2C-01B — durable local-not-ready turn (activation blocked)
 
-This is a bounded storage and HTTP contract, not model inference, a
+This document describes the durable local-model-not-ready branch of the
+HTTP contract. See [2C-01C-1](USER-CHAT-2C-01C.md) for the current
+deterministic admission, static replies and completed own lookup. Neither
+slice is model inference, a
 user-facing composer, remote-provider access or a release. The flag stays
 off by default. Only native Linux with JSON/SQLite and configured owner
 authentication infrastructure plus a trusted ordinary-user resolver can
@@ -30,13 +33,15 @@ as the turn. PENDING, COMPLETED, FAILED, CANCELLED, INDETERMINATE remain
 valid states for later reviewed local inference. v2 retains its original
 shape and failure allowlist, with no destructive conversion.
 
-For this slice only, a verified create/append ticket is used once, then
+For the ANSWER_ONLY / local-model-not-ready branch, a verified
+create/append ticket is used once, then
 reserve and transition to FAILED/LOCAL_MODEL_NOT_READY occur in a single
 adapter transaction. Only the final record is serialized; no model slot
 or PENDING escapes, and reservation quota is released. Return the exact
 terminal receipt after durability is confirmed (HTTP 200 describes the
-recorded failure, not a successful answer). No text answer, no retry or
-dispatch. A storage error during a turn without a verified receipt returns
+recorded failure, not a successful answer). This FAILED receipt contains
+no answer; no retry or dispatch. The separate deterministic static-reply
+branch is documented in [2C-01C-1](USER-CHAT-2C-01C.md). A storage error during a turn without a verified receipt returns
 503 ANSWER_RECEIPT_UNKNOWN / INDETERMINATE; that is an observation, not
 a fabricated durable state. The client already holds the issued opaque
 pair and can look it up after authenticated recovery. A missing/foreign
@@ -57,12 +62,17 @@ Under /api/v1/user/chat:
   returns process-local initTag and answerReady:false.
 - POST /tickets accepts {kind:"create"} or {kind:"append",conversationId}.
   Returns issued pair and ticket only. Tickets expire in 60 seconds.
-- POST /turns accepts {kind,ticket,input}; returns terminal state,
+- POST /turns accepts {kind,ticket,input}. For ANSWER_ONLY when the local
+  model is not ready, it returns HTTP 200, state FAILED,
   conversationId/requestId/turnId, source LOCAL and failureCode
   LOCAL_MODEL_NOT_READY with an Arabic not-ready message, no answer.
+  For static COMPLETED receipts and the future ready-model contract,
+  see [2C-01C-1](USER-CHAT-2C-01C.md).
 - GET /conversations/:id/requests/:requestId is scoped read-only lookup.
   Known turns expose state/turnId/conversationId, local source and typed
-  failure reason; missing and foreign return identical UNKNOWN, no content.
+  failure reason. Only an authenticated own COMPLETED turn also exposes
+  its stored answer; FAILED and other non-COMPLETED states have no answer.
+  Missing and foreign pairs return identical UNKNOWN, no content.
 - POST /turns/cancel accepts {kind,ticket}; consumes an unused ticket
   and returns the exact issued pair. Never cancels a committed terminal turn.
 

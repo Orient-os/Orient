@@ -163,3 +163,35 @@ test('CSRF harness body deadline rejects an unfinished request before auth', {ti
  });
  assert.equal(r.status,408);assert.equal(f.stats.user,prior);assert.equal(f.observed.length,0);
 });
+
+test('static answer route fails closed on an uncertain or invalid durable receipt, no guard override',async t=>{
+ let calls=0,notReady=0,guardCalls=0;
+ const store={
+  reconcileOwn:p=>{assertPersistencePrincipal(p);},
+  recordLocalNotReady(){notReady++;throw Error('unexpected path');},
+  recordLocalStaticReply(p,kind,ticket,input,disposition){
+   assertPersistencePrincipal(p);assert.equal(kind,'create');assert.equal(ticket,'fixture-ticket');
+   assert.equal(input,'Book a hotel');assert.equal(disposition,'ACTION');calls++;
+   if(calls===1)throw Error('SYNTHETIC_PRIVATE_BACKEND_ERROR');
+   return {state:'COMPLETED',source:'REMOTE',failureCode:null,reserved:false,
+    conversationId:'11111111-1111-4111-8111-111111111111',requestId:'22222222-2222-4222-8222-222222222222',
+    turnId:'33333333-3333-4333-8333-333333333333',answer:'SYNTHETIC_UNVERIFIED_ANSWER'};
+  }
+ };
+ const f=await start(t,{answerOnlySessionEnabled:true,userAnswerStoreAccess:()=>store,
+  userAnswerGuard:{verify(){guardCalls++;return true;},complete(){guardCalls++;return 'injected';}},
+  answerReady:true});
+ const session=await (await f.req(SESSION,cookie('a'))).json();assert.equal(session.answerReady,false);
+ const headers={Cookie:cookie('a'),Origin:f.origin,'Content-Type':'application/json',
+  'X-Orient-CSRF':session.csrfToken,'X-Orient-User-Chat-Session':session.sessionTag};
+ const post=(route,body)=>fetch(f.origin+BASE+route,{method:'POST',headers,body:JSON.stringify(body)});
+ const init=await post('/initialize',{});assert.equal(init.status,200);
+ const initialized=await init.json();assert.equal(initialized.answerReady,false);headers['X-Orient-User-Chat-Init']=initialized.initTag;
+ for(let i=1;i<=2;i++){
+  const response=await post('/turns',{kind:'create',ticket:'fixture-ticket',input:'Book a hotel'});
+  assert.equal(response.status,503);
+  assert.deepEqual(await response.json(),{apiVersion:1,code:'ANSWER_RECEIPT_UNKNOWN',state:'INDETERMINATE'});
+  assert.equal(calls,i,'no retry or fallback dispatch');
+ }
+ assert.equal(notReady,0);assert.equal(guardCalls,0);assert.equal(f.stats.downstream,0);assert.equal(f.stats.owner,0);
+});

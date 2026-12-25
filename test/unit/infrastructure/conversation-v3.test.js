@@ -86,3 +86,28 @@ test('v3 schema version, exact LOCAL source, and failure allowlist cannot be sil
  assert.throws(()=>transition(legacy,{conversationId:old.conversationId,turnId:old.turnId,attemptId:old.attemptId,
   generation:old.generation,conversationGeneration:old.conversationGeneration,failureCode:'LOCAL_MODEL_NOT_READY'},'FAILED'),{code:'CONVERSATION_FAILURE_INVALID'});
 });
+
+for(const engine of ['json','sqlite'])test(engine+' static replies atomic, own exact receipt, no arbitrary answer',{skip:process.platform!=='linux'},()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'orient-static-v3-'));const lock=acquireMaintenanceLock({repoRoot:root});let store;
+ try{
+  const a=principal('a'),b=principal('b'),foreign=principal('a','elsewhere');
+  store=openConversationStore(opts(root,lock,engine));
+  const ticket=store.issueCreate(a),input='احجز فندق';
+  const expected='مسار الإجابة ده لا ينفذ إجراءات ولا يفتح ملفات أو خدمات. أقدر أساعدك بالنص المتاح فقط.';
+  assert.equal(typeof store.recordLocalStaticReply,'function');
+  for(const bad of ['ANSWER_ONLY','forged answer','CLARIFY'])assert.throws(()=>store.recordLocalStaticReply(a,'create',ticket.ticket,input,bad),{code:'CONVERSATION_REQUEST_INVALID'});
+  for(const p of [b,foreign])assert.throws(()=>store.recordLocalStaticReply(p,'create',ticket.ticket,input,'ACTION'),{code:'CONVERSATION_TICKET_INVALID'});
+  assert.deepEqual(store.lookupOwnRequest(a,ticket.conversationId,ticket.requestId),{state:'UNKNOWN',reserved:false});
+  const r=store.recordLocalStaticReply(a,'create',ticket.ticket,input,'ACTION');
+  assert.equal(r.state,'COMPLETED');assert.equal(r.source,'LOCAL');assert.equal(r.failureCode,null);assert.equal(r.reserved,false);assert.equal(r.answer,expected);
+  const receipt={state:'COMPLETED',conversationId:ticket.conversationId,turnId:r.turnId,reserved:false,source:'LOCAL',failureCode:null,answer:expected};
+  assert.deepEqual(store.lookupOwnRequest(a,ticket.conversationId,ticket.requestId),receipt);
+  for(const p of [b,foreign])assert.deepEqual(store.lookupOwnRequest(p,ticket.conversationId,ticket.requestId),{state:'UNKNOWN',reserved:false});
+  assert.throws(()=>store.recordLocalStaticReply(a,'create',ticket.ticket,input,'ACTION'),{code:'CONVERSATION_TICKET_USED'});
+  store.close();store=openConversationStore(opts(root,lock,engine));
+  assert.equal(store.reconcileOwn(a).reconciled,false);
+  assert.deepEqual(store.lookupOwnRequest(a,ticket.conversationId,ticket.requestId),receipt);
+  assert.equal(store.readOwn(a,ticket.conversationId).turns.length,1);
+  assert.equal(store.readOwn(a,ticket.conversationId).turns[0].answer,expected);
+ }finally{store?.close();lock.release();fs.rmSync(root,{recursive:true,force:true});}
+});

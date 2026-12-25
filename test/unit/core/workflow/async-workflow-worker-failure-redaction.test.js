@@ -94,7 +94,7 @@ test('persisted snapshot redacts retry and compensation lastError messages while
     const stored = repository.findById('wf-retry-redaction');
     assert.deepEqual(stored.steps.work.error, { code: 'TOOL_TIMEOUT', message: '[redacted]' });
     assert.deepEqual(stored.retry.lastError, { code: 'TOOL_TIMEOUT', message: '[redacted]' });
-    assert.deepEqual(stored.compensation.lastError, { code: 'WORKFLOW_STEP_FAILED', message: '[redacted]' });
+    assert.deepEqual(stored.compensation.lastError, { code: 'COMPENSATION_FAILED', message: '[redacted]' });
     assert.doesNotMatch(JSON.stringify(stored), /private async worker failure detail/);
     assert.equal(instance.steps.work.error.message, 'private async worker failure detail');
     assert.equal(instance.retry.lastError.message, 'private async worker failure detail');

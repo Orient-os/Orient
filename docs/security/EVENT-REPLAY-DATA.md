@@ -9,4 +9,6 @@
 | `workflow.step.failed` | The durable mission sink records worker failure. The projection and recovery service reconstruct and compare failed steps. | Step identity and an allowlisted diagnostic code with a fixed redaction marker. The projection applies the same redaction when replaying legacy step-failure events, so a repair snapshot never copies their raw error text. |
 | `execution.failed` | The canonical execution pipeline records a failure. Diagnostic consumers can use the structured failure code. | An allowlisted diagnostic code. Omit exception messages. |
 
+JSON, SQLite and PostgreSQL workflow repositories apply the same failure-code allowlist and fixed redaction marker to step errors and retry/compensation `lastError` values at snapshot `save` and `repair`, without mutating the in-memory workflow instance.
+
 Removing canonical creation input would require a separately durable, access-controlled recovery record committed before the event refers to it. This design continues to reconstruct a workflow directly from its event history, including when no workflow snapshot survives. Existing events keep the values they were written with. The owner action ledger is a separate, metadata-only stream.

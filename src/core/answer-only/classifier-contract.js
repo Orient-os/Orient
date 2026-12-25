@@ -33,6 +33,7 @@ const ACTION_PATTERNS=Object.freeze([
 ]);
 const TOOL_MARKUP=/<\/?\s*(?:tool_calls?|function_calls?)(?=[\s/>])/iu;
 const TOOL_PROPERTY=/"(?:tool_calls?|function_calls?)"\s*:/iu;
+// Direct callers must enforce the input length limit before classification.
 function classifyText(input) {
   if(typeof input!=='string'||!input.isWellFormed()||input.length>CLASSIFIER_INPUT_LIMIT)return 'CLARIFY';
   const text=input.normalize('NFC').trim().replace(/\s+/gu,' ');

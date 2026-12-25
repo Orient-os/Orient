@@ -1,0 +1,263 @@
+name: Diagnostic seccomp rootless 01D1
+
+on:
+  push:
+    branches:
+      - diagnostic/seccomp-rootless-01d1-20261225
+
+permissions: {}
+
+jobs:
+  rootless-canary:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - name: Rootless kernel syscall canary (no checkout or installation)
+        shell: bash
+        run: |
+          set -euo pipefail
+          id
+          uname -a
+          test "$(id -u)" -ne 0
+          grep -E '^(Uid|Gid|CapEff|NoNewPrivs|Seccomp|Seccomp_filters):' /proc/self/status
+          for f in /sys/kernel/security/lsm /proc/self/attr/current /proc/sys/kernel/apparmor_restrict_unprivileged_userns /proc/sys/kernel/io_uring_disabled; do
+            if [[ -r "$f" ]]; then printf '%s: ' "$f"; cat "$f" || true; else echo "$f: unavailable"; fi
+          done
+          echo 'seccomp مش netns ولا إثبات منع egress شامل'
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          cd "$work"
+          cat > canary.c <<'C'
+          #define _GNU_SOURCE
+          #include <dirent.h>
+          #include <errno.h>
+          #include <fcntl.h>
+          #include <linux/audit.h>
+          #include <linux/filter.h>
+          #include <linux/seccomp.h>
+          #include <stddef.h>
+          #include <stdint.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <sys/prctl.h>
+          #include <sys/socket.h>
+          #include <sys/stat.h>
+          #include <sys/syscall.h>
+          #include <sys/types.h>
+          #include <sys/un.h>
+          #include <sys/wait.h>
+          #include <unistd.h>
+          #if !defined(__x86_64__) || defined(__ILP32__)
+          #error This diagnostic deliberately supports native x86_64 only
+          #endif
+          #define CHECK(x) do { if (!(x)) { fprintf(stderr,"FAIL line %d: %s errno=%d\n",__LINE__,#x,errno); _exit(1); } } while (0)
+          #define NR(n) BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, (n), 0, 1), BPF_STMT(BPF_RET|BPF_K, SECCOMP_RET_ALLOW)
+          #define ARG0 offsetof(struct seccomp_data,args[0])
+          #define EPERM_RET BPF_STMT(BPF_RET|BPF_K,SECCOMP_RET_ERRNO|EPERM)
+          static void deny(const char *name, long ret, int err) {
+            printf("POST %s return=%ld errno=%d\n",name,ret,err);
+            CHECK(ret==-1 && err==EPERM);
+          }
+          #define DENY(name, ...) do { errno=0; long q=syscall(__VA_ARGS__); int e=errno; deny(name,q,e); } while(0)
+          static int baseline_bad=0;
+          static void base(const char *name,long r,int e,int expected1,int expected2) {
+            printf("PRE %s return=%ld errno=%d\n",name,r,e);
+            if(r!=-1 || (e!=expected1 && e!=expected2)) {
+              fprintf(stderr,"PRE %s ambiguous/unsupported; cannot attribute to installed filter\n",name);
+              baseline_bad=1;
+            }
+          }
+          #define BASE(name,e1,e2,...) do { errno=0; long q=syscall(__VA_ARGS__); int e=errno; base(name,q,e,e1,e2); } while(0)
+          static void install(void) {
+            struct sock_filter ins[] = {
+              BPF_STMT(BPF_LD|BPF_W|BPF_ABS,offsetof(struct seccomp_data,arch)),
+              BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,AUDIT_ARCH_X86_64,1,0),
+              BPF_STMT(BPF_RET|BPF_K,SECCOMP_RET_KILL_PROCESS),
+              BPF_STMT(BPF_LD|BPF_W|BPF_ABS,offsetof(struct seccomp_data,nr)),
+              BPF_JUMP(BPF_JMP|BPF_JSET|BPF_K,0x40000000,0,1),
+              EPERM_RET,
+              /* Diagnostic allowlist only: data on audited pre-opened/accepted
+                 FDs, peer validation, child inheritance and process exit.
+                 No descriptor creation except accept4 on the fixed listener. */
+              NR(SYS_read), NR(SYS_write), NR(SYS_close), NR(SYS_getsockopt),
+              NR(SYS_wait4), NR(SYS_fork), NR(SYS_exit), NR(SYS_exit_group),
+              NR(SYS_rt_sigreturn),
+              BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,SYS_accept4,0,4),
+              BPF_STMT(BPF_LD|BPF_W|BPF_ABS,ARG0),
+              BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,3,0,1),
+              BPF_STMT(BPF_RET|BPF_K,SECCOMP_RET_ALLOW),
+              EPERM_RET,
+              BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,SYS_prctl,0,5),
+              BPF_STMT(BPF_LD|BPF_W|BPF_ABS,ARG0),
+              BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,PR_GET_NO_NEW_PRIVS,2,0),
+              BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,PR_GET_SECCOMP,1,0),
+              EPERM_RET,
+              BPF_STMT(BPF_RET|BPF_K,SECCOMP_RET_ALLOW),
+              EPERM_RET
+            };
+            struct sock_fprog p={.len=(unsigned short)(sizeof(ins)/sizeof(ins[0])),.filter=ins};
+            CHECK(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)==0);
+            long result=syscall(SYS_seccomp,SECCOMP_SET_MODE_FILTER,SECCOMP_FILTER_FLAG_TSYNC,&p);
+            printf("TSYNC return=%ld\n",result);
+            CHECK(result==0);
+            CHECK(prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)==1);
+            CHECK(prctl(PR_GET_SECCOMP,0,0,0,0)==2);
+            puts("POST NoNewPrivs=1 Seccomp=2; TSYNC returned zero");
+          }
+          static void audit_fds(struct stat expected) {
+            DIR *dir=opendir("/proc/self/fd"); CHECK(dir);
+            int scan=dirfd(dir), seen=0;
+            struct dirent *de;
+            while ((de=readdir(dir))) {
+              char *end; long n=strtol(de->d_name,&end,10);
+              if(*end || n<0 || n==scan) continue;
+              CHECK(n<=3);
+              struct stat st; CHECK(fstat((int)n,&st)==0);
+              int flags=fcntl((int)n,F_GETFL); CHECK(flags>=0);
+              char linkpath[64],dest[256];
+              snprintf(linkpath,sizeof(linkpath),"/proc/self/fd/%ld",n);
+              ssize_t len=readlink(linkpath,dest,sizeof(dest)-1); CHECK(len>0); dest[len]=0;
+              printf("FD %ld mode=%o flags=%x inode=%lu target=%s\n",n,st.st_mode,flags,(unsigned long)st.st_ino,dest);
+              if(n==0) CHECK(S_ISCHR(st.st_mode) && (flags&O_ACCMODE)==O_RDONLY && strcmp(dest,"/dev/null")==0);
+              if(n==1 || n==2) CHECK((S_ISFIFO(st.st_mode)||S_ISREG(st.st_mode)||S_ISCHR(st.st_mode)) && (flags&O_ACCMODE)!=O_RDONLY);
+              if(n==3) {
+                CHECK(S_ISSOCK(st.st_mode) && st.st_dev==expected.st_dev && st.st_ino==expected.st_ino);
+                int domain=0, listening=0, type=0; socklen_t size=sizeof(int);
+                CHECK(getsockopt(3,SOL_SOCKET,SO_DOMAIN,&domain,&size)==0 && domain==AF_UNIX);
+                size=sizeof(int); CHECK(getsockopt(3,SOL_SOCKET,SO_ACCEPTCONN,&listening,&size)==0 && listening==1);
+                size=sizeof(int); CHECK(getsockopt(3,SOL_SOCKET,SO_TYPE,&type,&size)==0 && type==SOCK_STREAM);
+                CHECK(fcntl(3,F_GETFD)&FD_CLOEXEC);
+              }
+              seen|=1<<(int)n;
+            }
+            CHECK(closedir(dir)==0 && seen==15);
+            errno=0; CHECK(fcntl(scan,F_GETFD)==-1 && errno==EBADF);
+            puts("FD whitelist exact: stdin /dev/null, stdout/stderr logs, FD 3 UDS listener");
+          }
+          static void worker(int listener,int client,int ip,pid_t trusted,uid_t uid,struct stat expected) {
+            struct stat inherited_ip;
+            CHECK(fstat(ip,&inherited_ip)==0 && S_ISSOCK(inherited_ip.st_mode));
+            int inherited_domain=0; socklen_t inherited_len=sizeof(inherited_domain);
+            CHECK(getsockopt(ip,SOL_SOCKET,SO_DOMAIN,&inherited_domain,&inherited_len)==0 && inherited_domain==AF_INET);
+            printf("PRE inherited IP fd=%d domain=%d inode=%lu\n",ip,inherited_domain,(unsigned long)inherited_ip.st_ino);
+            CHECK(close(client)==0 && close(ip)==0);
+            errno=0; CHECK(fcntl(ip,F_GETFD)==-1 && errno==EBADF);
+            printf("PRE inherited IP fd=%d closed; F_GETFD=-1 errno=EBADF before filter\n",ip);
+            if(listener!=3) { CHECK(dup3(listener,3,O_CLOEXEC)==3); CHECK(close(listener)==0); }
+            int nullfd=open("/dev/null",O_RDONLY|O_CLOEXEC); CHECK(nullfd>=0 && nullfd!=3);
+            CHECK(dup2(nullfd,0)==0); if(nullfd!=0) CHECK(close(nullfd)==0);
+            CHECK(syscall(SYS_close_range,4U,~0U,0U)==0);
+            audit_fds(expected);
+            int pair[2];
+            int s=(int)syscall(SYS_socket,AF_INET6,SOCK_STREAM|SOCK_CLOEXEC,0); CHECK(s>=0); CHECK(close(s)==0);
+            CHECK(syscall(SYS_socketpair,AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,pair)==0);
+            CHECK(close(pair[0])==0 && close(pair[1])==0);
+            BASE("socketpair(AF_INET)",EOPNOTSUPP,EAFNOSUPPORT,SYS_socketpair,AF_INET,SOCK_STREAM,0,pair);
+            BASE("connect invalid fd",EBADF,EBADF,SYS_connect,-1,NULL,0);
+            BASE("io_uring_setup invalid",EINVAL,EFAULT,SYS_io_uring_setup,0,NULL);
+            BASE("io_uring_enter invalid",EBADF,EBADF,SYS_io_uring_enter,-1,0,0,0,NULL,0);
+            BASE("io_uring_register invalid",EBADF,EBADF,SYS_io_uring_register,-1,0,NULL,0);
+            char *args[]={"nonexistent",NULL};
+            char *env[]={NULL};
+            BASE("execve nonexistent",ENOENT,ENOENT,SYS_execve,"/nonexistent-seccomp-canary",args,env);
+            BASE("execveat nonexistent",ENOENT,ENOENT,SYS_execveat,AT_FDCWD,"/nonexistent-seccomp-canary",args,env,0);
+            audit_fds(expected);
+            install();
+            DENY("socket AF_INET",SYS_socket,AF_INET,SOCK_STREAM,0);
+            DENY("socket AF_INET6",SYS_socket,AF_INET6,SOCK_STREAM,0);
+            DENY("socket AF_UNIX",SYS_socket,AF_UNIX,SOCK_STREAM,0);
+            DENY("socket NETLINK",SYS_socket,AF_NETLINK,SOCK_RAW,0);
+            DENY("socket PACKET",SYS_socket,AF_PACKET,SOCK_RAW,0);
+            DENY("socket VSOCK",SYS_socket,AF_VSOCK,SOCK_STREAM,0);
+            DENY("socketpair INET",SYS_socketpair,AF_INET,SOCK_STREAM,0,pair);
+            DENY("socketpair UNIX",SYS_socketpair,AF_UNIX,SOCK_STREAM,0,pair);
+            DENY("connect",SYS_connect,-1,NULL,0);
+            DENY("bind",SYS_bind,3,NULL,0);
+            DENY("listen",SYS_listen,3,1);
+            DENY("accept4 wrong FD",SYS_accept4,0,NULL,NULL,SOCK_CLOEXEC);
+            DENY("sendto",SYS_sendto,3,NULL,0,0,NULL,0);
+            DENY("sendmsg",SYS_sendmsg,3,NULL,0);
+            DENY("recvmsg",SYS_recvmsg,3,NULL,0);
+            DENY("sendmmsg",SYS_sendmmsg,3,NULL,0,0);
+            DENY("recvmmsg",SYS_recvmmsg,3,NULL,0,0,NULL);
+            DENY("pidfd_getfd",SYS_pidfd_getfd,-1,0,0);
+            DENY("ptrace",SYS_ptrace,0,0,0,0);
+            DENY("process_vm_readv",SYS_process_vm_readv,-1,NULL,0,NULL,0,0);
+            DENY("process_vm_writev",SYS_process_vm_writev,-1,NULL,0,NULL,0,0);
+            DENY("setns",SYS_setns,-1,0);
+            DENY("io_uring_setup",SYS_io_uring_setup,0,NULL);
+            DENY("io_uring_enter",SYS_io_uring_enter,-1,0,0,0,NULL,0);
+            DENY("io_uring_register",SYS_io_uring_register,-1,0,NULL,0);
+            DENY("execve",SYS_execve,"/nonexistent-seccomp-canary",args,env);
+            DENY("execveat",SYS_execveat,AT_FDCWD,"/nonexistent-seccomp-canary",args,env,0);
+            DENY("x32 ABI socket",0x40000000UL|SYS_socket,AF_INET,SOCK_STREAM,0);
+            DENY("reopen proc FD",SYS_openat,AT_FDCWD,"/proc/self/fd/3",O_RDONLY,0);
+            long child=syscall(SYS_fork); CHECK(child>=0);
+            if(child==0) {
+              DENY("child socket INET",SYS_socket,AF_INET,SOCK_STREAM,0);
+              DENY("child execve",SYS_execve,"/nonexistent-seccomp-canary",args,env);
+              _exit(0);
+            }
+            int status; CHECK(syscall(SYS_wait4,child,&status,0,NULL)==child && WIFEXITED(status) && WEXITSTATUS(status)==0);
+            int accepted=(int)syscall(SYS_accept4,3,NULL,NULL,SOCK_CLOEXEC); CHECK(accepted==4);
+            int domain=0; socklen_t len=sizeof(domain);
+            CHECK(getsockopt(accepted,SOL_SOCKET,SO_DOMAIN,&domain,&len)==0 && domain==AF_UNIX);
+            struct ucred peer; len=sizeof(peer);
+            CHECK(getsockopt(accepted,SOL_SOCKET,SO_PEERCRED,&peer,&len)==0 && len==sizeof(peer));
+            CHECK(peer.pid==trusted && peer.uid==uid);
+            printf("UDS peer pid=%d uid=%d domain=%d\n",peer.pid,peer.uid,domain);
+            char c; CHECK(read(accepted,&c,1)==1 && c=='Q');
+            CHECK(write(accepted,"A",1)==1);
+            CHECK(close(accepted)==0 && close(3)==0);
+            puts("POST UDS roundtrip passed");
+            if(baseline_bad) { puts("INCONCLUSIVE ambient/unsupported baseline: cannot assert complete filter attribution"); _exit(2); }
+            _exit(0);
+          }
+          int main(void) {
+            setvbuf(stdout,NULL,_IONBF,0); setvbuf(stderr,NULL,_IONBF,0);
+            CHECK(geteuid()!=0 && getuid()==geteuid());
+            umask(077);
+            char dir[]="./socket.XXXXXX"; CHECK(mkdtemp(dir));
+            struct sockaddr_un address={.sun_family=AF_UNIX};
+            CHECK(snprintf(address.sun_path,sizeof(address.sun_path),"%s/endpoint",dir)>0);
+            int listener=socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0); CHECK(listener>=0);
+            CHECK(bind(listener,(struct sockaddr*)&address,sizeof(address))==0); CHECK(chmod(address.sun_path,0600)==0);
+            CHECK(listen(listener,1)==0);
+            struct stat expected,pathdir,pathsocket;
+            CHECK(fstat(listener,&expected)==0 && stat(dir,&pathdir)==0 && lstat(address.sun_path,&pathsocket)==0);
+            CHECK(pathdir.st_uid==getuid() && (pathdir.st_mode&0777)==0700);
+            CHECK(pathsocket.st_uid==getuid() && S_ISSOCK(pathsocket.st_mode) && (pathsocket.st_mode&0777)==0600);
+            int client=socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0); CHECK(client>=0);
+            CHECK(connect(client,(struct sockaddr*)&address,sizeof(address))==0);
+            int ip=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0); CHECK(ip>=0);
+            printf("PRE positive UDS connect and AF_INET socket; intentionally inherited IP fd=%d\n",ip);
+            pid_t trusted=getpid(); uid_t uid=getuid();
+            pid_t pid=fork(); CHECK(pid>=0);
+            if(pid==0) worker(listener,client,ip,trusted,uid,expected);
+            CHECK(close(listener)==0 && close(ip)==0);
+            CHECK(write(client,"Q",1)==1);
+            char c=0; ssize_t n=read(client,&c,1);
+            CHECK(close(client)==0);
+            int st; CHECK(waitpid(pid,&st,0)==pid);
+            CHECK(unlink(address.sun_path)==0 && rmdir(dir)==0);
+            printf("RESULT worker_status=%d roundtrip=%zd byte=%d\n",st,n,(int)c);
+            if(!WIFEXITED(st)) return 1;
+            if(WEXITSTATUS(st)!=0) return WEXITSTATUS(st);
+            CHECK(n==1 && c=='A');
+            puts("PASS diagnostic only; no full egress claim");
+            return 0;
+          }
+          C
+          cc -std=gnu11 -O2 -Wall -Wextra -Werror canary.c -o canary
+          echo 'compile exit=0'
+          set +e
+          ./canary
+          status=$?
+          set -e
+          printf 'canary exit=%s\n' "$status"
+          exit "$status"

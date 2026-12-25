@@ -84,7 +84,7 @@ async function canary(root,engine,revoked=false){
    if(revoked){
     const own=s.readOwn(principal,issued.conversationId).turns[0];
     assert.equal(own.answer,null);assert.equal(own.state,'CANCELLED');assert.equal(out.state,'CANCELLED');noContent(JSON.stringify(out));
-    for(const name of fs.readdirSync(privateRoot)){const f=path.join(privateRoot,name);if(fs.statSync(f).isFile()){const raw=fs.readFileSync(f);assert.ok(outputNeedles.every(n=>!raw.includes(n)),'late output persisted before close');}}
+    for(const entry of fs.readdirSync(privateRoot,{withFileTypes:true})){if(entry.isFile()){const raw=fs.readFileSync(path.join(privateRoot,entry.name));assert.ok(outputNeedles.every(n=>!raw.includes(n)),'late output persisted before close');}}
    }else{assert.equal(out.state,'COMPLETED');assert.equal(out.answer,answer);}
    assert.equal(s.readOwn(principal,issued.conversationId).turns[0].input,input);
    noContent(JSON.stringify(c.lookup(principal,issued.conversationId,issued.requestId)));noContent(JSON.stringify(c.status(principal)));

@@ -7,6 +7,8 @@ const {assertLocalTextGuard}=require('./local-text-guard');
 const CLASSIFY_MS=10000, ANSWER_MS=45000, TOTAL_MS=60000, COMMIT_MS=5000;
 const codeError=code=>Object.assign(new Error(code),{code});
 const result=(code,extra={})=>Object.freeze({code,...extra});
+const restartRequired=extra=>result('ANSWER_RESTART_REQUIRED',{...extra,restartRequired:true,
+  message:'الجلسة تحتاج إعادة تشغيل قبل محاولة جديدة.'});
 function scope(principal) {
   const p=assertPersistencePrincipal(principal);
   if(p.role!=='user'||!p.tenantId.isWellFormed()||!p.userId.isWellFormed())throw codeError('ANSWER_UNAVAILABLE');
@@ -47,7 +49,7 @@ function createAnswerOnlyCoordinator({store,guard}={}) {
   const release=(key,slot)=>{
     if(slot.finished&&slot.outstanding===0&&!slot.uncertain&&slots.get(key)===slot)slots.delete(key);
   };
-  const stalled=slot=>slot.uncertain||slot.finished&&slot.outstanding>0;
+  const stalled=slot=>!!slot&&(slot.uncertain||slot.finished&&slot.outstanding>0);
   function stop(slot,code){
     if(!slot.controller.signal.aborted){slot.reason=code;slot.controller.abort();}
   }
@@ -82,6 +84,7 @@ function createAnswerOnlyCoordinator({store,guard}={}) {
     try{key=scope(principal);}catch{return result('ANSWER_UNAVAILABLE');}
     if(stopping||!validRequest(req)||(callerSignal!==undefined&&!(callerSignal instanceof AbortSignal)))return result('ANSWER_UNAVAILABLE');
     if(callerSignal?.aborted)return result('ANSWER_CANCELLED',{state:'CANCELLED'});
+    if(stalled(slots.get(key)))return restartRequired({});
     if(slots.has(key)||slots.size>=2)return result('ANSWER_BUSY',{retryAfterSeconds:1,restartRequired:[...slots.values()].some(stalled)});
     // Snapshot before awaiting; never retain untrusted request object.
     const {kind,ticket,input}=req;
@@ -97,7 +100,8 @@ function createAnswerOnlyCoordinator({store,guard}={}) {
     try {
       await phase(key,slot,classifyDeadline,signal=>guard.verify(signal));
       check(slot,classifyDeadline);
-      r=kind==='create'?store.createAndReserve(principal,ticket,input):store.appendAndReserve(principal,ticket,input);
+      r=kind==='create'?store.createAndReserve(principal,ticket,input,slot.controller.signal):
+        store.appendAndReserve(principal,ticket,input,slot.controller.signal);
       if(r.reserved!==true||r.state!=='PENDING'||!(r.signal instanceof AbortSignal))throw codeError('ANSWER_UNAVAILABLE');
       r.signal.addEventListener('abort',fromStore,{once:true});if(r.signal.aborted)fromStore();
       check(slot,classifyDeadline);
@@ -123,16 +127,21 @@ function createAnswerOnlyCoordinator({store,guard}={}) {
       const code=raw==='ANSWER_CANCELLED'?'ANSWER_CANCELLED':raw==='ANSWER_TIMEOUT'?'ANSWER_TIMEOUT':
         raw==='ANSWER_FAILED'||raw==='ANSWER_PROVIDER_STOP_UNKNOWN'?'ANSWER_FAILED':'ANSWER_UNAVAILABLE';
       if(!r)return result(code);
-      if(commitStarted)return result('ANSWER_RECEIPT_UNKNOWN',{state:'INDETERMINATE',...publicKey(r)});
+      // Only a known pre-mutation store fence rejection can be cancelled.
+      // Everything else after commit entry remains lookup-only, not retried.
+      if(commitStarted&&!(e?.code==='CONVERSATION_SCOPE_DISABLED'&&slot.controller.signal.aborted))
+        return result('ANSWER_RECEIPT_UNKNOWN',{state:'INDETERMINATE',...publicKey(r)});
       if(raw==='CONVERSATION_RECOVERY_REQUIRED')return result('ANSWER_UNAVAILABLE',{state:'INDETERMINATE',...publicKey(r)});
       try{
         const saved=code==='ANSWER_CANCELLED'?store.cancelTurn(principal,terminalKey(r)):
           store.failTurn(principal,{...terminalKey(r),failureCode:code});
-        return result(code,{state:saved.state,...publicKey(r)});
+        const fields={state:saved.state,...publicKey(r)};
+        return slot.uncertain?restartRequired(fields):result(code,fields);
       }catch{
         // Delete/disable, poisoned storage and an uncertain commit are never
         // silently repaired or retried; no answer leaves this path.
-        return result('ANSWER_RECEIPT_UNKNOWN',{state:'INDETERMINATE',...publicKey(r)});
+        const fields={state:'INDETERMINATE',...publicKey(r)};
+        return slot.uncertain?restartRequired(fields):result('ANSWER_RECEIPT_UNKNOWN',fields);
       }
     }finally{
       r?.signal?.removeEventListener('abort',fromStore);

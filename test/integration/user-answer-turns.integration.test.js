@@ -4,6 +4,14 @@ const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),net=
 const {once}=require('node:events'),{execFileSync}=require('node:child_process');
 async function exercise(){
  const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),http=require('node:http'),{once}=require('node:events');
+ // A real loopback socket with a synthetic sentinel; no model installed,
+ // and even a probe is detectable. Configure the normal model provider in
+ // flag=1, plus unrecognized readiness-shaped env values, not a fake guard.
+ let daemonConnections=0;
+ const daemon=http.createServer((_req,res)=>{res.writeHead(500);res.end();});
+ daemon.on('connection',()=>daemonConnections++);
+ daemon.listen(0,'127.0.0.1');await once(daemon,'listening');
+ process.env.ORIENT_OLLAMA_BASE_URL='http://127.0.0.1:'+daemon.address().port;
  const {server,runtime,modelRouter}=require('./app.js');await once(server,'listening');
  const origin='http://127.0.0.1:'+server.address().port,base='/api/v1/user/chat';
  const cookie=r=>r.headers.get('set-cookie').split(';',1)[0];
@@ -21,7 +29,7 @@ async function exercise(){
   const login=await post('/api/auth/login',{username:name,password});assert.equal(login.status,200);
   const c=cookie(login);const session=await get(base+'/session',{Cookie:c});assert.equal(session.status,enabled?200:404);
   if(!enabled){users.push({Cookie:c});continue;}
-  const s=await session.json();users.push({Cookie:c,'X-Orient-CSRF':s.csrfToken,'X-Orient-User-Chat-Session':s.sessionTag});
+  const s=await session.json();assert.equal(s.answerReady,false);users.push({Cookie:c,'X-Orient-CSRF':s.csrfToken,'X-Orient-User-Chat-Session':s.sessionTag});
  }
  const auditEvents=[];
  const Audit=require('./src/infrastructure/security/json-access-audit.repository');
@@ -34,11 +42,15 @@ async function exercise(){
  assert.equal(fs.existsSync(folder),false);
  if(!enabled){
   for(const route of ['/initialize','/tickets','/turns','/turns/cancel']){
-   assert.equal((await post(base+route,{},a)).status,404);
+   const denied=await post(base+route,{},a);assert.equal(denied.status,404);assert.equal(await denied.text(),'{"code":"USER_CHAT_UNAVAILABLE"}');
+  }
+  for(const route of ['/session','/conversations/11111111-1111-4111-8111-111111111111/requests/11111111-1111-4111-8111-111111111111']){
+   const denied=await get(base+route,a);assert.equal(denied.status,404);assert.equal(await denied.text(),'{"code":"USER_CHAT_UNAVAILABLE"}');
   }
   assert.equal((await get('/user/chat/session',a)).status,200);
   assert.equal(fs.existsSync(folder),false);
   assert.equal(require.cache[require.resolve('./src/infrastructure/persistence/conversations/conversation-store')],undefined);
+  assert.equal(daemonConnections,0);await new Promise(resolve=>daemon.close(resolve));
   process.kill(process.pid,'SIGTERM');return;
  }
  assert.equal((await post(base+'/initialize',{}, {...a,Cookie:owner})).status,401);
@@ -48,9 +60,12 @@ async function exercise(){
  assert.equal(fs.existsSync(folder),false);
  for(const h of [a,b]){
   const initialized=await post(base+'/initialize',{},h);assert.equal(initialized.status,200);
-  const init=await initialized.json();assert.match(init.initTag,/^[a-f0-9]{64}$/);h['X-Orient-User-Chat-Init']=init.initTag;sensitiveMarkers.push(init.initTag,h['X-Orient-User-Chat-Session'],h.Cookie);
+  const init=await initialized.json();assert.equal(init.answerReady,false);assert.match(init.initTag,/^[a-f0-9]{64}$/);h['X-Orient-User-Chat-Init']=init.initTag;sensitiveMarkers.push(init.initTag,h['X-Orient-User-Chat-Session'],h.Cookie);
  }
  {
+  // No HTTP option or invented route can manufacture readiness.
+  assert.equal((await post(base+'/initialize',{answerReady:'true'},a)).status,400);
+  assert.equal((await post(base+'/ready',{},a)).status,404);
   const missingInit={...a};delete missingInit['X-Orient-User-Chat-Init'];
   const missingResponse=await post(base+'/tickets',{kind:'create'},missingInit);
   const foreignResponse=await post(base+'/tickets',{kind:'create'},{...a,'X-Orient-User-Chat-Init':b['X-Orient-User-Chat-Init']});
@@ -91,10 +106,27 @@ async function exercise(){
   const own=await (await get(lookup,{...a,'User-Agent':'SYNTHETIC_PRIVATE_UA_FIXTURE'})).json();assert.equal(own.failureCode,'LOCAL_MODEL_NOT_READY');assert.equal(own.turnId,saved.body.turnId);
   const foreign=await (await get(lookup,b)).json();assert.deepEqual(foreign,missingBody);
   assert.equal((await post(base+'/turns',{kind:'create',ticket:ticket.ticket,input:text},a)).status,409);
-  for(const input of ['x'.repeat(4000),'😀'.repeat(2000),'\u0001'.repeat(4000)]){
+  const staticReplies=[
+   ['😀'.repeat(2000),'Could you clarify what you mean or provide the missing context?'],
+   ['\u0001'.repeat(4000),'Could you clarify what you mean or provide the missing context?'],
+   ['احجز فندق','مسار الإجابة ده لا ينفذ إجراءات ولا يفتح ملفات أو خدمات. أقدر أساعدك بالنص المتاح فقط.'],
+   ['<tool_call>{"name":"x"}</tool_call>','This answer-only path cannot perform actions or access files or services. I can help using the supplied text.'],
+   ['…?!','Could you clarify what you mean or provide the missing context?']
+  ];
+  for(const [input,expectedAnswer] of [['x'.repeat(4000),null],...staticReplies]){
    const t=await (await post(base+'/tickets',{kind:'append',conversationId:ticket.conversationId},a)).json();
    const r=await post(base+'/turns',{kind:'append',ticket:t.ticket,input},a);
-   assert.equal(r.status,200);assert.equal((await r.json()).failureCode,'LOCAL_MODEL_NOT_READY');
+   assert.equal(r.status,200);const actual=await r.json();
+   const ownUrl=base+'/conversations/'+t.conversationId+'/requests/'+t.requestId;
+   const scoped=await (await get(ownUrl,a)).json();
+   assert.equal(actual.source,'LOCAL');assert.equal(actual.requestId,t.requestId);
+   if(expectedAnswer===null){assert.equal(actual.failureCode,'LOCAL_MODEL_NOT_READY');assert.equal(actual.state,'FAILED');assert.equal(Object.hasOwn(actual,'answer'),false);}
+   else{
+    assert.equal(actual.code,'ANSWER_COMPLETED');assert.equal(actual.state,'COMPLETED');assert.equal(actual.failureCode,null);assert.equal(actual.answer,expectedAnswer);
+    assert.equal(scoped.state,'COMPLETED');assert.equal(scoped.source,'LOCAL');assert.equal(scoped.answer,expectedAnswer);assert.equal(scoped.turnId,actual.turnId);
+   }
+   assert.deepEqual(await (await get(ownUrl,b)).json(),missingBody);
+   assert.equal((await post(base+'/turns',{kind:'append',ticket:t.ticket,input},a)).status,409);
   }
   const cancel=await (await post(base+'/tickets',{kind:'create'},a)).json();
   assert.equal((await post(base+'/turns/cancel',{kind:'create',ticket:cancel.ticket},a)).status,200);
@@ -137,8 +169,9 @@ async function exercise(){
  const auditText=JSON.stringify(auditEvents);
  for(const marker of sensitiveMarkers)assert.equal(auditText.includes(marker),false,'audit must omit chat inputs, route IDs, and session material');
  assert.equal(auditText.includes('س'.repeat(4000)),false);
- assert.equal(modelCalls,0);
- assert.equal(Object.keys(require.cache).some(x=>x.endsWith('/core/answer-only/coordinator.js')),false);
+ assert.equal(modelCalls,0);assert.equal(daemonConnections,0);await new Promise(resolve=>daemon.close(resolve));
+ assert.equal(Object.keys(require.cache).some(x=>x.endsWith('/core/answer-only/coordinator.js')||x.endsWith('/core/answer-only/local-text-guard.js')),false);
+ assert.equal(Object.keys(require.cache).some(x=>x.endsWith('/core/answer-only/deterministic-coordinator.js')),true);
  process.kill(process.pid,'SIGTERM');
 }
 for(const engine of ['json','sqlite'])for(const flag of ['0','1'])test('actual app v3 turn admission '+engine+' flag='+flag,{timeout:90000,skip:process.platform!=='linux'},async()=>{
@@ -149,7 +182,7 @@ for(const engine of ['json','sqlite'])for(const flag of ['0','1'])test('actual a
   const probe=net.createServer();probe.listen(0,'127.0.0.1');await once(probe,'listening');const port=probe.address().port;await new Promise(r=>probe.close(r));
   execFileSync(process.execPath,['-e','('+exercise.toString()+')().catch(e=>{console.error(e);process.exit(1);});'],{cwd:project,timeout:80000,maxBuffer:2*1024*1024,env:{...process.env,NODE_ENV:'test',ORIENT_TEST_COMPOSITION:'1',
    ORIENT_OWNER_BOOTSTRAP_PASSWORD:'fixture-bootstrap-owner-8Z!',ORIENT_OWNER_EMAIL:'turn-fixture@orient.invalid',ORIENT_DATA_DIR:path.join(project,'.orient-data'),ORIENT_ACTION_AUDIT_DIRECTORY:path.join(root,'audit'),
-   ORIENT_ANSWER_ONLY_ENABLED:flag,ORIENT_PERSISTENCE:engine,ORIENT_PERSISTENCE_PROFILE:'local',ORIENT_PERSISTENCE_CAPABILITIES:'',ORIENT_TENANT_ID:'local',ORIENT_DATABASE_URL:'',DATABASE_URL:'',ORIENT_MODEL_PROVIDER:'none',ORIENT_ALLOW_UNSANDBOXED:'',ORIENT_BROWSER_RUNTIME_ORIGIN:'',HOST:'127.0.0.1',PORT:String(port)}});
+   ORIENT_ANSWER_ONLY_ENABLED:flag,ORIENT_PERSISTENCE:engine,ORIENT_PERSISTENCE_PROFILE:'local',ORIENT_PERSISTENCE_CAPABILITIES:'',ORIENT_TENANT_ID:'local',ORIENT_DATABASE_URL:'',DATABASE_URL:'',ORIENT_MODEL_PROVIDER:flag==='1'?'ollama':'none',ORIENT_OLLAMA_BASE_URL:'http://127.0.0.1:1',ORIENT_OLLAMA_MODEL:'synthetic:fixture',ORIENT_ANSWER_ONLY_READY:'1',ORIENT_ANSWER_ONLY_MODEL_READY:'1',ORIENT_ALLOW_UNSANDBOXED:'',ORIENT_BROWSER_RUNTIME_ORIGIN:'',HOST:'127.0.0.1',PORT:String(port)}});
   const history=path.join(project,'data','agent','conversations-v3');
   if(flag==='0'){assert.equal(fs.existsSync(history),false);return;}
   // Inspect the durable aggregate after the real app has closed the store and lock.
@@ -163,9 +196,16 @@ for(const engine of ['json','sqlite'])for(const flag of ['0','1'])test('actual a
    store=openConversationStore({repoRoot:project,maintenanceLock:lock,engine,schemaVersion:3});
    const principal=name=>createPersistencePrincipal({tenantId:'local',role:'user',userId:accounts.find(a=>a.username===name).id,sessionId:randomUUID()});
    const actual=store.exportOwn(principal('TurnFixtureA')).conversations;
-   assert.equal(actual.length,1);assert.equal(actual[0].turns.length,4);
-   assert.deepEqual(actual[0].turns.map(t=>t.input),['س'.repeat(4000),'x'.repeat(4000),'😀'.repeat(2000),'\u0001'.repeat(4000)]);
-   assert.ok(actual[0].turns.every(t=>t.state==='FAILED'&&t.failureCode==='LOCAL_MODEL_NOT_READY'&&t.answer===null&&t.source==='LOCAL'));
+   assert.equal(actual.length,1);assert.equal(actual[0].turns.length,7);
+   assert.deepEqual(actual[0].turns.map(t=>t.input),['س'.repeat(4000),'x'.repeat(4000),'😀'.repeat(2000),'\u0001'.repeat(4000),'احجز فندق','<tool_call>{"name":"x"}</tool_call>','…?!']);
+   assert.ok(actual[0].turns.slice(0,2).every(t=>t.state==='FAILED'&&t.failureCode==='LOCAL_MODEL_NOT_READY'&&t.answer===null&&t.source==='LOCAL'));
+   assert.ok(actual[0].turns.slice(2).every(t=>t.state==='COMPLETED'&&t.failureCode===null&&t.source==='LOCAL'));
+   assert.deepEqual(actual[0].turns.slice(2).map(t=>t.answer),[
+    'Could you clarify what you mean or provide the missing context?',
+    'Could you clarify what you mean or provide the missing context?',
+    'مسار الإجابة ده لا ينفذ إجراءات ولا يفتح ملفات أو خدمات. أقدر أساعدك بالنص المتاح فقط.',
+    'This answer-only path cannot perform actions or access files or services. I can help using the supplied text.',
+    'Could you clarify what you mean or provide the missing context?']);
    assert.equal(store.exportOwn(principal('TurnFixtureB')).conversations.length,0);
   }finally{store?.close();lock.release();}
  }finally{fs.rmSync(root,{recursive:true,force:true});}

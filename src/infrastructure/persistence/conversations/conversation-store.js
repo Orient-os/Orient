@@ -135,8 +135,8 @@ function openConversationStore({engine,repoRoot,maintenanceLock,schemaVersion=2}
       if(kind==='append'&&!c)fail('CONVERSATION_NOT_FOUND');
       return tickets.issue(principal,kind,record,c);
     }
-    function admit(principal,ticket,input,kind,notReady=false){
-      if(notReady&&schemaVersion!==3)fail('CONVERSATION_SCHEMA_UNSUPPORTED');
+    function admit(principal,ticket,input,kind,terminal=null){
+      if(terminal&&schemaVersion!==3)fail('CONVERSATION_SCHEMA_UNSUPPORTED');
       if(kind!=='create'&&kind!=='append')fail('CONVERSATION_REQUEST_INVALID');
       const scope=ownScope(principal);checkBarrier(scope);ensureUsable(scope);
       const t=tickets.verify(principal,ticket,kind);
@@ -147,14 +147,17 @@ function openConversationStore({engine,repoRoot,maintenanceLock,schemaVersion=2}
         if(!record)fail('CONVERSATION_NOT_FOUND');
         ready(record);
         const reserved=reserve(record,req,kind,t.createEpoch);
-        if(!notReady)return reserved;
+        if(!terminal)return reserved;
         // Neither a PENDING payload nor an active/model slot ever escapes
         // this transaction. Only its terminal record is serialized.
         const r=reserved.result;
-        return transition(record,{conversationId:r.conversationId,turnId:r.turnId,attemptId:r.attemptId,
-          generation:r.generation,conversationGeneration:r.conversationGeneration,failureCode:'LOCAL_MODEL_NOT_READY'},'FAILED');
+        const {state,...fields}=terminal;
+        const committed=transition(record,{conversationId:r.conversationId,turnId:r.turnId,attemptId:r.attemptId,
+          generation:r.generation,conversationGeneration:r.conversationGeneration,...fields},state);
+        if(state==='COMPLETED')committed.result.answer=fields.answer;
+        return committed;
       },{create:kind==='create'});
-      if(notReady)return Object.freeze(result);
+      if(terminal)return Object.freeze(result);
       const controller=new AbortController();
       activeAttempts.set(result.attemptId,{scope:key(scope),conversationId:result.conversationId,controller});
       return Object.freeze({...result,signal:controller.signal});
@@ -199,7 +202,17 @@ function openConversationStore({engine,repoRoot,maintenanceLock,schemaVersion=2}
       createAndReserve(principal,ticket,input){return admit(principal,ticket,input,'create');},
       appendAndReserve(principal,ticket,input){return admit(principal,ticket,input,'append');},
       ...(schemaVersion===3?{
-        recordLocalNotReady(principal,kind,ticket,input){return admit(principal,ticket,input,kind,true);},
+        recordLocalNotReady(principal,kind,ticket,input){
+          return admit(principal,ticket,input,kind,{state:'FAILED',failureCode:'LOCAL_MODEL_NOT_READY'});
+        },
+        recordLocalStaticReply(principal,kind,ticket,input,disposition){
+          // Accept only the closed deterministic contract, never arbitrary
+          // answer strings supplied under the name of a static reply.
+          const {classifyText,validateDisposition,staticReply}=require('../../../core/answer-only/classifier-contract');
+          if(!['ACTION','UNSUPPORTED_ACTION','CLARIFY'].includes(disposition)||validateDisposition(classifyText(input))!==disposition)
+            fail('CONVERSATION_REQUEST_INVALID');
+          return admit(principal,ticket,input,kind,{state:'COMPLETED',answer:staticReply(disposition,input)});
+        },
         cancelTicket(principal,kind,ticket){
           const scope=ownScope(principal);checkBarrier(scope);ensureUsable(scope);
           if(kind!=='create'&&kind!=='append')fail('CONVERSATION_REQUEST_INVALID');
@@ -231,7 +244,7 @@ function openConversationStore({engine,repoRoot,maintenanceLock,schemaVersion=2}
         const scope=ownScope(principal);
         if(!validId(id)||!validId(requestId))fail('CONVERSATION_REQUEST_INVALID');
         const t=readReady(scope)?.conversations.find(c=>c.id===id)?.turns.find(t=>t.requestId===requestId);
-        return Object.freeze(t?{state:t.state,conversationId:id,turnId:t.id,reserved:false,...(schemaVersion===3?{source:t.source,failureCode:t.failureCode}:{})}:{state:'UNKNOWN',reserved:false});
+        return Object.freeze(t?{state:t.state,conversationId:id,turnId:t.id,reserved:false,...(schemaVersion===3?{source:t.source,failureCode:t.failureCode,...(t.state==='COMPLETED'?{answer:t.answer}:{})}:{})}:{state:'UNKNOWN',reserved:false});
       },
       listOwn(principal,options={}){
         const scope=ownScope(principal);

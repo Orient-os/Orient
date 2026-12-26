@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
+const { performance } = require('node:perf_hooks');
 const { setTimeout: delay } = require('node:timers/promises');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -245,7 +246,9 @@ test('PostgreSQL 17 provisions isolated ORIENT roles and transfers owned objects
         const migrationEnv = { ORIENT_MIGRATION_DATABASE_URL: migrator.toString() };
         await exerciseRuntimeStartup(runtime.toString(), { expectedFailure: true });
         assert.equal((await admin.query("SELECT to_regclass('public.schema_migrations') AS ledger")).rows[0].ledger, null);
+        const migrationStart = performance.now();
         await migratePostgres({ env: migrationEnv });
+        const migrationMs = Number((performance.now() - migrationStart).toFixed(2));
         const tables = ['schema_migrations', 'executions', 'events', 'idempotency', 'checkpoints',
           'execution_resume_leases', 'workflows', 'workflow_leases', 'workflow_dispatch_claims',
           'approvals', 'worker_nodes', 'tenant_quota_limits', 'tenant_quota_reservations',
@@ -278,7 +281,32 @@ test('PostgreSQL 17 provisions isolated ORIENT roles and transfers owned objects
         const catalogBefore = (await admin.query(catalogSql)).rows;
         const ledgerBefore = (await admin.query(ledgerSql)).rows;
         await exerciseRuntimeStartup(runtime.toString());
-        await proveCallerReadContract(t, admin, runtime.toString());
+        const load = await proveCallerReadContract(t, admin, runtime.toString());
+        await t.test('bounded PostgreSQL load measures queueing and recovery across tenants', () => {
+          assert.ok(load, 'missing PostgreSQL contention evidence');
+          assert.equal(load.schemaVersion, MIGRATIONS.at(-1).version);
+          assert.equal(load.tenants, 2);
+          const soak = process.env.ORIENT_TEST_POSTGRES_SOAK === '1';
+          assert.equal(load.requests, soak ? 19216 : 128);
+          assert.equal(load.concurrency, 16);
+          assert.equal(load.pauseMs, soak ? 250 : 0);
+          assert.ok(load.elapsedMs >= (soak ? 300000 : 0));
+          assert.equal(load.errors, 0);
+          assert.equal(load.pool.limit, 2);
+          assert.equal(load.pool.peakActive, 2);
+          assert.ok(load.pool.peakWaiting > 0 && load.pool.peakWaiting <= load.concurrency - load.pool.limit);
+          assert.equal(load.pool.checkouts, load.requests);
+          assert.equal(load.pool.pendingAfter, 0);
+          assert.equal(load.pool.checkedOutAfter, 0);
+          assert.equal(load.lockTimeouts, 2);
+          assert.equal(load.recoveryReads, 4);
+          for (const sample of [load.latencyMs, load.pool.acquireMs]) {
+            assert.ok(sample.p50 > 0 && sample.p50 <= sample.p95 && sample.p95 <= sample.p99);
+          }
+          assert.ok(load.throughputPerSec > 0 && load.peakRSSMiB > 0 && load.cpuMs >= 0);
+          assert.ok(load.ledgerMs >= 0 && migrationMs >= 0);
+          t.diagnostic('PostgreSQL read benchmark ' + JSON.stringify({ migrationMs, ...load }));
+        });
         assert.deepEqual((await admin.query(catalogSql)).rows, catalogBefore);
         assert.deepEqual((await admin.query(ledgerSql)).rows, ledgerBefore);
         const privileges = (await admin.query(`SELECT c.relname,

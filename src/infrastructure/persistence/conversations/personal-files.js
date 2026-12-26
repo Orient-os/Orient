@@ -5,7 +5,7 @@ const { createHash } = require('node:crypto');
 const ensureDirectory = require('../../filesystem/private-storage-directory');
 const { ownScope, invariant } = require('../../../core/conversations/conversation-aggregate');
 const { transact, MAX_BYTES } = require('../../../core/runtime/personal-workspace');
-const { atomicWrite, boundedRead, syncDirectory, same } = require('./private-json');
+const { atomicWrite, boundedRead, syncDirectory, same, cleanTemps } = require('./private-json');
 const DIRECTORY = 'personal-workspaces-v1';
 function nameFor(scope) {
   return (
@@ -15,22 +15,26 @@ function nameFor(scope) {
   );
 }
 
+function workspaceDirectory(directory, identity) {
+  const s = fs.lstatSync(directory, { bigint: true });
+  invariant(
+    s.isDirectory() &&
+      s.uid === BigInt(process.getuid()) &&
+      (s.mode & 0o7777n) === 0o700n &&
+      fs.realpathSync(directory) === directory &&
+      (!identity || same(s, identity))
+  );
+  return s;
+}
+
 // A per-account sidecar under the same verified Runtime lifetime lock in
 // both supported modes. No client string is used as a path component.
 function createPersonalFiles(agentDirectory, verify) {
   const directory = path.join(agentDirectory, DIRECTORY);
-  let identity;
+  let identity, recovered = false;
   const check = () => {
     verify();
-    const s = fs.lstatSync(directory, { bigint: true });
-    invariant(
-      s.isDirectory() &&
-        s.uid === BigInt(process.getuid()) &&
-        (s.mode & 0o7777n) === 0o700n &&
-        fs.realpathSync(directory) === directory &&
-        (!identity || same(s, identity))
-    );
-    identity = s;
+    identity = workspaceDirectory(directory, identity);
   };
   return (principal, body) => {
     const scope = ownScope(principal);
@@ -48,6 +52,13 @@ function createPersonalFiles(agentDirectory, verify) {
       syncDirectory(agentDirectory);
       check();
     }
+    // Only the first authenticated workspace access under the lifetime lock
+    // can recover an earlier writer. Never serve or promote uncommitted bytes.
+    if (!recovered) {
+      cleanTemps(directory, check, { engineMarker: false, maxBytes: MAX_BYTES });
+      check();
+      recovered = true;
+    }
     const file = path.join(directory, nameFor(scope));
     const previous = boundedRead(file, MAX_BYTES);
     check();
@@ -57,4 +68,4 @@ function createPersonalFiles(agentDirectory, verify) {
     return decision.result;
   };
 }
-module.exports = { createPersonalFiles, nameFor, DIRECTORY };
+module.exports = { createPersonalFiles, nameFor, DIRECTORY, workspaceDirectory };

@@ -343,11 +343,19 @@ class SecureSqliteDatabase {
     return this.connection.prepare(sql).run(...params);
   }
 
-  query(sql, params = []) {
+  #prepareQuery(sql, params) {
     this.assertOpen();
     if (typeof sql !== 'string' || !sql.trim()) throw new TypeError('SQL statement is required');
     if (!Array.isArray(params)) throw new TypeError('SQL parameters must be an array');
-    return this.connection.prepare(sql).all(...params);
+    return this.connection.prepare(sql);
+  }
+
+  query(sql, params = []) {
+    return this.#prepareQuery(sql, params).all(...params);
+  }
+
+  iterate(sql, params = []) {
+    return this.#prepareQuery(sql, params).iterate(...params);
   }
 
   exec(sql) {

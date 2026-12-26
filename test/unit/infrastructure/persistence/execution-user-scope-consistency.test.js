@@ -119,3 +119,24 @@ test('standalone SQLite repository cannot prove ownership without its execution 
   const standalone = new events.constructor(db);
   assert.throws(() => standalone.findByExecutionId('own', options), { code: 'EXECUTION_NOT_FOUND' });
 });
+
+test('personal SQLite pagination uses a single ordered scan and retains only the requested page', t => {
+  const { db, executions } = fixture(t, 'sqlite');
+  const record = { tenantId: 'local', userId: 'caller-a', id: 'legacy', updatedAt: timestamp };
+  db.run('INSERT INTO executions(execution_id,payload,updated_at) VALUES(?,?,?)',
+    ['missing', JSON.stringify(record), timestamp]);
+  // The original principal-scoped API still includes its legacy row.
+  assert.equal(executions.findPage(options).total, 3);
+  t.mock.method(executions, 'findAll', () => assert.fail('personal page materialized the full history'));
+  const scan = t.mock.method(db, 'iterate');
+  const request = { ...options, personalTasksOnly: true, limit: 1 };
+  assert.deepEqual(executions.findPage(request).executions.map(row => row.executionId), ['own-empty']);
+  assert.equal(scan.mock.callCount(), 1);
+  const next = executions.findPage({ ...request, offset: 1 });
+  assert.equal(scan.mock.callCount(), 2);
+  assert.equal(next.total, 2);
+  assert.deepEqual(next.executions.map(row => row.executionId), ['own']);
+  assert.throws(() => executions.findPage({ ...request, tenantId: 'other' }), { code: 'TENANT_PERSISTENCE_MISMATCH' });
+  assert.throws(() => executions.findPage({ ...request, persistencePrincipal: null }));
+  assert.equal(scan.mock.callCount(), 2);
+});

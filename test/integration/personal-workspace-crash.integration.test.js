@@ -147,14 +147,14 @@ test('a failed audit preserves staging bytes, then an interrupted cleanup resume
   assert.ok(fs.existsSync(other));
 });
 
-test('reject unknown names, links and unsafe modes before unlinking any scratch file', linux, async t => {
-  const { site, dir, first, other } = setup(t);
+test('suspicious staging blocks removal, but preserves access to the committed workspace', linux, async t => {
+  const { site, dir, first, other, note } = setup(t);
   const temp = first + '.tmp.' + randomUUID();
   fs.writeFileSync(temp, 'partial', { mode: 0o600 });
   for (const type of ['bad-uuid', 'wrong-version', 'symlink', 'hardlink', 'mode', 'directory', 'oversize']) {
     const suffix = type === 'bad-uuid' ? 'unfinished' : type === 'wrong-version' ?
       '22222222-aaaa-1bbb-8888-eeeeeeeeeeee' : randomUUID();
-    const invalid = other + '.tmp.' + suffix;
+    const invalid = first + '.tmp.' + suffix;
     if (type === 'symlink') fs.symlinkSync(first, invalid);
     else if (type === 'hardlink') fs.linkSync(other, invalid);
     else if (type === 'directory') fs.mkdirSync(invalid, { mode: 0o700 });
@@ -165,7 +165,7 @@ test('reject unknown names, links and unsafe modes before unlinking any scratch 
     }
     await assert.rejects(deleteUserData({ ...site, ...all }));
     assert.equal(pendingDeletion(site.config), false);
-    assert.throws(() => reopen(site));
+    assert.deepEqual(reopen(site).map(item => item.id), [note.id]);
     assert.ok(fs.existsSync(temp));
     assert.ok(fs.existsSync(invalid));
     assert.equal(fs.readdirSync(dir).length, 4);
@@ -245,4 +245,139 @@ test('tenant deletion refuses a complete staging record inconsistent with its co
   assert.deepEqual(fs.readFileSync(temp), fs.readFileSync(other));
   assert.ok(fs.existsSync(first));
   assert.equal(site.read(site.ownerDataRoot, 'owner.json').sessions.length, 1);
+});
+
+for (const engine of ['json', 'sqlite']) {
+  test(engine + ' recovers only the verified account, once per owner under the same lock', linux, t => {
+    const { site, first, other, dir } = setup(t, engine);
+    const sameTenant = createPersistencePrincipal({
+      tenantId: a.tenantId, userId: 'someone-else', role: 'user', sessionId: randomUUID()
+    });
+    const accounts = [a, b, sameTenant];
+    const paths = [first, other, path.join(dir, nameFor(sameTenant))];
+    const temps = paths.map(file => file + '.tmp.' + randomUUID());
+    temps.forEach((file, i) => fs.writeFileSync(file, 'torn-' + i, { mode: 0o600 }));
+    const maintenanceLock = acquireMaintenanceLock({ repoRoot: site.repoRoot });
+    let store;
+    try {
+      store = openConversationStore({ repoRoot: site.repoRoot, maintenanceLock, engine, schemaVersion: 3 });
+      for (const i of [0, 1, 2]) {
+        const result = store.workspace(accounts[i], { kind: 'files' });
+        assert.equal(result.status, 200);
+        assert.equal(fs.existsSync(temps[i]), false);
+        for (let j = i + 1; j < accounts.length; j++)
+          assert.equal(fs.readFileSync(temps[j], 'utf8'), 'torn-' + j);
+        // A new file was not in the original crash snapshot.
+        fs.writeFileSync(temps[i], 'later', { mode: 0o600 });
+        assert.equal(store.workspace(accounts[i], save).status, 200);
+      }
+      for (const file of temps) assert.equal(fs.readFileSync(file, 'utf8'), 'later');
+    } finally {
+      store?.close();
+      maintenanceLock.release();
+    }
+  });
+
+  test(engine + ' an unrelated unsafe file cannot block another workspace or be followed during recovery', linux, async t => {
+    const { site, note, first, other } = setup(t, engine);
+    const aTemp = first + '.tmp.' + randomUUID(), bTemp = other + '.tmp.' + randomUUID();
+    const original = fs.readFileSync(first);
+    fs.writeFileSync(aTemp, 'partial', { mode: 0o600 });
+    fs.symlinkSync(first, bTemp);
+    const probe = fs.lstatSync;
+    let foreignInspections = 0;
+    const intercepted = t.mock.method(fs, 'lstatSync', function (name, options) {
+      if (name === bTemp) foreignInspections++;
+      return probe.call(this, name, options);
+    });
+    try {
+      assert.deepEqual(reopen(site).map(item => item.id), [note.id]);
+      assert.equal(foreignInspections, 0);
+    } finally { intercepted.mock.restore(); }
+    assert.equal(fs.existsSync(aTemp), false);
+    assert.ok(fs.lstatSync(bTemp).isSymbolicLink());
+    assert.deepEqual(fs.readFileSync(first), original);
+    await assert.rejects(deleteUserData({ ...site, ...all }), error => {
+      assert.equal(error.code, 'DATA_DELETE_RECORD_INVALID');
+      assert.ok(error.message.includes(path.basename(bTemp)));
+      assert.ok(!error.message.includes(first));
+      return true;
+    });
+    assert.equal(pendingDeletion(site.config), false);
+  });
+}
+
+test('unexpected filenames are escaped for the authenticated local operator only', linux, async t => {
+  const { site, first, note, dir } = setup(t);
+  const unknown = 'problem\n\u001b[2J\u202e.txt';
+  const target = path.join(dir, unknown);
+  fs.writeFileSync(target, 'preserve', { mode: 0o600 });
+  const prior = fs.readFileSync(first);
+  assert.deepEqual(reopen(site).map(item => item.id), [note.id]);
+  await assert.rejects(deleteUserData({ ...site, ...all, password: 'wrong' }), error => {
+    assert.equal(error.code, 'BACKUP_OWNER_PASSWORD_REJECTED');
+    assert.doesNotMatch(error.message, /problem/);
+    return true;
+  });
+  await assert.rejects(deleteUserData({ ...site, ...all }), error => {
+    assert.equal(error.code, 'DATA_DELETE_RECOVERY_REQUIRED');
+    assert.ok(error.message.includes(encodeURIComponent(unknown)));
+    assert.doesNotMatch(error.message, /[\r\n\u001b\u202e]/);
+    assert.ok(!error.message.includes(dir));
+    return true;
+  });
+  assert.equal(pendingDeletion(site.config), false);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'preserve');
+  assert.deepEqual(fs.readFileSync(first), prior);
+});
+
+test('non-UTF-8 directory entries have unambiguous local diagnostics and never become a path', linux, async t => {
+  const { site, note, dir } = setup(t);
+  const leaf = Buffer.from([0xff, 0x2e, 0x1b, 0x0a]);
+  const file = Buffer.concat([Buffer.from(dir + '/'), leaf]);
+  fs.writeFileSync(file, 'preserved', { mode: 0o600 });
+  assert.deepEqual(reopen(site).map(item => item.id), [note.id]);
+  await assert.rejects(deleteUserData({ ...site, ...all }), error => {
+    assert.equal(error.code, 'DATA_DELETE_RECOVERY_REQUIRED');
+    assert.ok(error.message.endsWith(leaf.toString('hex')));
+    return true;
+  });
+  assert.equal(fs.readFileSync(file, 'utf8'), 'preserved');
+  assert.equal(pendingDeletion(site.config), false);
+});
+
+test('suspicious staging never bypasses committed file validation or changes a link target', linux, t => {
+  const { site, first, other } = setup(t);
+  const before = fs.readFileSync(other);
+  const bad = first + '.tmp.' + randomUUID();
+  fs.symlinkSync(other, bad);
+  fs.unlinkSync(first);
+  fs.symlinkSync(other, first);
+  assert.throws(() => reopen(site), { code: 'CONVERSATION_STORAGE_UNAVAILABLE' });
+  assert.ok(fs.lstatSync(bad).isSymbolicLink());
+  assert.ok(fs.lstatSync(first).isSymbolicLink());
+  assert.deepEqual(fs.readFileSync(other), before);
+});
+
+test('a changed candidate between initial inspection and cleanup stops recovery without unlink', linux, t => {
+  const { site, first } = setup(t);
+  const temp = first + '.tmp.' + randomUUID();
+  fs.writeFileSync(temp, 'abandoned', { mode: 0o600 });
+  const original = fs.lstatSync;
+  let swapped = false;
+  const mock = t.mock.method(fs, 'lstatSync', function (name, options) {
+    const stat = original.call(this, name, options);
+    if (name === temp && !swapped) {
+      swapped = true;
+      fs.renameSync(temp, temp + '.kept');
+      fs.writeFileSync(temp, 'unrelated', { mode: 0o600 });
+    }
+    return stat;
+  });
+  try {
+    assert.throws(() => reopen(site), { code: 'CONVERSATION_STORAGE_UNAVAILABLE' });
+    assert.equal(swapped, true);
+    assert.equal(fs.readFileSync(temp, 'utf8'), 'unrelated');
+    assert.equal(fs.readFileSync(temp + '.kept', 'utf8'), 'abandoned');
+  } finally { mock.mock.restore(); }
 });

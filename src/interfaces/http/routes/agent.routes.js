@@ -51,7 +51,7 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
       }));
     },
 
-    async tasks(req, res, persistencePrincipal = null) {
+    async tasks(req, res, persistencePrincipal = null, personal = null) {
       const url = new URL(req.url, 'http://localhost');
       const limitValue = url.searchParams.get('limit');
       const offsetValue = url.searchParams.get('offset');
@@ -62,8 +62,17 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
         throw new AppError('Invalid task pagination', 400, 'VALIDATION_ERROR');
       }
 
-      const result = await agentService.listExecutionSummaries({ limit, offset, ...(persistencePrincipal ? { persistencePrincipal } : {}) });
-      const tasks = (result.executions || []).map(execution => ({
+      const result = await agentService.listExecutionSummaries({ limit, offset,
+        ...(personal ? { personalStatus: true } : {}),
+        ...(persistencePrincipal ? { persistencePrincipal } : {}) });
+      if (personal && !personal.current()) {
+        res.writeHead(401, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ code: 'USER_AUTH_REQUIRED' }));
+        return;
+      }
+      const tasks = (result.executions || []).map(execution => personal ? ({
+        id: execution.executionId, status: execution.status, updatedAt: execution.updatedAt
+      }) : ({
         id: execution.executionId,
         status: execution.status,
         currentStep: execution.currentStep ?? null,

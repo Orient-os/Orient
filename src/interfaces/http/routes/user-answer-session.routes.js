@@ -178,7 +178,7 @@ function createUserAnswerRoutes(options){
   return Object.freeze({
     session:sessionRoute(guard),
     turn:typeof options.storeAccess==='function'
-      ? require('./user-answer-turn.routes').createUserAnswerTurnRoute({guard,storeAccess:options.storeAccess,maxTurnBytes:MAX_TURN_BODY_BYTES,initProof:guard.initProof,lifecycle:options.lifecycle})
+      ? require('./user-answer-turn.routes').createUserAnswerTurnRoute({guard,storeAccess:options.storeAccess,maxTurnBytes:MAX_TURN_BODY_BYTES,initProof:guard.initProof,lifecycle:options.lifecycle,personalDraft:options.personalDraft})
       : null
   });
 }

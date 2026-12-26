@@ -109,15 +109,17 @@ function projectOwnerMetrics(snapshot) {
  return{apiVersion:1,generatedAt,windows,summary};
 }
 
-function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAudit = null, activityAudit = null, ownerAuth = null, ownerMetrics = null, ownerProfile = null, providerRoutes = null, ownerChatStore = null, ownerChatHistoryResolver = null, websiteHandler = null, userSessionResolver = null, callerScopedTaskReads = false, answerOnlySessionEnabled = false, userAnswerStoreAccess = null, userChatLifecycle = null, browserRuntimeGateway = null, browserRuntimeVersion = 'unknown', unsandboxedExecution = false, tenantId = 'local', ownerId = 'owner' }) {
+function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAudit = null, activityAudit = null, ownerAuth = null, ownerMetrics = null, ownerProfile = null, providerRoutes = null, ownerChatStore = null, ownerChatHistoryResolver = null, websiteHandler = null, userSessionResolver = null, callerScopedTaskReads = false, answerOnlySessionEnabled = false, personalDraft = null, userAnswerStoreAccess = null, userChatLifecycle = null, browserRuntimeGateway = null, browserRuntimeVersion = 'unknown', unsandboxedExecution = false, tenantId = 'local', ownerId = 'owner' }) {
   // The new family has no handler at all when disabled. The negative
   // namespace gate prevents fallthrough into existing owner/generic routes.
   const answerRoutes=answerOnlySessionEnabled===true&&ownerAuth?.enabled===true&&
     typeof userSessionResolver==='function'
-    ? require('./routes/user-answer-session.routes').createUserAnswerRoutes({userSessionResolver,tenantId,storeAccess:userAnswerStoreAccess,lifecycle:userChatLifecycle})
+    ? require('./routes/user-answer-session.routes').createUserAnswerRoutes({userSessionResolver,tenantId,storeAccess:userAnswerStoreAccess,lifecycle:userChatLifecycle,personalDraft})
     : null;
   // A non-authorizing, process-local binding prevents an already-open chat tab
   // from reading tasks using a replacement account's cookie.
+  const { validTaskRead, createTaskAdmission } = require('./task-admission');
+  const taskAdmission = createTaskAdmission();
   const userChatSessionKey = randomBytes(32);
   const userChatSessionTag = principal => createHmac('sha256', userChatSessionKey)
     .update(JSON.stringify([principal.tenantId, principal.userId, principal.sessionId]))
@@ -182,6 +184,20 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
     }
 
     try {
+      if (answerRoutes && typeof personalDraft === 'function' && req.method === 'GET' && req.url === '/') {
+        if (!validateLocalRuntimeRequest(req).ok) {
+          sendJson(res, 403, { code: 'USER_ORIGIN_REJECTED' });
+          return;
+        }
+        res.writeHead(302, { Location: '/assistant', 'Cache-Control': 'no-store' });
+        res.end();
+        return;
+      }
+      if (answerRoutes && typeof personalDraft === 'function' &&
+          (requestUrl.pathname === '/assistant' || requestUrl.pathname.startsWith('/assistant/'))) {
+        require('./personal/serve')(req, res);
+        return;
+      }
       if(answerChatNamespace){
         if(!answerRoutes){
           sendJson(res,404,{code:'USER_CHAT_UNAVAILABLE'});return;
@@ -584,7 +600,26 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
           authenticationOutcome = 'authenticated';
           // Reuse only the bounded list projection, explicitly passing the
           // verified user principal. Detail can expose project audit summaries.
-          await agentRoutes.tasks(req, res, userPersistencePrincipal);
+          if (!validTaskRead(req)) {
+            sendJson(res, 400, { code: 'VALIDATION_ERROR' }, { Connection: 'close' });
+            return;
+          }
+          const admission = taskAdmission.take(userPersistencePrincipal);
+          if (admission.retryAfter) {
+            sendJson(res, 429, { code: 'TASK_READ_LIMIT' }, { 'Retry-After': String(admission.retryAfter) });
+            return;
+          }
+          try {
+            await agentRoutes.tasks(req, res, userPersistencePrincipal, {
+              current: () => {
+                const fresh = userSessionResolver(req);
+                return fresh?.userId === userPersistencePrincipal.userId &&
+                  fresh.sessionId === userPersistencePrincipal.sessionId;
+              }
+            });
+          } finally {
+            admission.release();
+          }
           return;
         }
         authenticationOutcome = 'authenticated';

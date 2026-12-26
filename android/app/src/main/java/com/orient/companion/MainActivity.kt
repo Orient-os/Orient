@@ -64,7 +64,15 @@ private val OtpMuted = Color(0xFFA7ABB8)
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { OrientCompanionApp() }
+        setContent {
+            var owner by remember { mutableStateOf(false) }
+            if (owner) {
+                androidx.activity.compose.BackHandler { owner = false }
+                OrientCompanionApp()
+            } else {
+                PersonalAssistant(openOwner = { owner = true })
+            }
+        }
     }
 }
 

@@ -617,6 +617,9 @@ const server =
     userSessionResolver: website.resolveUserSession,
     callerScopedTaskReads: ['json', 'sqlite'].includes(config.persistenceMode),
     answerOnlySessionEnabled,
+    personalDraft: answerOnlySessionEnabled && process.env.ORIENT_PERSONAL_UI_ENABLED === '1'
+      ? (principal, body) => runtime.preparePersonalDraft(principal, body)
+      : null,
     userAnswerStoreAccess: answerOnlySessionEnabled ? accessUserConversationStore : null,
     userChatLifecycle,
     tenantId: config.defaultTenantId,

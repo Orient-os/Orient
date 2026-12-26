@@ -122,6 +122,25 @@ function fileTargets({ config, ownerDataRoot, scope }) {
       }
     }
   }
+  const { DIRECTORY, nameFor } = require('../persistence/conversations/personal-files');
+  const prefix = 'agent/' + DIRECTORY + '/';
+  const workspaceFile = /^[a-f0-9]{64}\.json$/;
+  const addWorkspace = name => addAgent(DIRECTORY + '/' + name, (contents, selected) => {
+    const row = readJson(contents);
+    const tenantId = ownership([row?.tenantId]);
+    if (row?.version !== 1 || typeof row.userId !== 'string' || !row.userId || nameFor(row) !== name) {
+      fail('DATA_DELETE_OWNERSHIP_UNPROVEN', 'Workspace identity could not be verified');
+    }
+    return selected.kind === 'all' || selected.tenantId === tenantId ? removeFile() : { removed: 0, contents };
+  });
+  const workspaces = path.join(root, DIRECTORY);
+  try {
+    if (!fs.lstatSync(workspaces).isDirectory()) fail('DATA_DELETE_RECORD_INVALID', 'Workspace directory is unsafe');
+    for (const name of fs.readdirSync(workspaces)) {
+      if (workspaceFile.test(name)) addWorkspace(name);
+      else if (!name.endsWith('.orient-delete-stage')) fail('DATA_DELETE_RECOVERY_REQUIRED', 'Inspect unfinished workspace writes before deletion');
+    }
+  } catch (error) { if (error.code !== 'ENOENT') throw error; }
   const receipts = path.join(root, 'project-operation-receipts');
   let names = [];
   try {
@@ -145,6 +164,7 @@ function fileTargets({ config, ownerDataRoot, scope }) {
     entries,
     resolve(id) {
       if (!entries.has(id)) {
+        if (id.startsWith(prefix) && workspaceFile.test(id.slice(prefix.length))) addWorkspace(id.slice(prefix.length));
         const name = id.slice('agent/project-operation-receipts/'.length);
         if (id.startsWith('agent/project-operation-receipts/') && /^[a-f0-9]{64}\.json(?:\.intent\.json)?$/.test(name)) addReceipt(name);
         for (const [prefix, register] of [['agent/access-audit.jsonl', addAgent], ['owner/server-activity.jsonl', addOwner]]) {

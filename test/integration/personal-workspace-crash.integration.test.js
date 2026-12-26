@@ -381,3 +381,45 @@ test('a changed candidate between initial inspection and cleanup stops recovery 
     assert.equal(fs.readFileSync(temp + '.kept', 'utf8'), 'abandoned');
   } finally { mock.mock.restore(); }
 });
+
+for (const engine of ['json', 'sqlite']) {
+  test(engine + ' a staging name lost before its first inspection does not block the account', linux, t => {
+    const { site, first, note } = setup(t, engine);
+    const original = fs.readFileSync(first);
+    const gone = first + '.tmp.' + randomUUID(), remaining = first + '.tmp.' + randomUUID();
+    for (const temp of [gone, remaining]) fs.writeFileSync(temp, 'torn', { mode: 0o600 });
+    const maintenanceLock = acquireMaintenanceLock({ repoRoot: site.repoRoot });
+    let store;
+    try {
+      store = openConversationStore({ repoRoot: site.repoRoot, maintenanceLock, engine, schemaVersion: 3 });
+      assert.equal(store.workspace(b, { kind: 'files' }).status, 200);
+      fs.unlinkSync(gone);
+      const files = () => store.workspace(a, { kind: 'files' }).items.map(item => item.id);
+      assert.deepEqual(files(), [note.id]);
+      assert.equal(fs.existsSync(remaining), false);
+      fs.writeFileSync(gone, 'new write', { mode: 0o600 });
+      assert.deepEqual(files(), [note.id]);
+      assert.equal(fs.readFileSync(gone, 'utf8'), 'new write');
+      assert.deepEqual(fs.readFileSync(first), original);
+    } finally {
+      store?.close();
+      maintenanceLock.release();
+    }
+  });
+}
+
+test('loss after staging inspection still stops recovery before unlink', linux, t => {
+  const { site, first } = setup(t);
+  const temp = first + '.tmp.' + randomUUID();
+  fs.writeFileSync(temp, 'torn', { mode: 0o600 });
+  const original = fs.lstatSync;
+  const probe = t.mock.method(fs, 'lstatSync', function (file, options) {
+    const stat = original.call(this, file, options);
+    if (file === temp && stat) fs.renameSync(temp, temp + '.moved');
+    return stat;
+  });
+  try {
+    assert.throws(() => reopen(site), { code: 'CONVERSATION_STORAGE_UNAVAILABLE' });
+    assert.equal(fs.readFileSync(temp + '.moved', 'utf8'), 'torn');
+  } finally { probe.mock.restore(); }
+});

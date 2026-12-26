@@ -138,12 +138,66 @@ test('verification failure rolls the project back to its pre-execution state', a
   fs.writeFileSync(manifestPath, original);
 
   const runtime = createRuntime(root, { projectPolicy: { allowCommands: true, allowedCommands: ['node'] } });
-  const result = await runtime.execute('حلل المشروع واكتشف مشكلة واقترح تغييرًا آمنًا ثم نفذ التغيير وتحقق منه', testExecutionOptions(runtime));
+  const options = testExecutionOptions(runtime);
+  let failure;
+  await assert.rejects(
+    runtime.execute('حلل المشروع واكتشف مشكلة واقترح تغييرًا آمنًا ثم نفذ التغيير وتحقق منه', options),
+    error => {
+      failure = error;
+      assert.equal(error.statusCode, 409);
+      assert.equal(error.code, 'PROJECT_EXECUTION_ROLLED_BACK');
+      assert.equal(error.projectOutcome?.kind, 'rolled_back');
+      assert.match(error.projectOutcome.receiptRef, /^[a-f0-9]{64}$/);
+      assert.ok(error.executionId);
+      return true;
+    }
+  );
+  const scope = { tenantId: runtime.tenantId, persistencePrincipal: options.persistencePrincipal };
+  const execution = await runtime.persistence.executions.findById(failure.executionId, scope);
+  assert.equal(execution.status, 'failed');
+  assert.equal(execution.goal.status, 'failed');
+  assert.deepEqual(execution.metadata.projectOutcome, failure.projectOutcome);
+  const step = execution.steps.find(item => item.tool === 'project.execute_change');
+  assert.equal(step.status, 'failed');
+  assert.equal(step.result.status, 'failed');
+  assert.equal(step.result.verification.status, 'failed');
+  assert.equal(step.result.rollback.rolledBack, true);
+  assert.deepEqual(step.result.projectOutcome, failure.projectOutcome);
+  assert.deepEqual(fs.readFileSync(manifestPath), Buffer.from(original));
 
-  assert.equal(result.type, 'tool_result');
-  assert.equal(result.result.status, 'failed', JSON.stringify(result.result));
-  assert.equal(result.result.rollback.rolledBack, true);
-  assert.equal(fs.readFileSync(manifestPath, 'utf8'), original);
+  const events = await runtime.persistence.events.findByExecutionId(failure.executionId, scope);
+  const types = events.map(event => event.type);
+  assert.ok(events.some(event => event.type === 'execution.step.failed' && event.data?.tool === 'project.execute_change'));
+  assert.ok(!events.some(event => event.type === 'execution.step.completed' && event.data?.tool === 'project.execute_change'));
+  assert.ok(types.includes('goal.failed') && types.includes('execution.failed'));
+  assert.ok(!types.includes('goal.completed') && !types.includes('execution.completed'));
+
+  const receiptDirectory = path.join(runtime.projectDoctorTestStateRoot, 'project-operation-receipts');
+  const receiptNames = fs.readdirSync(receiptDirectory).filter(name => /^[a-f0-9]{64}\.json$/.test(name));
+  assert.deepEqual(receiptNames, [failure.projectOutcome.receiptRef + '.json']);
+  const receiptPath = path.join(receiptDirectory, receiptNames[0]);
+  const receiptBytes = fs.readFileSync(receiptPath);
+  const receipt = new ProjectOperationReceiptStore({ directory: receiptDirectory }).read({
+    operationId: step.operationId, tenantId: runtime.tenantId
+  });
+  assert.equal(receipt.outcome, 'rolled_back');
+  assert.equal(receipt.result.status, 'failed');
+  assert.equal(receipt.result.rollback.rolledBack, true);
+  assert.equal(receipt.result.verification.status, 'failed');
+  assert.equal(crypto.createHash('sha256').update(runtime.tenantId + '\0' + step.operationId).digest('hex'),
+    failure.projectOutcome.receiptRef);
+  const lockPath = path.join(receiptDirectory, 'workspace-locks', receipt.workspaceId + '.lock');
+  assert.equal(fs.existsSync(lockPath), false);
+
+  const replay = await runtime.resume(failure.executionId, {}, null, options.persistencePrincipal);
+  assert.equal(replay.resumed, false);
+  assert.equal(replay.reason, 'execution_already_terminal');
+  assert.equal(replay.execution.status, 'failed');
+  assert.deepEqual(replay.execution.metadata.projectOutcome, failure.projectOutcome);
+  assert.deepEqual(fs.readdirSync(receiptDirectory).filter(name => /^[a-f0-9]{64}\.json$/.test(name)), receiptNames);
+  assert.deepEqual(fs.readFileSync(receiptPath), receiptBytes);
+  assert.deepEqual(fs.readFileSync(manifestPath), Buffer.from(original));
+  assert.equal(fs.existsSync(lockPath), false);
 
   runtime.shutdown({ cancelQueued: false });
   fs.rmSync(root, { recursive: true, force: true });

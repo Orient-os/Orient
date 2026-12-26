@@ -128,15 +128,18 @@ async function stopServer(server) {
   }
 }
 
-async function checkOwnerResume(t, { freshOwnerSession, realSandbox = !freshOwnerSession }) {
+async function checkOwnerResume(t, { freshOwnerSession, realSandbox = !freshOwnerSession, rollbackEvidence = false, rollbackFailureEvidence = false }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-http-approval-restart-'));
   const agentDataRoot = path.join(path.dirname(root), path.basename(root) + '.orient-agent-data');
   let runtime;
   let server;
   let executions = 0;
-  const probe = !realSandbox ? async () => {
+  const probe = !realSandbox ? async (_input, context) => {
     executions += 1;
-    return { changed: true };
+    // Controlled success probe only; real sandbox cases still require a durable receipt.
+    return { changed: true, status: 'verified', verification: { status: 'passed', failed: 0 },
+      projectOutcome: { kind: 'verified', receiptRef: require('node:crypto').createHash('sha256')
+        .update(context.tenantId + '\0' + context.operationId).digest('hex') } };
   } : null;
   const packagePath = path.join(root, 'package.json');
   const originalPackage = '{"name":"http-approval-restart"}\n';
@@ -163,7 +166,9 @@ async function checkOwnerResume(t, { freshOwnerSession, realSandbox = !freshOwne
     fs.mkdirSync(path.join(root, 'test'), { recursive: true });
     fs.writeFileSync(path.join(root, 'AGENT.md'), '# HTTP approval restart fixture\n');
     fs.writeFileSync(path.join(root, 'test', 'smoke.test.js'),
-      "const test = require('node:test'); const assert = require('node:assert/strict'); test('smoke', () => assert.equal(1, 1));\n");
+      rollbackEvidence || rollbackFailureEvidence
+        ? "const test = require('node:test'); const assert = require('node:assert/strict'); test('smoke', () => assert.equal(1, 2));\n"
+        : "const test = require('node:test'); const assert = require('node:assert/strict'); test('smoke', () => assert.equal(1, 1));\n");
     fs.writeFileSync(packagePath, originalPackage);
 
     if (!freshOwnerSession && !await sandboxAvailable(root)) {
@@ -316,8 +321,130 @@ async function checkOwnerResume(t, { freshOwnerSession, realSandbox = !freshOwne
       body: JSON.stringify({ approval: { approvalId: challenge.approvalId } })
     });
     const resumeBody = await resume.text();
-    assert.equal(resume.status, 200, resumeBody);
     const resumed = JSON.parse(resumeBody);
+    if (rollbackFailureEvidence) {
+      assert.equal(resume.status, 409, resumeBody);
+      assert.equal(resumed.code, 'PROJECT_EXECUTION_OUTCOME_UNKNOWN');
+      assert.equal(resumed.retryable, false);
+      assert.deepEqual(resumed.task.projectOutcome, { kind: 'unknown' });
+      const record = await persistence.executions.findById(challenge.executionId, { tenantId: TENANT, persistencePrincipal });
+      const step = record.steps.find(entry => entry.tool === 'project.execute_change');
+      assert.equal(record.status, 'failed');
+      assert.equal(step.status, 'failed');
+      assert.equal(step.result.status, 'rollback-failed');
+      assert.equal(step.result.rollback.rolledBack, false);
+      assert.deepEqual(step.result.projectOutcome, { kind: 'unknown' });
+      assert.ok(record.observations.filter(o => o.tool === 'project.execute_change').every(o => o.success === false));
+      assert.deepEqual(receiptFiles(), []);
+      const intentNames = fs.readdirSync(receiptsPath).filter(name => /^[a-f0-9]{64}\.json\.intent\.json$/.test(name));
+      assert.equal(intentNames.length, 1);
+      const intentPath = path.join(receiptsPath, intentNames[0]);
+      const intentBytes = fs.readFileSync(intentPath);
+      const intent = JSON.parse(intentBytes);
+      const lockPath = path.join(receiptsPath, 'workspace-locks', intent.workspaceId + '.lock');
+      assert.ok(fs.existsSync(lockPath), 'unproven rollback retains workspace lock');
+      const current = fs.readFileSync(packagePath, 'utf8');
+      assert.notEqual(current, originalPackage, 'fixture intentionally prevents rollback; do not claim restoration');
+      const replay = await fetch(origin + '/owner/executions/' + encodeURIComponent(challenge.executionId) + '/resume', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Origin: origin, Cookie: resumeCookie, 'x-orient-csrf': resumeCsrf },
+        body: JSON.stringify({ approval: { approvalId: challenge.approvalId } })
+      });
+      assert.equal(replay.status, 200);
+      const replayed = await replay.json();
+      assert.equal(replayed.resumed, false);
+      assert.equal(replayed.reason, 'execution_already_terminal');
+      assert.deepEqual(replayed.execution.projectOutcome, { kind: 'unknown' });
+      assert.deepEqual(receiptFiles(), []);
+      assert.deepEqual(fs.readFileSync(intentPath), intentBytes);
+      assert.equal(fs.readFileSync(packagePath, 'utf8'), current);
+      assert.ok(fs.existsSync(lockPath));
+      console.log('UNKNOWN_FIXTURE_EVIDENCE ' + JSON.stringify({
+        http: resume.status, persistedStatus: record.status, innerStatus: step.result.status,
+        rollback: step.result.rollback.rolledBack, committedReceiptCount: 0,
+        pendingIntentCount: 1, lockRetained: true, replayed: false, fixtureBytesUnchangedAfterReplay: true
+      }));
+      return;
+    }
+    if (rollbackEvidence) {
+      assert.equal(resume.status, 409, resumeBody);
+      assert.equal(resumed.ok, false);
+      assert.equal(resumed.code, 'PROJECT_EXECUTION_ROLLED_BACK');
+      assert.equal(resumed.retryable, false);
+      assert.equal(resumed.task.id, challenge.executionId);
+      assert.deepEqual(Object.keys(resumed).sort(), ['code', 'message', 'ok', 'retryable', 'task']);
+      assert.equal(resumed.message, 'Project verification failed and changes were rolled back.');
+      assert.equal(resumeBody.includes(root), false);
+      assert.equal(resumeBody.includes('package.json'), false);
+      const record = await persistence.executions.findById(challenge.executionId, { tenantId: TENANT, persistencePrincipal });
+      const step = record.steps.find(entry => entry.tool === 'project.execute_change');
+      assert.ok(step, 'real project mutation result must be persisted');
+      const inner = step.result;
+      const receipts = receiptFiles();
+      assert.equal(receipts.length, 1);
+      const receiptPath = path.join(receiptsPath, receipts[0]);
+      const receiptBytes = fs.readFileSync(receiptPath);
+      const receipt = JSON.parse(receiptBytes);
+      const lockPath = path.join(receiptsPath, 'workspace-locks', receipt.workspaceId + '.lock');
+      const actualPackage = fs.readFileSync(packagePath, 'utf8');
+      const events = await persistence.events.findByExecutionId(challenge.executionId, { tenantId: TENANT, persistencePrincipal });
+      const eventTypes = events.map(event => event.type);
+      const check = inner.verification?.checks?.find(entry => entry.id === 'node-test-suite');
+      const evidence = {
+        http: resume.status, outerStatus: resumed.task.status,
+        persistedExecutionStatus: record.status, stepStatus: step.status,
+        observations: (record.observations || []).filter(o => o.tool === 'project.execute_change').map(o => ({ success: o.success })),
+        innerStatus: inner.status, verificationStatus: inner.verification?.status, failedChecks: inner.verification?.failed,
+        commandCheck: check, rollback: inner.rollback,
+        receiptOutcome: receipt.outcome, receiptResultStatus: receipt.result?.status,
+        receiptSha256: require('node:crypto').createHash('sha256').update(receiptBytes).digest('hex'),
+        receiptVerification: receipt.result?.verification?.status, receiptRollback: receipt.result?.rollback,
+        originalPackage, actualPackage, lockPresent: fs.existsSync(lockPath), eventCount: eventTypes.length, events: eventTypes
+      };
+      console.log('ROLLBACK_EVIDENCE ' + JSON.stringify(evidence));
+      assert.equal(inner.status, 'failed');
+      assert.equal(inner.verification.status, 'failed');
+      assert.equal(check.passed, false);
+      assert.ok((typeof check.error === 'string' && check.error.length > 0) ||
+        (Number.isInteger(check.result?.exitCode) && check.result.exitCode !== 0),
+        'actual command verification refusal or failure evidence is required');
+      assert.equal(inner.rollback.rolledBack, true);
+      assert.equal(actualPackage, originalPackage);
+      assert.equal(receipt.outcome, 'rolled_back');
+      assert.equal(receipt.result.status, 'failed');
+      assert.equal(fs.existsSync(lockPath), false, 'proven rollback releases lock');
+      const replay = await fetch(origin + '/owner/executions/' + encodeURIComponent(challenge.executionId) + '/resume', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Origin: origin, Cookie: resumeCookie, 'x-orient-csrf': resumeCsrf },
+        body: JSON.stringify({ approval: { approvalId: challenge.approvalId } })
+      });
+      const replayed = await replay.json();
+      console.log('ROLLBACK_REPLAY ' + JSON.stringify({ http: replay.status, resumed: replayed.resumed, reason: replayed.reason,
+        receiptBytesUnchanged: receiptBytes.equals(fs.readFileSync(receiptPath)),
+        packageBytesUnchanged: fs.readFileSync(packagePath, 'utf8') === originalPackage,
+        lockPresent: fs.existsSync(lockPath) }));
+      assert.equal(replay.status, 200);
+      assert.equal(replayed.resumed, false);
+      assert.equal(replayed.reason, 'execution_already_terminal');
+      assert.deepEqual(receiptFiles(), receipts);
+      assert.deepEqual(fs.readFileSync(receiptPath), receiptBytes);
+      assert.equal(fs.readFileSync(packagePath, 'utf8'), originalPackage);
+      assert.equal(fs.existsSync(lockPath), false);
+      assert.equal(resumed.task.status, 'failed', 'rolled-back project mutation is not completed work');
+      assert.equal(record.status, 'failed');
+      assert.equal(step.status, 'failed');
+      assert.deepEqual(resumed.task.projectOutcome, { kind: 'rolled_back', receiptRef: receipts[0].slice(0, -5) });
+      assert.deepEqual(replayed.execution.projectOutcome, resumed.task.projectOutcome);
+      assert.equal(replayed.execution.status, 'failed');
+      assert.deepEqual(record.metadata.projectOutcome, resumed.task.projectOutcome);
+      assert.ok(record.observations.filter(o => o.tool === 'project.execute_change').every(o => o.success === false));
+      assert.ok(events.some(event => event.type === 'execution.step.failed' && event.data?.tool === 'project.execute_change'));
+      assert.ok(!events.some(event => event.type === 'execution.step.completed' && event.data?.tool === 'project.execute_change'));
+      assert.ok(eventTypes.includes('goal.failed') && eventTypes.includes('execution.failed'));
+      assert.ok(!eventTypes.includes('goal.completed') && !eventTypes.includes('execution.completed'));
+      return;
+    }
+    assert.equal(resume.status, 200, resumeBody);
     assert.equal(resumed.resumed, true);
     assert.equal(resumed.execution.status, 'completed');
     if (!realSandbox) assert.equal(executions, 1);
@@ -368,4 +495,25 @@ test('durable approval waits for a fresh owner sign-in and explicit resume after
 
 test('a fresh owner session explicitly resumes one verified workspace write after restart', async t => {
   await checkOwnerResume(t, { freshOwnerSession: true, realSandbox: true });
+});
+
+test('rolled-back project verification failure is not reported as completed work', async t => {
+  await checkOwnerResume(t, { freshOwnerSession: true, realSandbox: true, rollbackEvidence: true });
+});
+
+test('injected rollback failure remains unknown with intent and lock retained, without replay', async t => {
+  // Fault injection only: production ProjectModifier normally has a rollback implementation.
+  const ProjectModifier = require('../../src/core/agent/project-builder/modification/project-modifier');
+  const original = ProjectModifier.prototype.rollback;
+  let injected = 0;
+  ProjectModifier.prototype.rollback = async function () {
+    injected += 1;
+    throw Object.assign(new Error('synthetic rollback fault'), { code: 'WORKSPACE_ROLLBACK_CONFLICT' });
+  };
+  try {
+    await checkOwnerResume(t, { freshOwnerSession: true, realSandbox: true, rollbackFailureEvidence: true });
+    assert.equal(injected, 1);
+  } finally {
+    ProjectModifier.prototype.rollback = original;
+  }
 });

@@ -313,3 +313,27 @@ test('trust manifest signing rejects symbol and unknown properties', () => {
     rootPrivateKey: f.rootPrivateKey
   }), error => error.code === 'EVIDENCE_TRUST_MANIFEST_INVALID');
 });
+
+test('acceptance requires an explicit boolean success from the atomic store', async () => {
+  const { create, trustedRootKeys } = fixture();
+  const candidate = create(1);
+  for (const reply of [{ rowCount: 0 }, 'false', 1, undefined]) {
+    const versionStore = { read: async () => null, compareAndSet: async () => reply };
+    await assert.rejects(verifyAndAcceptTrustManifest(candidate, {
+      trustedRootKeys, versionStore, now: TRUST_ACCEPTANCE_NOW
+    }), { code: 'EVIDENCE_TRUST_MANIFEST_STATE_RACE' });
+  }
+});
+
+test('a malformed stored digest stops acceptance before the write', async () => {
+  const { create, trustedRootKeys } = fixture();
+  let calls = 0;
+  const versionStore = {
+    read: async () => ({ version: 1, digest: ['a'.repeat(64)] }),
+    compareAndSet: async () => { calls++; return true; }
+  };
+  await assert.rejects(verifyAndAcceptTrustManifest(create(2), {
+    trustedRootKeys, versionStore, now: TRUST_ACCEPTANCE_NOW
+  }), { code: 'EVIDENCE_TRUST_MANIFEST_STORE_INVALID' });
+  assert.equal(calls, 0);
+});

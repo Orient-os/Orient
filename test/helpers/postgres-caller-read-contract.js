@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { Pool } = require('pg');
 const { PostgresPersistence } = require('../../src/infrastructure/persistence/postgres/postgres-persistence');
 const { createPersistencePrincipal } = require('../../src/core/security/persistence-principal');
+const { measureCallerReads } = require('./postgres-read-load');
 
 // The caller contract is exercised using the real, provisioned runtime login.
 // Only the independent administrator inserts synthetic legacy/corrupt fixtures.
@@ -113,6 +114,15 @@ async function proveCallerReadContract(t, admin, runtimeUrl) {
       assert.deepEqual((await admin.query('SELECT execution_id,payload FROM public.executions ORDER BY execution_id')).rows, before);
       assert.deepEqual((await admin.query('SELECT event_id,payload FROM public.events ORDER BY event_id')).rows, eventsBefore);
     });
+    const load = await measureCallerReads(admin, runtimeUrl, [
+      { tenantId, userId: A, expected },
+      { tenantId: 'foreign', userId: A, expected: ['a-foreign-tenant'] },
+      { tenantId, userId: B, expected: ['b-top'] },
+      { tenantId: 'foreign', userId: B, expected: [] }
+    ]);
+    assert.deepEqual((await admin.query('SELECT execution_id,payload FROM public.executions ORDER BY execution_id')).rows, before);
+    assert.deepEqual((await admin.query('SELECT event_id,payload FROM public.events ORDER BY event_id')).rows, eventsBefore);
+    return load;
   } finally {
     await runtime.end();
     await admin.query('DELETE FROM public.events WHERE event_id=ANY($1::text[])', [events.map(row => row[0])]);

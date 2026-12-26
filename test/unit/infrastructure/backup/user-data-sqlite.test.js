@@ -691,3 +691,243 @@ test('SQLite owner export and restore exclude actual v3 conversation database an
     appVersion:'test',destination:path.join(source.outputDirectory,'wrong-v3-source.orient'),
     storageEngine:'sqlite',databaseFile:path.join(sourceChat.root,'conversations.sqlite')}));
 });
+
+// Opening a database can checkpoint a pending WAL. Compare the complete fixture
+// tree as files, including the staging directory and any sidecars.
+function sqliteFixtureSnapshot(target) {
+  return fs
+    .readdirSync(target.repoRoot, { recursive: true, withFileTypes: true })
+    .map((entry) => {
+      const file = path.join(entry.parentPath, entry.name);
+      const digest = entry.isFile()
+        ? crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+        : null;
+      return [path.relative(target.repoRoot, file), digest];
+    })
+    .sort(([a], [b]) => a.localeCompare(b));
+}
+
+test('SQLite restore rejects damaged archive and individual payload checksums before touching the target', (t) => {
+  if (process.platform !== 'linux') return t.skip('restore v1 supports native Linux only');
+  const source = createSourceFixture(t);
+  const archive = exportSqliteArchive(source).destination;
+  const target = createTargetFixture(t, 'checksum');
+  const before = sqliteFixtureSnapshot(target);
+  const check = (bytes, code) => {
+    const archivePath = path.join(source.outputDirectory, 'damaged.orient');
+    writePrivate(archivePath, bytes);
+    assert.throws(
+      () => restoreArchive({ ...sqliteRestoreContext(target), archivePath, password: target.password }),
+      { code }
+    );
+    assert.deepEqual(sqliteFixtureSnapshot(target), before);
+  };
+  const damaged = fs.readFileSync(archive);
+  damaged[damaged.length - 1] ^= 1;
+  check(damaged, 'BACKUP_ARCHIVE_CHECKSUM_MISMATCH');
+  for (const { name } of decodeArchive(archive).manifest.entries) {
+    const copy = decodeArchive(archive);
+    copy.payloads.get(name)[0] ^= 1;
+    // Keep the archive checksum valid to exercise each manifest entry.
+    check(encodeArchive(copy), 'BACKUP_PAYLOAD_CHECKSUM_MISMATCH');
+  }
+});
+
+// Child runs the real restore or startup gate on a fresh disposable target.
+// It must hit the named transition. A clean exit or a timeout fails the test.
+function interruptSqliteRestore() {
+  const fs = require('node:fs');
+  const { phase, operation, options } = JSON.parse(fs.readFileSync(0, 'utf8'));
+  const backup = require('./src/infrastructure/backup/data-restore-service');
+  const startup = require('./src/infrastructure/backup/startup-recovery-gate');
+
+  const path = require('node:path');
+  const store = require('./src/infrastructure/backup/sqlite-backup-store');
+  const { DatabaseSync } = require('node:sqlite');
+  function reached(step) {
+    if (step !== phase) return;
+    fs.writeSync(1, step);
+    process.kill(process.pid, 'SIGKILL');
+  }
+
+  const rename = fs.renameSync;
+  fs.renameSync = (from, to) => {
+    rename(from, to);
+    const name = path.basename(to);
+    if (name === 'restore-journal.json') {
+      const journal = JSON.parse(fs.readFileSync(to, 'utf8'));
+      const changed = journal.progress.filter((item) => item.status !== 'PENDING').at(-1);
+      reached(journal.state === 'APPLYING' && changed ? changed.key + '-' + changed.status : journal.state);
+    }
+    if (name === 'owner-work-profile.json') reached('write-profile');
+    if (name === 'owner-chat-conversation.json') reached('write-chat');
+    if (name === 'final-journal.json') reached('receipt');
+  };
+  const unlink = fs.unlinkSync;
+  fs.unlinkSync = (file) => {
+    unlink(file);
+    if (path.basename(file) === 'owner-chat-conversation.json') reached('remove-chat');
+  };
+  let table;
+  const write = store.writeSqliteTargetState;
+  store.writeSqliteTargetState = (input) => {
+    table = input.key;
+    write(input);
+    reached('write-' + table);
+    table = undefined;
+  };
+  const exec = DatabaseSync.prototype.exec;
+  DatabaseSync.prototype.exec = function (sql) {
+    const commit = table && /^\s*COMMIT\b/i.test(sql);
+    if (commit) reached('before-commit-' + table);
+    const result = exec.call(this, sql);
+    if (commit) reached('after-commit-' + table);
+    return result;
+  };
+
+  if (operation === 'restore') backup.restoreArchive(options);
+  else startup.runStartupRecoveryGate(options);
+}
+
+function restoreGateOptions(target) {
+  return {
+    repoRoot: target.repoRoot,
+    ownerDataRoot: target.ownerDataRoot,
+    persistenceMode: 'sqlite',
+    config: {
+      persistenceMode: 'sqlite',
+      defaultTenantId: TENANT,
+      dataFile: target.dataFile,
+      agentDataDirectory: target.agentDataDirectory,
+      databaseFile: target.databaseFile
+    }
+  };
+}
+
+function crashAt(target, archivePath, phase, operation = 'restore') {
+  const options =
+    operation === 'restore'
+      ? { ...sqliteRestoreContext(target), archivePath, password: target.password }
+      : restoreGateOptions(target);
+  const child = require('node:child_process').spawnSync(
+    process.execPath,
+    ['-e', '(' + interruptSqliteRestore.toString() + ')()'],
+    {
+      cwd: path.resolve(__dirname, '../../../..'),
+      input: JSON.stringify({ phase, operation, options }),
+      encoding: 'utf8',
+      timeout: 10000
+    }
+  );
+  assert.ifError(child.error);
+  assert.equal(child.signal, 'SIGKILL', operation + ' did not stop at ' + phase + ': ' + child.stderr);
+  assert.equal(child.stdout, phase);
+}
+
+test('SQLite restore SIGKILL at journal, table, owner file and receipt boundaries converges on restart', (t) => {
+  if (process.platform !== 'linux') return t.skip('restore v1 supports native Linux only');
+  const source = createSourceFixture(t);
+  const archive = exportSqliteArchive(source).destination;
+  const { memories, audit } = readSqliteSnapshot(source.databaseFile);
+  const profile = Buffer.from(JSON.stringify(DEFAULT_PROFILE) + '\n');
+  const apply = [
+    'VALIDATING',
+    'STAGING',
+    'PREPARED',
+    'APPLYING',
+    ...['memory', 'audit', 'profile', 'chat'].flatMap((key) => [
+      key + '-STARTED',
+      'write-' + key,
+      key + '-APPLIED'
+    ]),
+    'COMMITTED',
+    'receipt'
+  ];
+  const rollback = [
+    'ROLLING_BACK',
+    'remove-chat',
+    'write-profile',
+    'write-audit',
+    'write-memory',
+    'ROLLED_BACK',
+    'receipt'
+  ];
+  for (const operation of ['restore', 'recovery']) {
+    for (const phase of operation === 'restore' ? apply : rollback) {
+      const target = createTargetFixture(t, phase);
+      writePrivate(target.profilePath, profile);
+      const seeder = new SqlitePersistence({ filePath: target.databaseFile });
+      try {
+        seeder.executions.insert({
+          executionId: 'keep',
+          status: 'completed',
+          metadata: { tenantId: TENANT }
+        });
+      } finally {
+        seeder.close();
+      }
+      const before = readSqliteSnapshot(target.databaseFile);
+      const committed = operation === 'restore' && ['COMMITTED', 'receipt'].includes(phase);
+      if (operation === 'recovery') crashAt(target, archive, 'chat-APPLIED');
+      crashAt(target, archive, phase, operation);
+      const options = restoreGateOptions(target);
+      assert.equal(runStartupRecoveryGate(options).recovered, phase !== 'receipt', phase);
+      const receipts = listRestoreReceipts(target.agentDataDirectory);
+      assert.equal(receipts.length, 1, phase);
+      const bytes = fs.readFileSync(receipts[0]);
+      const receipt = JSON.parse(bytes);
+      assert.equal(receipt.state, committed ? 'COMMITTED' : 'ROLLED_BACK', phase);
+      validateJournal(receipt, sqliteRestoreContext(target));
+      assert.equal(runStartupRecoveryGate(options).recovered, false, phase);
+      assert.deepEqual(listRestoreReceipts(target.agentDataDirectory), receipts);
+      assert.deepEqual(fs.readFileSync(receipts[0]), bytes);
+      assert.deepEqual(
+        readSqliteSnapshot(target.databaseFile),
+        committed ? { ...before, memories, audit } : before,
+        phase
+      );
+      assert.deepEqual(fs.readFileSync(target.profilePath), committed ? source.profileBytes : profile);
+      if (committed) assert.deepEqual(fs.readFileSync(target.chatPath), source.chatBytes);
+      else assert.equal(fs.existsSync(target.chatPath), false);
+      assert.deepEqual(fs.readFileSync(target.identityPath), target.identityBytes);
+      assert.equal(fs.existsSync(path.join(target.agentDataDirectory, 'restore-journal.json')), false);
+      for (const suffix of ['-wal', '-shm', '-journal'])
+        assert.equal(fs.existsSync(target.databaseFile + suffix), false);
+    }
+  }
+});
+
+test('SQLite restore SIGKILL around COMMIT preserves unresolved sidecars and blocks startup repeatedly', (t) => {
+  if (process.platform !== 'linux') return t.skip('restore v1 supports native Linux only');
+  const source = createSourceFixture(t);
+  const archive = exportSqliteArchive(source).destination;
+  for (const operation of ['restore', 'recovery']) {
+    for (const table of ['memory', 'audit']) {
+      for (const point of ['before', 'after']) {
+        const phase = point + '-commit-' + table;
+        const target = createTargetFixture(t, phase);
+        if (operation === 'recovery') crashAt(target, archive, 'chat-APPLIED');
+        crashAt(target, archive, phase, operation);
+        const active = path.join(target.agentDataDirectory, 'restore-journal.json');
+        const journal = JSON.parse(fs.readFileSync(active));
+        const applying = operation === 'restore';
+        assert.equal(journal.state, applying ? 'APPLYING' : 'ROLLING_BACK');
+        assert.equal(
+          journal.progress.find((entry) => entry.key === table).status,
+          applying ? 'STARTED' : 'APPLIED'
+        );
+        for (const suffix of ['-wal', '-shm']) assert.ok(fs.existsSync(target.databaseFile + suffix));
+        const pending = sqliteFixtureSnapshot(target);
+        for (let round = 0; round < 2; round++) {
+          assert.throws(() => runStartupRecoveryGate(restoreGateOptions(target)), {
+            code: 'BACKUP_SQLITE_WAL_UNRESOLVED'
+          });
+          assert.deepEqual(sqliteFixtureSnapshot(target), pending, phase);
+          assert.deepEqual(listRestoreReceipts(target.agentDataDirectory), []);
+          assert.equal(fs.existsSync(target.profilePath), false);
+          assert.equal(fs.existsSync(target.chatPath), false);
+        }
+      }
+    }
+  }
+});

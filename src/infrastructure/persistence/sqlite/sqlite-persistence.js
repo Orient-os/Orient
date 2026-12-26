@@ -44,6 +44,7 @@ function terminalConflict(currentStatus, requestedStatus) {
   return error;
 }
 const { isDeepStrictEqual } = require('node:util');
+const { hasPersonalTaskId } = require('../../../core/execution/personal-task-id');
 const { assertExecutionIdentityUnchanged, preserveExecutionIdentity } = require('../execution-identity');
 const SqliteDatabase = require('./sqlite-database');
 const { SqliteWorkflowRepository, SqliteWorkflowLeaseRepository } = require('./workflow.repository');
@@ -103,9 +104,24 @@ class SqliteExecutionRepository {
       : !tenantId || item.metadata?.tenantId === tenantId || (tenantId === 'local' && !item.metadata?.tenantId));
   }
 
-  findPage({ tenantId = null, limit = 50, offset = 0, persistencePrincipal = null } = {}) {
+  findPage({ tenantId = null, limit = 50, offset = 0, persistencePrincipal = null, personalTasksOnly = false } = {}) {
     const boundedLimit = Number.isInteger(limit) ? Math.max(1, Math.min(limit, 100)) : 50;
     const boundedOffset = Number.isInteger(offset) ? Math.max(0, Math.min(offset, 10000)) : 0;
+    if (personalTasksOnly) {
+      const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
+      if (principal.role !== 'user') throw new Error('USER_AUTH_REQUIRED');
+      // Keep one snapshot for the count and page. Apply the same ownership
+      // checks as findAll, but keep at most one page of decoded payloads.
+      const executions = [];
+      let total = 0;
+      for (const row of this.db.iterate('SELECT payload FROM executions ORDER BY updated_at DESC, execution_id DESC')) {
+        const item = JSON.parse(row.payload);
+        if (!this.matchesReadScope(item, principal) || !hasPersonalTaskId(item)) continue;
+        if (total >= boundedOffset && executions.length < boundedLimit) executions.push(item);
+        total++;
+      }
+      return { total, limit: boundedLimit, offset: boundedOffset, executions };
+    }
     if (persistencePrincipal) {
       const tasks = this.findAll({ tenantId, persistencePrincipal });
       return { total: tasks.length, limit: boundedLimit, offset: boundedOffset,

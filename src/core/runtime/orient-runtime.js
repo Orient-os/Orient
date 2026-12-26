@@ -674,19 +674,23 @@ class OrientRuntime {
     }
     const boundedLimit = Number.isInteger(limit) ? Math.max(1, Math.min(limit, 100)) : 50;
     const boundedOffset = Number.isInteger(offset) ? Math.max(0, Math.min(offset, 10000)) : 0;
+    const scope = {
+      tenantId: this.tenantId,
+      ...(persistencePrincipal ? { persistencePrincipal } : {}),
+      ...(personalStatus ? { personalTasksOnly: true } : {})
+    };
     let total;
     let page;
     if (typeof this.persistence.executions.findPage === 'function') {
       const result = await this.persistence.executions.findPage({
-        tenantId: this.tenantId,
+        ...scope,
         limit: boundedLimit,
-        offset: boundedOffset,
-        ...(persistencePrincipal ? { persistencePrincipal } : {})
+        offset: boundedOffset
       });
       total = result.total;
       page = result.executions;
     } else {
-      const executions = await this.persistence.executions.findAll({ tenantId: this.tenantId, ...(persistencePrincipal ? { persistencePrincipal } : {}) });
+      const executions = await this.persistence.executions.findAll(scope);
       const ordered = executions.sort((a, b) =>
         Date.parse(b.updatedAt || b.startedAt || 0) - Date.parse(a.updatedAt || a.startedAt || 0)
       );

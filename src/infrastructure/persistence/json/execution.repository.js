@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { isDeepStrictEqual } = require('node:util');
+const { hasPersonalTaskId } = require('../../../core/execution/personal-task-id');
 const { assertExecutionIdentityUnchanged, preserveExecutionIdentity } = require('../execution-identity');
 const {
   assertUserPersistencePrincipal,
@@ -299,13 +300,17 @@ class ExecutionRepository {
     return owner === principal.userId || (includeUnowned && owner === null);
   }
 
-  findAll({ tenantId = null, persistencePrincipal, includeUnowned = false } = {}) {
+  findAll({ tenantId = null, persistencePrincipal, includeUnowned = false, personalTasksOnly = false } = {}) {
     const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
     assertUserPersistencePrincipal(principal);
+    if (personalTasksOnly && (principal.role !== 'user' || includeUnowned)) throw new Error('USER_AUTH_REQUIRED');
+    const requestedTenant = personalTasksOnly ? principal.tenantId : tenantId;
     return this.readRaw()
-      .filter(execution => this.matchesReadUser(execution, principal, includeUnowned))
+      // Check the stored ID before normalize can substitute an alias or UUID.
+      .filter(execution => this.matchesReadUser(execution, principal, includeUnowned) &&
+        (!personalTasksOnly || hasPersonalTaskId(execution)))
       .map(execution => this.normalize(execution))
-      .filter(execution => !tenantId || (execution.tenantId ?? 'local') === tenantId);
+      .filter(execution => !requestedTenant || (execution.tenantId ?? 'local') === requestedTenant);
   }
 
   // A direct event read needs an exact canonical execution and strict ownership.

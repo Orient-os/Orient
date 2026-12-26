@@ -232,14 +232,47 @@ async function actual() {
     ]
   }));
   const { db, executions, approvals } = runtime.persistence;
-  if (db)
-    for (const row of records)
-      db.run('INSERT INTO executions(execution_id,payload,updated_at) VALUES (?,?,?)', [
-        row.executionId,
-        JSON.stringify(row),
-        row.updatedAt
-      ]);
-  else require('node:fs').writeFileSync(executions.filePath, JSON.stringify(records));
+  // Seed malformed persisted payloads directly. The SQLite storage key is
+  // deliberately separate from the personal task ID inside each payload.
+  const at = (seconds) => new Date(Date.UTC(2026, 0, 1, 0, 0, seconds)).toISOString();
+  // Enough hidden rows to trigger a false Next button on the 20-row UI.
+  const invalid = [undefined, 'bad/private', '', 'x'.repeat(201), 42];
+  const broken = Array.from({ length: 20 }, (_, i) => ({
+    ...records[4],
+    executionId: invalid[i % invalid.length],
+    updatedAt: at(40 - i * 2),
+    ...(i === 2 ? { id: 'never-use-this-fallback' } : {})
+  }));
+  const stored = [];
+  const addFixture = (rows, malformed = false) => {
+    if (db) {
+      for (const [index, row] of rows.entries())
+        db.run('INSERT INTO executions(execution_id,payload,updated_at) VALUES (?,?,?)', [
+          malformed ? 'malformed-key-' + index : row.executionId,
+          JSON.stringify(row),
+          row.updatedAt
+        ]);
+    } else {
+      stored.push(...rows);
+      require('node:fs').writeFileSync(executions.filePath, JSON.stringify(stored));
+    }
+  };
+  const taskPage = async (offset, expected, count) => {
+    const response = await get('/user/chat/tasks?limit=2&offset=' + offset, {
+      Cookie: a.Cookie,
+      'X-Orient-User-Chat-Session': pageA.sessionTag
+    });
+    assert.equal(response.status, 200);
+    const payload = await response.json();
+    assert.deepEqual(payload.page, { limit: 2, offset, total: count });
+    assert.deepEqual(payload.items.map((item) => item.id), expected);
+    assert.doesNotMatch(JSON.stringify(payload), /private|malformed|never-use|internal-result/);
+  };
+  addFixture(broken, true);
+  await taskPage(0, [], 0);
+  await taskPage(2, [], 0);
+  records.forEach((row, i) => { row.updatedAt = at(39 - i * 2); });
+  addFixture(records);
   for (const id of ['waiting', 'approved']) {
     const decision =
       id === 'approved'
@@ -273,6 +306,10 @@ async function actual() {
     assert.equal(r.status, 200);
     return (await r.json()).items;
   };
+  await taskPage(0, ['waiting', 'approved'], 5);
+  await taskPage(2, ['blocked', 'fallback'], 5);
+  await taskPage(4, ['terminal'], 5);
+  await taskPage(6, [], 5);
   const items = await listTasks(a);
   const durable = process.env.ORIENT_PERSISTENCE_CAPABILITIES === 'approval.durable';
   assert.deepEqual(Object.fromEntries(items.map((i) => [i.id, i.status])), {
@@ -428,6 +465,8 @@ async function actual() {
       await page.getByText('تعذّر الاستئناف', { exact: true }).first().waitFor();
       await page.getByText('بانتظار الموافقة', { exact: true }).waitFor();
       await page.getByText('تمت الموافقة، بانتظار الاستئناف', { exact: true }).waitFor();
+      assert.equal(await page.locator('.task-status').count(), 5);
+      assert.equal(await page.locator('[data-do="next"]').count(), 0);
       await check();
       await snap('tasks');
       assert.doesNotMatch(

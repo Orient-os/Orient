@@ -26,35 +26,70 @@ function validTaskRead(req) {
   return true;
 }
 
-// One gate per server. Only accepted timestamps are retained. Cleanup is
-// lazy, bounded by 64 scopes and 120 admitted reads, with no timer per user.
+// Preserve one opening for the first unserved account. A competing read
+// may use spare capacity, or wait for the earlier of a second opening and
+// expiry of the reservation. A reservation never bypasses the hard cap.
+function sharedDelay(count, cap, first, second, reservedMs) {
+  const hardDelay = count >= cap ? first : 0;
+  if (!reservedMs || count < cap - 1) return hardDelay;
+  const spareDelay = count >= cap ? second : first;
+  return Math.max(hardDelay, Math.min(reservedMs, spareDelay));
+}
+
+// One gate per server. At most 64 scopes, 120 accepted timestamps and
+// one expiring retry key. No request queue, per-session state or timers.
 function createTaskAdmission({ clock = () => performance.now() } = {}) {
   const scopes = new Map();
   const fresh = () => ({ active: 0, times: [] });
   const all = fresh();
   const windowMs = 10000;
+  let priority = null;
   function take(principal) {
     const p = assertPersistencePrincipal(principal);
     if (p.role !== 'user') throw new Error('USER_AUTH_REQUIRED');
     const key = JSON.stringify([p.tenantId, p.userId]);
     const now = clock();
+    if (priority && now >= priority.expires) priority = null;
+    const reservedMs = priority && priority.key !== key ? priority.expires - now : 0;
     const prune = (b) => {
       while (b.times.length && b.times[0] + windowMs <= now) b.times.shift();
     };
     prune(all);
-    let earliest = Infinity;
+    let first = Infinity,
+      second = Infinity;
     for (const [id, bucket] of scopes) {
       prune(bucket);
-      if (!bucket.times.length && !bucket.active) scopes.delete(id);
-      else earliest = Math.min(earliest, bucket.times.length ? bucket.times.at(-1) + windowMs : now + 1000);
+      if (!bucket.times.length && !bucket.active) {
+        scopes.delete(id);
+        continue;
+      }
+      const delay = bucket.times.length ? bucket.times.at(-1) + windowMs - now : 1000;
+      second = Math.min(second, Math.max(first, delay));
+      first = Math.min(first, delay);
     }
     const user = scopes.get(key) ?? fresh();
-    let until = now;
-    if (!scopes.has(key) && scopes.size >= 64) until = earliest;
-    if (user.active >= 4 || all.active >= 24) until = Math.max(until, now + 1000);
-    if (user.times.length >= 12) until = Math.max(until, user.times[0] + windowMs);
-    if (all.times.length >= 120) until = Math.max(until, all.times[0] + windowMs);
-    if (until > now) return { retryAfter: Math.ceil((until - now) / 1000) };
+    const unserved = !scopes.has(key);
+    // The end of a running read is unknown. Poll at one second, respecting
+    // any longer known delay from a rolling window or the account registry.
+    const delay = Math.max(
+      unserved ? sharedDelay(scopes.size, 64, first, second, reservedMs) : 0,
+      user.active >= 4 ? 1000 : 0,
+      user.times.length >= 12 ? user.times[0] + windowMs - now : 0,
+      sharedDelay(all.active, 24, 1000, 1000, reservedMs),
+      sharedDelay(
+        all.times.length,
+        120,
+        all.times[0] + windowMs - now,
+        all.times[1] + windowMs - now,
+        reservedMs
+      )
+    );
+    if (delay > 0) {
+      const retryAfter = Math.ceil(delay / 1000);
+      if (unserved && !priority) priority = { key, expires: now + (retryAfter + 1) * 1000 };
+      return { retryAfter };
+    }
+    if (priority?.key === key) priority = null;
     scopes.set(key, user);
     user.times.push(now);
     all.times.push(now);

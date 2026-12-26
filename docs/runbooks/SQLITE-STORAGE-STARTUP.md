@@ -25,6 +25,33 @@ unlinks its sidecar. A separate controlled test reproduces the original
 These are distinct observations; the exact native CI lookup interleaving is
 not proven by the controlled test.
 
+## Concurrent Linux close during startup
+
+For #554, the failing Node 24 job reached the zero-link check on the one
+fresh inspection. It did not record the first observation or the filename.
+On local ext4, a separate process closing a real SQLite connection reproduced
+the same error during a single close. Two consecutive lookups can still see
+the same detached inode. This is a reproduced failure mechanism. The exact
+sequence in the original CI job remains unknown.
+
+On Linux, after a sidecar disappearance the adapter reads one entry from the
+private parent directory and closes the directory before the one fresh
+inspection. [Linux directory locking](https://docs.kernel.org/filesystems/directory-locking.html)
+serializes directory iteration with an unlink holding the parent exclusively.
+The entry itself has no authority. Only the fresh checks decide whether
+startup can proceed. Directory errors and repeated disappearance still
+abort startup. No SQLite file is opened by this synchronization step.
+No migration timeout, retry count or validation rule changes.
+
+To exercise a single close at a time, set `TMPDIR` to a local ext4 directory
+owned by the test user and run `node scripts/sqlite-sidecar-close-probe.js`.
+The optional probe creates an isolated throwaway database, runs 3,000
+open/close cycles in a child, and checks sidecars 24 times per cycle before
+allowing the next open. A failed check or incomplete run gives a nonzero
+exit code. A clean result depends on scheduling and filesystem behavior.
+The controlled regression tests also cover the stale observation and a
+directory read failure without requiring a particular OS scheduling order.
+
 ## Why live security checks must not open file descriptors
 
 On Linux with SQLite's POSIX locking, closing **any** descriptor for the same

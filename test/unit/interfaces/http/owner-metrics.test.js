@@ -156,7 +156,7 @@ test('Runtime logs authentication activity write failures without changing the l
   assert.equal(JSON.stringify(captured).includes(detail), false);
 });
 
-async function openDashboard(responses) {
+async function openDashboard(responses, storage = new Map()) {
   const vm = require('node:vm');
   const nodes = new Map();
   const element = tag => ({
@@ -176,7 +176,7 @@ async function openDashboard(responses) {
   const requests = [];
   const script = fs.readFileSync(require.resolve('../../../../src/interfaces/http/owner-dashboard.js'), 'utf8');
   vm.runInNewContext(script, {
-    document, setInterval: () => 1, window: { confirm: () => true },
+    document, sessionStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}, setInterval: () => 1, window: { confirm: () => true },
     fetch: async (url, options) => {
       requests.push({ url, options });
       const response = url === '/owner/session' ? { csrfToken: 'fixture-csrf' } : responses[url];
@@ -336,4 +336,59 @@ test('authorized dashboard polling leaves the access log unchanged while denials
       ['/owner/login', 200], ['/owner/audit', 401], ['/owner/session', 200]
     ]);
   }, {}, null, accessEvents);
+});
+
+test('typed project rollback and unknown resume failures do not re-enable consumed approvals', async () => {
+  const receiptRef = 'a'.repeat(64);
+  for (const [kind,code,expected] of [
+    ['rolled_back','PROJECT_EXECUTION_ROLLED_BACK',/فشل التنفيذ وأُعيدت الملفات/],
+    ['unknown','PROJECT_EXECUTION_OUTCOME_UNKNOWN',/تعذّر التحقق من نتيجة التغيير؛ لا تكرّر الطلب/]
+  ]) {
+    const approval = { approvalId:'a1',executionId:'e1',summary:{kind:'file_change',changeCount:1,changes:[
+      {action:'create',path:'reviewed.txt',proposedContent:'reviewed',proposedContentSha256:receiptRef,contentHashValid:true}
+    ]}};
+    const {nodes,requests} = await openDashboard({
+      '/owner/approvals?limit=50': {approvals:[approval]},
+      '/owner/executions/e1/resume': () => ({ok:false,status:409,json:async () => ({
+        ok:false,code,message:'PRIVATE_ERROR',retryable:false,task:{id:'e1',status:'failed',
+          projectOutcome:{kind,receiptRef:kind==='rolled_back'?receiptRef:'PRIVATE_PATH'}}
+      })})
+    });
+    const buttons = nodes.get('approval-items').children[0].children.flatMap(child=>child.children).filter(node=>node.tag==='button');
+    assert.equal(buttons[0].disabled,false);
+    await buttons[0].handlers.click();
+    assert.match(nodes.get('approval-status').textContent,expected);
+    assert.doesNotMatch(nodes.get('approval-status').textContent,/PRIVATE_ERROR|PRIVATE_PATH/);
+    if(kind==='rolled_back') assert.match(nodes.get('approval-status').textContent,new RegExp(receiptRef));
+    assert.equal(buttons[0].disabled,true);
+    assert.equal(buttons[1].disabled,true);
+    assert.equal(requests.filter(request=>request.url==='/owner/executions/e1/resume').length,1);
+    assert.ok(requests.filter(request=>request.url==='/owner/approvals?limit=50').length>=2);
+    const refreshed = nodes.get('approval-items').children[0]?.children.flatMap(child=>child.children).filter(node=>node.tag==='button') || [];
+    assert.ok(refreshed.every(button=>button.disabled===true));
+  }
+});
+
+test('owner approval unconfirmed result disables repeat across stale refresh and reload',async()=>{
+ const storage=new Map();
+ const routes={
+   '/owner/approvals?limit=50':{approvals:[{approvalId:'a1',executionId:'e1',summary:{kind:'file_change',changeCount:1,changes:[{action:'create',path:'review.txt',proposedContent:'PRIVATE_PROMPT',proposedContentSha256:'a'.repeat(64),contentHashValid:true}]}}]},
+   '/owner/executions/e1/resume':()=>({ok:false,status:503,json:async()=>({ok:false,code:'PROJECT_EXECUTION_STATUS_UNCONFIRMED',retryable:false,message:'RAW_PRIVATE'})}),
+   '/executions/e1':{executionId:'e1',status:'running'}
+ };
+ const buttons=nodes=>nodes.get('approval-items').children[0].children.flatMap(el=>el.children).filter(el=>el.tag==='button');
+ const h=await openDashboard(routes,storage);
+ const [approve,cancel]=buttons(h.nodes);
+ await approve.handlers.click();
+ assert.match(h.nodes.get('approval-status').textContent,/لا تكرّر الطلب/);
+ assert.equal(approve.disabled,true);assert.equal(cancel.disabled,true);
+ await approve.handlers.click();
+ assert.equal(h.requests.filter(r=>r.url==='/owner/executions/e1/resume').length,1);
+ assert.deepEqual([...storage], [['orient.approvals.unconfirmed.v1',JSON.stringify([['a1','e1']])]]);
+ assert.doesNotMatch(JSON.stringify([...storage]),/PRIVATE_PROMPT|RAW_PRIVATE/);
+ const reload=await openDashboard(routes,storage);
+ const [a,b]=buttons(reload.nodes);
+ assert.equal(a.disabled,true);assert.equal(b.disabled,true);
+ await a.handlers.click();
+ assert.equal(reload.requests.filter(r=>r.options.method==='POST').length,0);
 });

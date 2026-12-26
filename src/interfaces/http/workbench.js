@@ -4,10 +4,20 @@
   const $ = id => document.getElementById(id);
   const state = { selectedId: null, cursorOffset: 0, total: 0, pendingKey: null, pendingGoal: null, pollHandle: null, inFlight: false };
   const pendingStorageKey = 'orient.workbench.pending-task.v1';
+  const unconfirmedMessage = 'تعذّر التحقق من نتيجة التغيير؛ لا تكرّر الطلب. راجع سجل المهام للقراءة فقط.';
+  let blocked = false;
+  function lockSubmission() {
+    blocked = true;
+    $('submitTask').disabled = true;
+    $('goal').readOnly = true;
+    $('clearGoal').disabled = true;
+    document.querySelectorAll('[data-project-goal]').forEach(button => { button.disabled = true; });
+    message('submitMessage', unconfirmedMessage, 'error');
+  }
   function persistPendingTask() {
     try {
       if (state.pendingKey && state.pendingGoal) {
-        sessionStorage.setItem(pendingStorageKey, JSON.stringify({ key: state.pendingKey, goal: state.pendingGoal }));
+        sessionStorage.setItem(pendingStorageKey, JSON.stringify({ key: state.pendingKey, goal: state.pendingGoal, ...(blocked ? { unconfirmed: true } : {}) }));
       } else {
         sessionStorage.removeItem(pendingStorageKey);
       }
@@ -25,6 +35,7 @@
         state.pendingKey = saved.key;
         state.pendingGoal = saved.goal;
         $('goal').value = saved.goal;
+        if (saved.unconfirmed === true) { lockSubmission(); return; }
         message('submitMessage', 'استُعيد طلب إرسال غير محسوم من الجلسة الحالية. أعد المحاولة بالنص نفسه للحفاظ على مفتاح منع التكرار.');
       } else {
         sessionStorage.removeItem(pendingStorageKey);
@@ -39,6 +50,18 @@
     const labels = { queued: 'في الانتظار', pending: 'معلق', running: 'قيد التنفيذ', paused: 'متوقف مؤقتًا', awaiting_approval: 'ينتظر الموافقة', completed: 'مكتمل', failed: 'فشل', cancelled: 'أُلغي', rejected: 'مرفوض', unknown: 'غير معروف' };
     return labels[key] || String(value || 'غير معروف');
   };
+  function projectFailure(task) {
+    if (task?.status !== 'failed') return null;
+    const outcome = task.projectOutcome;
+    if (outcome?.kind === 'rolled_back') {
+      const ref = typeof outcome.receiptRef === 'string' && /^[a-f0-9]{64}$/.test(outcome.receiptRef)
+        ? ' · مرجع الإيصال: ' + outcome.receiptRef : '';
+      return 'فشل التنفيذ وأُعيدت الملفات؛ لا تكرّر الطلب.' + ref;
+    }
+    if (outcome?.kind === 'unknown') return 'تعذّر التحقق من نتيجة التغيير؛ لا تكرّر الطلب.';
+    return null;
+  }
+  const taskLabel = task => projectFailure(task) || statusLabel(task.status);
   const safeDate = value => {
     if (!value) return 'غير متاح';
     const date = new Date(value);
@@ -69,6 +92,14 @@
       const error = new Error(body.message || body.code || ('HTTP ' + response.status));
       error.status = response.status;
       error.code = body.code;
+      error.unconfirmed = response.status === 503 && body.ok === false && body.code === 'PROJECT_EXECUTION_STATUS_UNCONFIRMED' && body.retryable === false;
+      const task = body.task;
+      if (response.status === 409 && body.ok === false && body.retryable === false &&
+          typeof task?.id === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(task.id) &&
+          ((body.code === 'PROJECT_EXECUTION_ROLLED_BACK' && task.projectOutcome?.kind === 'rolled_back') ||
+           (body.code === 'PROJECT_EXECUTION_OUTCOME_UNKNOWN' && task.projectOutcome?.kind === 'unknown')) && projectFailure(task)) {
+        error.failedTask = task;
+      }
       throw error;
     }
     return body;
@@ -103,7 +134,7 @@
     id.textContent = String(task.id || 'معرّف غير متاح');
     const badge = document.createElement('span');
     badge.className = 'state ' + statusClass(task.status);
-    badge.textContent = statusLabel(task.status);
+    badge.textContent = taskLabel(task);
     row.append(id, badge);
     const meta = document.createElement('div');
     meta.className = 'task-meta';
@@ -210,7 +241,7 @@
     const grid = document.createElement('div');
     grid.className = 'detail-grid';
     const values = [
-      ['الحالة', statusLabel(task.status)],
+      ['الحالة', taskLabel(task)],
       ['الخطوة الحالية', task.currentStep == null ? 'غير متاحة' : task.currentStep],
       ['الإلغاء مطلوب', task.cancellationRequested ? 'نعم' : 'لا'],
       ['وقت الإنشاء', safeDate(task.createdAt)],
@@ -294,8 +325,8 @@
       renderDetails(detail.task);
       renderEvents(Array.isArray(eventPage.items) ? eventPage.items : []);
       const task = detail.task;
-      if (task && terminal.has(String(task.status).toLowerCase())) {
-        message('submitMessage', 'الحالة التي أعادها الخادم: ' + statusLabel(task.status) + '. راجع الأحداث أدناه؛ لا تستنتج نجاحًا يتجاوز هذه الأدلة.', task.status === 'completed' ? 'success' : 'error');
+      if (!blocked && task && terminal.has(String(task.status).toLowerCase())) {
+        message('submitMessage', 'الحالة التي أعادها الخادم: ' + taskLabel(task) + '. راجع الأحداث أدناه؛ لا تستنتج نجاحًا يتجاوز هذه الأدلة.', task.status === 'completed' ? 'success' : 'error');
       }
     } catch (error) {
       $('taskDetails').textContent = 'تعذر قراءة تفاصيل المهمة: ' + error.message;
@@ -311,6 +342,7 @@
   }
   async function submitTask(event) {
     event.preventDefault();
+    if (blocked) { lockSubmission(); return; }
     const goal = $('goal').value.trim();
     if (!goal) {
       message('submitMessage', 'اكتب هدف المهمة أولًا.', 'error');
@@ -337,6 +369,19 @@
         body: JSON.stringify({ goal, idempotencyKey: state.pendingKey })
       });
     } catch (error) {
+      if (error.unconfirmed) { lockSubmission(); persistPendingTask(); return; }
+      if (error.failedTask) {
+        state.pendingKey = null;
+        state.pendingGoal = null;
+        persistPendingTask();
+        $('goal').value = '';
+        message('submitMessage', projectFailure(error.failedTask), 'error');
+        setConnection(true, 'الخادم متصل · نتيجة المهمة مؤكدة');
+        button.disabled = false;
+        await loadTasks();
+        await selectTask(error.failedTask.id);
+        return;
+      }
       // This specific Runtime error is a definitive rejection, not an
       // ambiguous delivery. Other errors retain the key for reconciliation.
       if (error.status === 422 && error.code === 'TASK_GOAL_UNSUPPORTED') {
@@ -368,7 +413,7 @@
     persistPendingTask();
     state.selectedId = task.id;
     $('goal').value = '';
-    message('submitMessage', (result.replayed ? 'استجابة معاد تشغيلها لنفس الطلب. ' : 'استقبل الخادم المهمة. ') + 'المعرّف: ' + task.id + '\nالحالة الحالية: ' + statusLabel(task.status) + '. هذه ليست شهادة اكتمال.', 'success');
+    message('submitMessage', (result.replayed ? 'استجابة معاد تشغيلها لنفس الطلب. ' : 'استقبل الخادم المهمة. ') + 'المعرّف: ' + task.id + '\nالحالة الحالية: ' + taskLabel(task) + '. هذه ليست شهادة اكتمال.', task.status === 'failed' ? 'error' : 'success');
     button.disabled = false;
     await loadTasks();
     await selectTask(task.id);
@@ -376,6 +421,7 @@
   $('taskForm').addEventListener('submit', submitTask);
   document.querySelectorAll('[data-project-goal]').forEach(button => {
     button.addEventListener('click', () => {
+      if (blocked) { lockSubmission(); return; }
       const goal = button.getAttribute('data-project-goal') || '';
       $('goal').value = goal;
       state.pendingGoal = null;
@@ -386,6 +432,7 @@
     });
   });
   $('clearGoal').addEventListener('click', () => {
+    if (blocked) { lockSubmission(); return; }
     $('goal').value = '';
     state.pendingGoal = null;
     state.pendingKey = null;

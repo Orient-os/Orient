@@ -7,6 +7,7 @@ const ProjectBuilderAgent = require('../../core/agent/project-builder/project-bu
 const ProjectImprovementAnalyzer = require('../../core/agent/project-builder/change-proposal/project-improvement-analyzer');
 const CommandRunner = require('../../core/agent/project-builder/workspace/command-runner');
 const CommandVerification = require('../../core/agent/project-builder/verification/command-verification');
+const { outcomeFromReceipt, withProjectOutcome, markReceiptAmbiguity } = require('../../core/execution/project-outcome');
 
 const MAX_PROJECT_CHANGES = 10;
 const MAX_PROJECT_CHANGE_BYTES = 256 * 1024;
@@ -218,11 +219,19 @@ function createProjectTools({ projectRoot, policy = {}, operationReceiptStore = 
         serialized?.verification?.status === 'passed' && serialized?.verification?.failed === 0;
       const rolledBackOutcome = serialized?.status === 'failed' &&
         serialized?.rollback?.rolledBack === true && Array.isArray(serialized?.rollback?.restored);
+      let terminalReceipt = null;
       if (operationReceiptStore && (verifiedOutcome || rolledBackOutcome)) {
         try {
           operationReceiptStore.write({ operationId, tenantId, workspaceId, changeSetHash, result: serialized, requireIntentJournal: true });
+          terminalReceipt = operationReceiptStore.read({ operationId, tenantId });
+          if (!terminalReceipt || terminalReceipt.workspaceId !== workspaceId || terminalReceipt.changeSetHash !== changeSetHash) {
+            const error = new Error('Durable project receipt could not be verified');
+            error.code = 'PROJECT_OPERATION_OUTCOME_UNKNOWN';
+            throw error;
+          }
         } catch (error) {
           retainWorkspaceLock = true;
+          if (intentCreated) markReceiptAmbiguity(error);
           throw error;
         }
         // Keep the durable intent as an audit marker. A terminal receipt takes
@@ -234,7 +243,7 @@ function createProjectTools({ projectRoot, policy = {}, operationReceiptStore = 
         // until an operator inspects the pending intent and recovers explicitly.
         retainWorkspaceLock = true;
       }
-      return result;
+      return withProjectOutcome(serialized, outcomeFromReceipt(terminalReceipt, tenantId, operationId));
       } catch (error) {
         if (intentCreated) retainWorkspaceLock = true;
         throw error;
@@ -311,7 +320,7 @@ function createProjectTools({ projectRoot, policy = {}, operationReceiptStore = 
           if (!restored) restoredStateMatches = false;
         }
         if (restoredStateMatches) {
-          return { status: 'completed', result: receipt.result };
+          return { status: 'completed', result: withProjectOutcome(receipt.result, outcomeFromReceipt(receipt, tenantId, operationId)) };
         }
         return {
           status: 'conflict',
@@ -343,7 +352,7 @@ function createProjectTools({ projectRoot, policy = {}, operationReceiptStore = 
         }
         return {
           status: 'completed',
-          result: receipt.result
+          result: withProjectOutcome(receipt.result, outcomeFromReceipt(receipt, tenantId, operationId))
         };
       }
 

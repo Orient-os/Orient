@@ -97,6 +97,44 @@ body{background:radial-gradient(ellipse at 82% 6%,#183d493022,transparent 42%),r
 <script>
 (() => {
  const $ = id => document.getElementById(id);
+ const terminalApprovals = new Set();
+  const unconfirmedMessage = 'تعذّر التحقق من نتيجة التغيير؛ لا تكرّر الطلب. راجع حالة التنفيذ للقراءة فقط.';
+  const unconfirmedStorage = 'orient.approvals.unconfirmed.v1';
+  const unconfirmedApprovals = new Map();
+  function readUnconfirmed() {
+    try {
+      const entries = JSON.parse(sessionStorage.getItem(unconfirmedStorage) || '[]');
+      if (Array.isArray(entries)) for (const pair of entries) {
+        if (Array.isArray(pair) && pair.length === 2 && pair.every(id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(id))) unconfirmedApprovals.set(pair[0], pair[1]);
+      }
+    } catch (_) {}
+  }
+  function blockApproval(approvalId, executionId) {
+    readUnconfirmed();
+    unconfirmedApprovals.set(approvalId, executionId);
+    try { sessionStorage.setItem(unconfirmedStorage, JSON.stringify([...unconfirmedApprovals])); } catch (_) {}
+  }
+  function isBlocked(approvalId, executionId) { readUnconfirmed(); return unconfirmedApprovals.has(approvalId) || [...unconfirmedApprovals.values()].includes(executionId); }
+
+ function projectFailure(task) {
+  if (task?.status !== 'failed') return null;
+  const outcome = task.projectOutcome;
+  if (outcome?.kind === 'rolled_back') {
+   const ref = typeof outcome.receiptRef === 'string' && /^[a-f0-9]{64}$/.test(outcome.receiptRef)
+    ? ' · مرجع الإيصال: ' + outcome.receiptRef : '';
+   return 'فشل التنفيذ وأُعيدت الملفات؛ لا تكرّر الطلب.' + ref;
+  }
+  if (outcome?.kind === 'unknown') return 'تعذّر التحقق من نتيجة التغيير؛ لا تكرّر الطلب.';
+  return null;
+ }
+ function typedProjectFailure(payload, status, executionId = null) {
+  if (status !== 409 || payload?.ok !== false || payload.retryable !== false) return null;
+  const task = payload.task;
+  if (!task || typeof task.id !== 'string' || !task.id || (executionId !== null && task.id !== executionId)) return null;
+  if ((payload.code === 'PROJECT_EXECUTION_ROLLED_BACK' && task.projectOutcome?.kind === 'rolled_back') ||
+      (payload.code === 'PROJECT_EXECUTION_OUTCOME_UNKNOWN' && task.projectOutcome?.kind === 'unknown')) return projectFailure(task);
+  return null;
+ }
 
  async function mutationHeaders(){
   const response = await fetch('/owner/session', {cache:'no-store',credentials:'same-origin'});
@@ -130,7 +168,7 @@ body{background:radial-gradient(ellipse at 82% 6%,#183d493022,transparent 42%),r
     $('lastMetric').textContent = parsed && Number.isFinite(parsed.getTime())
       ? parsed.toLocaleString('ar-EG')
       : 'وقت غير متاح';
-    $('lastMetricFoot').textContent = 'الحالة: ' + String(latest.status || 'غير معروفة');
+    $('lastMetricFoot').textContent = 'الحالة: ' + (projectFailure(latest) || String(latest.status || 'غير معروفة'));
    } else {
     $('lastMetric').textContent = 'لا يوجد';
     $('lastMetricFoot').textContent = 'لم يسجل الخادم أي تنفيذ بعد';
@@ -159,8 +197,18 @@ body{background:radial-gradient(ellipse at 82% 6%,#183d493022,transparent 42%),r
    if (coreState) coreState.textContent = 'OFFLINE';
   }
  }
+ const unconfirmedSubmissionKey = 'orient.dashboard.unconfirmed.v1';
+ let blockedSubmission = false;
+ try { blockedSubmission = sessionStorage.getItem(unconfirmedSubmissionKey) === '1'; } catch (_) {}
+ function lockDashboardSubmission() {
+  blockedSubmission = true;
+  try { sessionStorage.setItem(unconfirmedSubmissionKey, '1'); } catch (_) {}
+  $('taskSubmit').disabled = true;
+  $('taskOutput').textContent = unconfirmedMessage;
+ }
  async function submitTask(event, inputId, outputId, button) {
   event.preventDefault();
+  if (blockedSubmission) { lockDashboardSubmission(); $(outputId).textContent = unconfirmedMessage; return; }
   const input = $(inputId).value.trim();
   const output = $(outputId);
   if (!input) return;
@@ -171,12 +219,24 @@ body{background:radial-gradient(ellipse at 82% 6%,#183d493022,transparent 42%),r
    const response = await fetch('/agent', {method:'POST',headers:await mutationHeaders(),body:JSON.stringify({input})});
    const body = await response.text();
    let parsed; try { parsed = JSON.parse(body); } catch { parsed = body; }
+   if (response.status === 503 && parsed?.ok === false && parsed.code === 'PROJECT_EXECUTION_STATUS_UNCONFIRMED' && parsed.retryable === false) {
+    lockDashboardSubmission();
+    output.textContent = unconfirmedMessage;
+    return;
+   }
+   const failure = typedProjectFailure(parsed, response.status) || projectFailure(parsed?.execution);
+   if (failure) {
+    output.textContent = failure;
+    $(inputId).value = '';
+    await loadPersistentMetrics();
+    return;
+   }
    if (!response.ok) throw new Error(typeof parsed === 'string' ? parsed : JSON.stringify(parsed,null,2));
    output.textContent = typeof parsed === 'string' ? parsed : JSON.stringify(parsed,null,2);
    await loadPersistentMetrics();
   } catch (error) {
    output.textContent = 'فشل إرسال المهمة: ' + error.message + '\nلم يتم تسجيل نتيجة ناجحة.';
-  } finally { if (submit) submit.disabled = false; }
+  } finally { if (submit) submit.disabled = blockedSubmission; }
  }
  $('taskForm').addEventListener('submit', e => submitTask(e,'taskInput','taskOutput',$('taskSubmit')));
  $('taskForm2').addEventListener('submit', e => submitTask(e,'taskInput2','taskOutput2'));
@@ -206,7 +266,7 @@ body{background:radial-gradient(ellipse at 82% 6%,#183d493022,transparent 42%),r
    const body = await response.text();
    let parsed; try { parsed = JSON.parse(body); } catch { parsed = body; }
    if (!response.ok) throw new Error(typeof parsed === 'string' ? parsed : JSON.stringify(parsed,null,2));
-   output.textContent = typeof parsed === 'string' ? parsed : JSON.stringify(parsed,null,2);
+   output.textContent = (resource === 'status' && projectFailure(parsed)) || (typeof parsed === 'string' ? parsed : JSON.stringify(parsed,null,2));
    if (resource === 'status') {
     const actualState = extractExecutionState(parsed);
     updateExecutionVisualization(actualState || 'UNKNOWN FIELD');
@@ -286,7 +346,7 @@ body{background:radial-gradient(ellipse at 82% 6%,#183d493022,transparent 42%),r
     const row = document.createElement('div'); row.className = 'event';
     const icon = document.createElement('div'); icon.className = 'event-icon'; icon.textContent = '↗';
     const content = document.createElement('div');
-    const title = document.createElement('strong'); title.textContent = String(item.status || 'unknown') + ' · ' + String(item.executionId || '');
+    const title = document.createElement('strong'); title.textContent = (projectFailure(item) || String(item.status || 'unknown')) + ' · ' + String(item.executionId || '');
     const detail = document.createElement('small'); detail.textContent = [item.updatedAt || item.startedAt || 'وقت غير متاح', item.currentStep != null ? 'Step ' + item.currentStep : null, item.cancellationRequested ? 'إلغاء مطلوب' : null].filter(Boolean).join(' · ');
     const select = document.createElement('button'); select.className = 'btn secondary'; select.type = 'button'; select.textContent = 'مراقبة التنفيذ';
     select.addEventListener('click', () => {
@@ -298,7 +358,7 @@ body{background:radial-gradient(ellipse at 82% 6%,#183d493022,transparent 42%),r
     });
     content.append(title, detail, select);
     const terminal = ['completed', 'failed', 'cancelled'].includes(String(item.status || '').toLowerCase());
-    if (!terminal && !item.cancellationRequested && item.executionId) {
+    if (!terminal && !item.cancellationRequested && item.executionId && !isBlocked(null, item.executionId)) {
      const cancel = document.createElement('button');
      cancel.className = 'btn secondary'; cancel.type = 'button'; cancel.textContent = 'طلب إلغاء التنفيذ';
      cancel.addEventListener('click', async () => {
@@ -346,7 +406,9 @@ body{background:radial-gradient(ellipse at 82% 6%,#183d493022,transparent 42%),r
     const title = document.createElement('strong'); title.textContent = String(item.tool || 'أداة غير معروفة') + ' · ' + String(item.capability || 'قدرة غير معروفة');
     const detail = document.createElement('small'); detail.textContent = ['التنفيذ: ' + String(item.executionId || ''), 'الخطوة: ' + String(item.step || '?'), 'تنتهي: ' + String(item.expiresAt || 'غير معروف')].join(' · ');
     const approve = document.createElement('button'); approve.className = 'btn'; approve.type = 'button'; approve.textContent = 'موافقة صريحة واستئناف';
+    approve.disabled = (terminalApprovals.has(item.approvalId) || isBlocked(item.approvalId, item.executionId));
     approve.addEventListener('click', async () => {
+     if ((terminalApprovals.has(item.approvalId) || isBlocked(item.approvalId, item.executionId))) return;
      const confirmation = 'ستوافق على استئناف التنفيذ لإتاحة الأداة: ' + item.tool + '\nالقدرة: ' + item.capability + '\nالخطوة: ' + item.step + '\nتنتهي الموافقة: ' + item.expiresAt + '\n\nهل راجعت النطاق وتريد المتابعة؟';
      if (!window.confirm(confirmation)) return;
      approve.disabled = true;
@@ -355,12 +417,30 @@ body{background:radial-gradient(ellipse at 82% 6%,#183d493022,transparent 42%),r
       const result = await fetch('/executions/' + encodeURIComponent(item.executionId) + '/resume', {method:'POST',headers:await mutationHeaders(),body:JSON.stringify({approval:{approvalId:item.approvalId}})});
       const textBody = await result.text();
       let parsed; try { parsed = JSON.parse(textBody); } catch { parsed = textBody; }
-      if (!result.ok) throw new Error(typeof parsed === 'string' ? parsed : JSON.stringify(parsed));
-      state.textContent = 'استجاب الـ Runtime لطلب الاستئناف: ' + JSON.stringify(parsed);
+      if (result.status === 503 && parsed?.ok === false && parsed.code === 'PROJECT_EXECUTION_STATUS_UNCONFIRMED' && parsed.retryable === false) {
+       blockApproval(item.approvalId, item.executionId);
+       await loadPendingApprovals();
+       state.textContent = unconfirmedMessage;
+       try {
+        const statusResponse = await fetch('/executions/' + encodeURIComponent(item.executionId), {cache:'no-store',headers:{Accept:'application/json'}});
+        if (statusResponse.ok) {
+         const task = JSON.parse(await statusResponse.text());
+         if (task.executionId === item.executionId && ['failed', 'completed', 'cancelled'].includes(task.status)) {
+          state.textContent = projectFailure(task) || ('حالة التنفيذ المؤكدة: ' + task.status + '؛ لا تكرّر الموافقة.');
+         }
+        }
+       } catch (_) {}
+       return;
+      }
+      const failure = typedProjectFailure(parsed, result.status, item.executionId) ||
+        (parsed?.execution?.executionId === item.executionId ? projectFailure(parsed.execution) : null);
+      if (!result.ok && !failure) throw new Error(typeof parsed === 'string' ? parsed : JSON.stringify(parsed));
+      if (failure) terminalApprovals.add(item.approvalId);
       await loadPendingApprovals();
       await loadExecutionHistory();
       $('executionId').value = String(item.executionId || '');
       await loadExecutionResource('status');
+      state.textContent = failure || ('استجاب الـ Runtime لطلب الاستئناف: ' + JSON.stringify(parsed));
      } catch (error) {
       state.textContent = 'لم يتم تأكيد الاستئناف: ' + error.message;
       approve.disabled = false;
@@ -377,6 +457,7 @@ body{background:radial-gradient(ellipse at 82% 6%,#183d493022,transparent 42%),r
  $('refreshPendingApprovals').addEventListener('click', loadPendingApprovals);
  $('loadExecutionStatus').addEventListener('click', () => loadExecutionResource('status'));
  $('loadExecutionApprovals').addEventListener('click', () => loadExecutionResource('approvals'));
+ if (blockedSubmission) lockDashboardSubmission();
  checkServer();
  void loadPersistentMetrics();
 })();

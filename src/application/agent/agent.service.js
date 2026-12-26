@@ -1,3 +1,4 @@
+const { projectOutcomeFields, ownerProjectOutcome } = require('../../core/runtime/project-outcome-projection');
 const AppError = require('../../core/errors/AppError');
 const { resolvePersistenceRequestScope } = require('../../core/security/persistence-principal');
 const {
@@ -66,9 +67,10 @@ function assertTaskExecutionIdentity(execution, executionId, tenantId, persisten
   }
 }
 
-function taskSummary(execution, approvalPending = false) {
+function taskSummary(execution, approvalPending = false, persistencePrincipal = null) {
   const awaitingApproval = execution.status === 'awaiting_approval' || approvalPending;
   return {
+    ...projectOutcomeFields(execution.metadata?.projectOutcome, execution.status, persistencePrincipal),
     id: execution.executionId,
     status: awaitingApproval ? 'awaiting_approval' : execution.status,
     currentStep: execution.currentStep ?? null,
@@ -107,7 +109,7 @@ async function completeTaskFromExecution(service, repository, key, executionId, 
       'TASK_EXECUTION_IN_PROGRESS'
     );
   }
-  const task = taskSummary(execution, isPendingApproval);
+  const task = taskSummary(execution, isPendingApproval, persistencePrincipal);
   await repository.complete(key, task, {
     tenantId,
     ...(persistencePrincipal ? { persistencePrincipal } : {})
@@ -268,6 +270,19 @@ class AgentService {
               }
               result = { execution: { executionId: approvalExecutionId }, awaitingApproval: true };
             } else {
+              const projectOutcome = ownerProjectOutcome(error?.projectOutcome, 'failed', persistencePrincipal);
+              if (error instanceof AppError && error.executionId === executionId && projectOutcome &&
+                  ((error.code === 'PROJECT_EXECUTION_ROLLED_BACK' && projectOutcome.kind === 'rolled_back') ||
+                   (error.code === 'PROJECT_EXECUTION_OUTCOME_UNKNOWN' && projectOutcome.kind === 'unknown'))) {
+                const execution = await this.findTaskExecutionRecord(executionId, { tenantId, persistencePrincipal });
+                assertTaskExecutionIdentity(execution, executionId, tenantId, persistencePrincipal);
+                const durableOutcome = ownerProjectOutcome(execution.metadata?.projectOutcome, execution.status, persistencePrincipal);
+                if (durableOutcome && JSON.stringify(durableOutcome) === JSON.stringify(projectOutcome)) {
+                  // Creation succeeded durably, but the task failed. Preserve the
+                  // existing task ID and terminal creation result for safe replay.
+                  return completeTaskFromExecution(this, repository, begun.key, executionId, tenantId, persistencePrincipal, replayed);
+                }
+              }
               if (error?.executionAdmission === 'rejected' ||
                   (error instanceof AppError && error.statusCode === 422 && error.code === 'TASK_GOAL_UNSUPPORTED')) {
                 try {

@@ -159,7 +159,9 @@ test('verified project mutation writes a tenant-scoped receipt and reconciles on
 
     const recovered = await execute.reconcile(input, context);
     assert.equal(recovered.status, 'completed');
-    assert.deepEqual(recovered.result, receipt.result);
+    assert.deepEqual(recovered.result, { ...receipt.result, projectOutcome: result.projectOutcome });
+    assert.equal(result.projectOutcome.kind, 'verified');
+    assert.match(result.projectOutcome.receiptRef, /^[a-f0-9]{64}$/);
   });
 });
 
@@ -219,7 +221,12 @@ test('receipt persistence failure after a verified mutation remains unreconciled
       throw error;
     };
 
-    await assert.rejects(execute.execute(input, context), /simulated durable receipt storage failure/);
+    await assert.rejects(execute.execute(input, context), error => {
+      assert.equal(error.message, 'simulated durable receipt storage failure');
+      assert.equal(error.code, 'RECEIPT_STORAGE_UNAVAILABLE');
+      assert.equal(require('../../../../src/core/execution/project-outcome').isReceiptAmbiguity(error), true);
+      return true;
+    });
     assert.equal(
       await fs.readFile(path.join(root, 'src/receipt-write-failure.txt'), 'utf8'),
       'verified but receipt unavailable\n'

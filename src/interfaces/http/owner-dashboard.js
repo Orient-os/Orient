@@ -15,6 +15,48 @@
   const metricsUpdated = document.getElementById('metrics-updated');
   let csrfToken = null;
   let refreshTimer = null;
+  const terminalApprovals = new Set();
+  const unconfirmedMessage = 'تعذّر التحقق من نتيجة التغيير؛ لا تكرّر الطلب. راجع حالة التنفيذ للقراءة فقط.';
+  const unconfirmedStorage = 'orient.approvals.unconfirmed.v1';
+  const unconfirmedApprovals = new Map();
+  function readUnconfirmed() {
+    try {
+      const entries = JSON.parse(sessionStorage.getItem(unconfirmedStorage) || '[]');
+      if (Array.isArray(entries)) for (const pair of entries) {
+        if (Array.isArray(pair) && pair.length === 2 && pair.every(id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(id))) unconfirmedApprovals.set(pair[0], pair[1]);
+      }
+    } catch (_) {}
+  }
+  function blockApproval(approvalId, executionId) {
+    readUnconfirmed();
+    unconfirmedApprovals.set(approvalId, executionId);
+    try { sessionStorage.setItem(unconfirmedStorage, JSON.stringify([...unconfirmedApprovals])); } catch (_) {}
+  }
+  function isBlocked(approvalId, executionId) { readUnconfirmed(); return unconfirmedApprovals.has(approvalId) || [...unconfirmedApprovals.values()].includes(executionId); }
+
+
+  function projectFailure(task) {
+    if (task?.status !== 'failed') return null;
+    const outcome = task.projectOutcome;
+    if (outcome?.kind === 'rolled_back') {
+      const ref = typeof outcome.receiptRef === 'string' && /^[a-f0-9]{64}$/.test(outcome.receiptRef)
+        ? ' · مرجع الإيصال: ' + outcome.receiptRef : '';
+      return 'فشل التنفيذ وأُعيدت الملفات؛ لا تكرّر الطلب.' + ref;
+    }
+    if (outcome?.kind === 'unknown') return 'تعذّر التحقق من نتيجة التغيير؛ لا تكرّر الطلب.';
+    return null;
+  }
+
+  function typedProjectFailure(payload, status) {
+    if (status !== 409 || payload.ok !== false || payload.retryable !== false) return null;
+    const task = payload.task;
+    if ((payload.code === 'PROJECT_EXECUTION_ROLLED_BACK' && task?.projectOutcome?.kind === 'rolled_back') ||
+        (payload.code === 'PROJECT_EXECUTION_OUTCOME_UNKNOWN' && task?.projectOutcome?.kind === 'unknown')) {
+      const message = projectFailure(task);
+      if (message && typeof task.id === 'string') return { id: task.id, message };
+    }
+    return null;
+  }
 
   function setLoggedIn(value) {
     loginCard.classList.toggle('hidden', value);
@@ -50,6 +92,8 @@
       const error = new Error(payload.message || 'تعذر إكمال الطلب');
       error.status = response.status;
       error.code = payload.code;
+      error.unconfirmed = response.status === 503 && payload.ok === false && payload.code === 'PROJECT_EXECUTION_STATUS_UNCONFIRMED' && payload.retryable === false;
+      error.projectFailure = typedProjectFailure(payload, response.status);
       throw error;
     }
     return payload;
@@ -236,13 +280,16 @@
         approve.className = 'btn';
         approve.type = 'button';
         approve.textContent = 'موافقة واستئناف';
-        approve.disabled = !canApprove;
+        const terminalApproval = (terminalApprovals.has(approval.approvalId) || isBlocked(approval.approvalId, approval.executionId));
+        approve.disabled = !canApprove || terminalApproval;
         const cancel = document.createElement('button');
         cancel.className = 'btn secondary';
         cancel.type = 'button';
         cancel.textContent = 'رفض وإلغاء التنفيذ';
+        cancel.disabled = terminalApproval;
 
         approve.addEventListener('click', async () => {
+          if ((terminalApprovals.has(approval.approvalId) || isBlocked(approval.approvalId, approval.executionId))) return;
           const changePaths = Array.isArray(approval.summary?.changes)
             ? approval.summary.changes.map(change => String(change.action || '') + ' ' + String(change.path || '')).join('\n')
             : '';
@@ -273,9 +320,31 @@
               '/owner/executions/' + encodeURIComponent(executionId) + '/resume',
               { method: 'POST', body: JSON.stringify({ approval: { approvalId } }) }
             );
-            approvalStatus.textContent = 'تم حفظ الموافقة وإرسال الاستئناف. حالة Runtime: ' + String(response.status || 'تمت معالجة الطلب');
+            const failedExecution = response.execution;
+            const outcomeMessage = failedExecution?.executionId === executionId ? projectFailure(failedExecution) : null;
+            if (outcomeMessage) terminalApprovals.add(approvalId);
             await Promise.all([loadApprovals(), loadAudit(), loadActionAudit()]);
+            approvalStatus.textContent = outcomeMessage ||
+              ('تم حفظ الموافقة وإرسال الاستئناف. حالة Runtime: ' + String(response.execution?.status || response.status || 'تمت معالجة الطلب'));
           } catch (error) {
+            if (error.unconfirmed) {
+              blockApproval(approval.approvalId, approval.executionId);
+              await Promise.all([loadApprovals(), loadAudit(), loadActionAudit()]);
+              approvalStatus.textContent = unconfirmedMessage;
+              try {
+                const task = await request('/executions/' + encodeURIComponent(approval.executionId));
+                if (task.executionId === approval.executionId && ['failed', 'completed', 'cancelled'].includes(task.status)) {
+                  approvalStatus.textContent = projectFailure(task) || ('حالة التنفيذ المؤكدة: ' + task.status + '؛ لا تكرّر الموافقة.');
+                }
+              } catch (_) {}
+              return;
+            }
+            if (error.projectFailure?.id === approval.executionId) {
+              terminalApprovals.add(approval.approvalId);
+              await Promise.all([loadApprovals(), loadAudit(), loadActionAudit()]);
+              approvalStatus.textContent = error.projectFailure.message;
+              return;
+            }
             approvalStatus.textContent = error.message;
             if (error.status === 401) {
               csrfToken = null;
@@ -287,6 +356,7 @@
         });
 
         cancel.addEventListener('click', async () => {
+          if ((terminalApprovals.has(approval.approvalId) || isBlocked(approval.approvalId, approval.executionId))) return;
           if (!window.confirm('سيتم إلغاء التنفيذ ' + String(approval.executionId || '') + ' بدلًا من الموافقة. هل تريد المتابعة؟')) return;
           approve.disabled = true;
           cancel.disabled = true;
@@ -487,6 +557,7 @@
       // The session may already have expired.
     }
     csrfToken = null;
+    terminalApprovals.clear();
     auditRows.replaceChildren();
     document.getElementById('action-audit-rows').replaceChildren();
     metricsSummary.replaceChildren();

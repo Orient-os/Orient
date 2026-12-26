@@ -1,11 +1,52 @@
 const { resolvePersistenceRequestScope } = require('../../../core/security/persistence-principal');
 const AppError = require('../../../core/errors/AppError');
 const logger = require('../../../core/logging/logger');
+const { ownerProjectOutcome, projectOutcomeFields } = require('../../../core/runtime/project-outcome-projection');
 const { createRuntimeResponseV1, MAX_ASSISTANT_TEXT_CHARS } = require('../contracts/runtime-response.v1');
 
 function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated = null } = {}) {
   const ownerChatStreamConnections = new Map();
   let ownerChatStreamConnectionCount = 0;
+
+  const projectFailureMessages = Object.freeze({
+    PROJECT_EXECUTION_ROLLED_BACK: 'Project verification failed and changes were rolled back.',
+    PROJECT_EXECUTION_OUTCOME_UNKNOWN: 'Project change outcome could not be verified. Do not retry.'
+  });
+
+  async function sendProjectFailure(res, error, executionId, persistencePrincipal) {
+    if (!(error instanceof AppError)) return false;
+    const reconciledUnknown = ['IDEMPOTENCY_RECONCILIATION_CONFLICT', 'IDEMPOTENCY_OPERATION_UNKNOWN'].includes(error.code) &&
+      error.projectOutcome?.kind === 'unknown';
+    const responseCode = reconciledUnknown ? 'PROJECT_EXECUTION_OUTCOME_UNKNOWN' : error.code;
+    if (!Object.hasOwn(projectFailureMessages, responseCode)) return false;
+    const headers = {
+      'Content-Type': 'application/json; charset=utf-8',
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
+      'X-ORIENT-API-Version': 'v1'
+    };
+    const expected = ownerProjectOutcome(error.projectOutcome, 'failed', persistencePrincipal);
+    const kind = responseCode === 'PROJECT_EXECUTION_ROLLED_BACK' ? 'rolled_back' : 'unknown';
+    let durable;
+    if (expected?.kind === kind && typeof executionId === 'string' && executionId === error.executionId) {
+      try {
+        const status = await agentService.getExecutionStatus(executionId, { persistencePrincipal });
+        if (status?.executionId === executionId) durable = ownerProjectOutcome(status.projectOutcome, status.status, persistencePrincipal);
+      } catch (_) {
+        // Do not assert terminal failure until persistence confirms it.
+      }
+    }
+    if (!durable || JSON.stringify(durable) !== JSON.stringify(expected)) {
+      res.writeHead(503, headers);
+      res.end(JSON.stringify({ ok: false, code: 'PROJECT_EXECUTION_STATUS_UNCONFIRMED',
+        message: 'The project outcome could not be confirmed. Do not retry.', retryable: false }));
+    } else {
+      res.writeHead(409, headers);
+      res.end(JSON.stringify({ ok: false, code: responseCode, message: projectFailureMessages[responseCode], retryable: false,
+        task: { id: executionId, status: 'failed', projectOutcome: durable } }));
+    }
+    return true;
+  }
 
   return {
     async createTask(req, res, body, ownerSessionContext = null, persistencePrincipal = null) {
@@ -20,12 +61,18 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
       }
 
       const idempotencyKey = req.headers?.['idempotency-key'] || payload.idempotencyKey;
-      const result = await agentService.createTask({
-        goal: payload.goal,
-        idempotencyKey,
-        ownerSessionContext,
-        persistencePrincipal
-      });
+      let result;
+      try {
+        result = await agentService.createTask({
+          goal: payload.goal,
+          idempotencyKey,
+          ownerSessionContext,
+          persistencePrincipal
+        });
+      } catch (error) {
+        if (await sendProjectFailure(res, error, error.executionId, persistencePrincipal)) return;
+        throw error;
+      }
       if (typeof onTaskCreated === 'function' && typeof result.task?.id === 'string' &&
           typeof req?.ownerChatMessageId === 'string') {
         await onTaskCreated({
@@ -64,6 +111,7 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
 
       const result = await agentService.listExecutionSummaries({ limit, offset, ...(persistencePrincipal ? { persistencePrincipal } : {}) });
       const tasks = (result.executions || []).map(execution => ({
+        ...projectOutcomeFields(execution.projectOutcome, execution.status, persistencePrincipal),
         id: execution.executionId,
         status: execution.status,
         currentStep: execution.currentStep ?? null,
@@ -101,6 +149,7 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
       // Deliberately omit tenant identifiers and raw execution results from the
       // cross-device task summary. Detailed output requires a separately governed API.
       const task = {
+        ...projectOutcomeFields(result.projectOutcome, result.status, persistencePrincipal),
         ...(persistencePrincipal && result.projectAudit === true ? {
           projectAudit: true,
           ...(result.projectAuditSummary ? { projectAuditSummary: result.projectAuditSummary } : {})
@@ -140,7 +189,12 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
         }));
       // The service returns only a validated, durable final answer; raw execution
       // results, plans, inputs, observations, and tool payloads never leave this boundary.
-      let finalAnswer = { text: null, status: result.status === 'completed' ? 'unavailable' : 'pending' };
+      const projectOutcome = ownerProjectOutcome(result.projectOutcome, result.status, persistencePrincipal);
+      if (projectOutcome?.receiptRef) {
+        if (evidenceReferences.length === 100) evidenceReferences.shift();
+        evidenceReferences.push({ id: projectOutcome.receiptRef, type: 'project.operation_receipt', label: null });
+      }
+      let finalAnswer = { text: null, status: (result.status === 'completed' || projectOutcome && result.status === 'failed') ? 'unavailable' : 'pending' };
       if (result.status === 'completed' && typeof agentService.getFinalAnswer === 'function') {
         const candidate = await agentService.getFinalAnswer(executionId, persistencePrincipal ? { persistencePrincipal } : {});
         // Treat the persistence adapter as a trust boundary too: malformed,
@@ -161,6 +215,7 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
         assistantStatus: finalAnswer.status,
         taskId: result.executionId,
         status: result.status,
+        projectOutcome,
         evidenceReferences,
         approvalRequired: Array.isArray(approvals) && approvals.length > 0
       });
@@ -745,7 +800,12 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
         'Cache-Control': 'no-store'
       });
 
-      res.end(JSON.stringify(result, null, 2));
+      const projectOutcome = ownerProjectOutcome(result.projectOutcome, result.status, persistencePrincipal);
+      if (projectOutcome && result.status === 'failed') {
+        res.end(JSON.stringify({ executionId: result.executionId, status: 'failed', projectOutcome }));
+      } else {
+        res.end(JSON.stringify(result, null, 2));
+      }
     },
 
     async approvals(req, res, executionId, persistencePrincipal = null) {
@@ -782,8 +842,19 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
       if (ownerSessionContext !== null) {
         await agentService.assertOwnerSessionContext(ownerSessionContext);
       }
-      const result =
-        await agentService.resumeExecution(executionId, options || {}, ownerSessionContext, persistencePrincipal);
+      let result;
+      try {
+        result = await agentService.resumeExecution(executionId, options || {}, ownerSessionContext, persistencePrincipal);
+      } catch (error) {
+        if (await sendProjectFailure(res, error, executionId, persistencePrincipal)) return;
+        throw error;
+      }
+      const replayOutcome = ownerProjectOutcome(result?.execution?.metadata?.projectOutcome, result?.execution?.status, persistencePrincipal);
+      if (result?.resumed === false && result.reason === 'execution_already_terminal' && replayOutcome && result.execution.executionId === executionId &&
+          result.execution.status === 'failed') {
+        result = { resumed: false, reason: result.reason, ...(typeof result.reconciled === 'boolean' ? { reconciled: result.reconciled } : {}),
+          execution: { executionId, status: 'failed', projectOutcome: replayOutcome } };
+      }
 
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
@@ -841,8 +912,13 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
           new URLSearchParams(body).get('input') || '';
       }
 
-      const result =
-        await agentService.execute(input, { ownerSessionContext, persistencePrincipal });
+      let result;
+      try {
+        result = await agentService.execute(input, { ownerSessionContext, persistencePrincipal });
+      } catch (error) {
+        if (await sendProjectFailure(res, error, error.executionId, persistencePrincipal)) return;
+        throw error;
+      }
 
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',

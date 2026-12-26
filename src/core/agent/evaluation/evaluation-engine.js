@@ -1,4 +1,5 @@
 const Evaluation = require('./evaluation');
+const { PROJECT_TOOL, projectOutcome } = require('../../execution/project-outcome');
 
 class EvaluationEngine {
   evaluate({
@@ -30,6 +31,13 @@ class EvaluationEngine {
         confidence: 1,
         reason: `الخطوة ${stepNumber} لم تُرجع نتيجة`,
         blockers: ['missing_result']
+      });
+    }
+
+    if (step?.tool === PROJECT_TOOL && projectOutcome(result).kind !== 'verified') {
+      return new Evaluation({
+        outcome: 'failed', goalProgress: 0, confidence: 1,
+        reason: 'Project change was not verified', blockers: ['project_outcome_unverified']
       });
     }
 

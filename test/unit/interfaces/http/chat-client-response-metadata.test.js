@@ -157,19 +157,23 @@ async function makeHarness(options = {}) {
     if (url === '/owner/session') payload = { csrfToken: 'csrf' };
     else if (url === '/owner/chat/history') payload = init.method === 'DELETE' ? { cleared: true } : { messages: [] };
     else if (url === '/owner/profile') payload = { profile: {} };
-    else if (url === '/owner/chat' && init.method === 'POST') payload = { task: { id: 'task-one', status: 'running' } };
+    else if (url === '/owner/chat' && init.method === 'POST') {
+      if (options.postFailure) return { ok: false, status: options.postFailureStatus || 409, text: async () => JSON.stringify(options.postFailure) };
+      payload = { task: { id: 'task-one', status: 'running' } };
+    }
     else if (url.startsWith('/api/v1/tasks/') && url.endsWith('/events?limit=50')) payload = { items: [] };
     else if (url === '/api/v1/tasks/task-one' && options.taskStatusHttpStatus) {
       return { ok: false, status: options.taskStatusHttpStatus, text: async () => JSON.stringify({ message: 'not authorized' }) };
     } else if (url.startsWith('/api/v1/tasks/')) {
       const index = taskPollCount++;
-      payload = { task: { id: 'task-one', status: options.taskStatuses?.[index] || options.taskStatus || 'completed' } };
+      payload = { task: { id: 'task-one', status: options.taskStatuses?.[index] || options.taskStatus || 'completed', projectOutcome: options.projectOutcome } };
     } else if (url.startsWith('/owner/chat/') && url.endsWith('/response')) {
       if (responseGate) await responseGate;
       const index = responsePollCount++;
       const responseText = options.responseTexts?.[index] ?? options.responseText;
       payload = {
         apiVersion: 'v1',
+        task: { id: 'task-one', status: options.taskStatus, projectOutcome: options.responseOutcome },
         assistant: {
           status: options.responseStatuses?.[index] || options.responseStatus || (responseText ? 'available' : 'unavailable'),
           ...(typeof responseText === 'string' ? { text: responseText } : {})
@@ -184,7 +188,9 @@ async function makeHarness(options = {}) {
     location: { replace() {} },
     addEventListener: (type, callback) => { (windowListeners[type] ||= []).push(callback); }
   };
+  const storage = options.storage || new Map();
   const context = {
+    sessionStorage:{getItem:key=>storage.get(key)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
     document, window, fetch, crypto: { randomUUID: () => 'idempotency-key' },
     EventSource: options.noEventSource ? undefined : FakeEventSource,
     matchMedia: () => ({ matches: true }),
@@ -201,7 +207,7 @@ async function makeHarness(options = {}) {
   await new Promise(resolve => setImmediate(resolve));
   const bubble = elements.get('chat').children.find(child => String(child.className).includes('runtime'));
   return {
-    elements, calls, bubble, windowListeners,
+    elements, calls, bubble, windowListeners, storage,
     eventSources: FakeEventSource.instances,
     resolveResponse: () => releaseResponse?.(),
     timersPending: () => timers.length,
@@ -466,3 +472,46 @@ test('owner chat SSE client behavior', async t => {
   });
 });
 
+
+test('typed project rollback replaces stale SSE success with an honest terminal description', async () => {
+  const receiptRef = 'a'.repeat(64);
+  const h = await makeHarness({taskStatus: 'failed', projectOutcome: {kind: 'rolled_back', receiptRef},
+    responseText: 'stale success', deferResponse: true});
+  stream(h).emit('final', {text: 'stale streamed success'});
+  h.resolveResponse();
+  await h.settle();
+  assert.match(liveAnswer(h)?.textContent || '', /فشل التنفيذ وأُعيدت الملفات/);
+  assert.match(liveAnswer(h)?.textContent || '', new RegExp(receiptRef));
+  assert.equal(liveAnswer(h)?.parentNode.classList.contains('final-answer'), false);
+  assert.doesNotMatch(liveAnswer(h)?.textContent || '', /stale/);
+  assert.equal(h.timersPending(), 0);
+  assert.equal(h.calls.filter(call => call.method === 'POST').length, 1);
+});
+
+test('typed project unknown failure is not shown as pending or a retryable admission failure', async () => {
+  const h = await makeHarness({ noEventSource: true, taskStatus: 'failed',
+    responseOutcome: {kind:'unknown',receiptRef:'PRIVATE-PATH'}, responseStatus: 'pending' });
+  assert.match(liveAnswer(h)?.textContent || '', /تعذّر التحقق من نتيجة التغيير؛ لا تكرّر الطلب/);
+  assert.doesNotMatch(liveAnswer(h)?.textContent || '', /PRIVATE-PATH|معلقة/);
+  assert.equal(h.timersPending(), 0);
+  const post = await makeHarness({postFailure: {ok:false,code:'PROJECT_EXECUTION_OUTCOME_UNKNOWN',
+    message:'PRIVATE_ERROR',retryable:false,task:{id:'task-one',status:'failed',projectOutcome:{kind:'unknown'}}}});
+  assert.match(post.bubble.querySelector('.content').textContent, /تعذّر التحقق من نتيجة التغيير؛ لا تكرّر الطلب/);
+  assert.doesNotMatch(post.bubble.querySelector('.content').textContent, /PRIVATE_ERROR|تعذر تأكيد قبول/);
+  assert.equal(post.calls.filter(call => call.method === 'POST').length, 1);
+  assert.equal(post.eventSources.length, 0);
+});
+
+test('chat unconfirmed status blocks another POST after response and reload without storing prompt', async()=>{
+ const options={postFailureStatus:503,postFailure:{ok:false,code:'PROJECT_EXECUTION_STATUS_UNCONFIRMED',message:'RAW_PRIVATE',retryable:false},storage:new Map()};
+ const h=await makeHarness(options);
+ assert.match(h.elements.get('composer-status').textContent,/لا تكرّر الطلب/);
+ assert.equal(h.elements.get('send').disabled,true);
+ await h.elements.get('composer').dispatch('submit');
+ assert.equal(h.calls.filter(call=>call.method==='POST').length,1);
+ assert.deepEqual([...h.storage.values()],['idempotency-key']);
+ const reload=await makeHarness(options);
+ assert.equal(reload.calls.filter(call=>call.method==='POST').length,0);
+ assert.equal(reload.elements.get('send').disabled,true);
+ assert.equal(reload.calls.filter(call=>call.url==='/owner/chat/history').length,1);
+});

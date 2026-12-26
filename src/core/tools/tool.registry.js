@@ -2,6 +2,7 @@ const { randomUUID } = require('node:crypto');
 const logger = require('../logging/logger');
 const AppError = require('../errors/AppError');
 const { createToolExecutionAuthorizer } = require('./tool-execution-authorization');
+const { PROJECT_TOOL, projectOutcome } = require('../execution/project-outcome');
 
 const TOOL_EFFECTS = new Set([
   'read_only',
@@ -182,7 +183,10 @@ class ToolRegistry {
     }
     // The durable start remains the evidence of an attempt if finalization fails.
     // Preserve the real outcome so callers cannot retry a completed side effect.
-    await this.#writeAudit({ ...identity, type: 'action.succeeded' });
+    const type = tool.name === PROJECT_TOOL && projectOutcome(result, {
+      tenantId: context.tenantId, operationId: context.operationId
+    }).kind !== 'verified' ? 'action.failed' : 'action.succeeded';
+    await this.#writeAudit({ ...identity, type });
     return result;
   }
 

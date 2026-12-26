@@ -1,3 +1,4 @@
+const { projectOutcomeFields } = require('./project-outcome-projection');
 const version = require('../version');
 const AppError = require('../errors/AppError');
 const PersistenceCapabilityError = require('../persistence/contracts/persistence-capability-errors');
@@ -691,6 +692,7 @@ class OrientRuntime {
       limit: boundedLimit,
       offset: boundedOffset,
       executions: page.map(execution => ({
+        ...projectOutcomeFields(execution.metadata?.projectOutcome, execution.status, persistencePrincipal),
         executionId: execution.executionId,
         requestId: execution.requestId,
         goalId: execution.goalId,
@@ -822,6 +824,7 @@ class OrientRuntime {
       ? projectAuditProjection(execution) : null;
     return {
       ...(auditProjection || {}),
+      ...projectOutcomeFields(execution.metadata?.projectOutcome, execution.status, persistencePrincipal),
       executionId: execution.executionId,
       requestId: execution.requestId,
       goalId: execution.goalId,

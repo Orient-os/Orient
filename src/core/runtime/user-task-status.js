@@ -4,6 +4,7 @@ const {
   assertPrincipalTenant
 } = require('../security/persistence-principal');
 const { isRecoveryBlocked } = require('./approved-approval-recovery');
+const { hasPersonalTaskId } = require('../execution/personal-task-id');
 const terminal = new Set(['completed', 'failed', 'cancelled']);
 const known = new Set(['created', 'queued', 'running', 'awaiting_approval', 'paused', 'pending']);
 
@@ -74,7 +75,7 @@ async function project(runtime, records, principal) {
       !assertRecordBelongsToPrincipal(record, p)
     )
       throw new Error('USER_TASK_SCOPE_INVALID');
-    if (typeof record.executionId !== 'string' || !/^[a-z0-9_-]{1,200}$/i.test(record.executionId)) continue;
+    if (!hasPersonalTaskId(record)) continue;
     const updated = Date.parse(record.updatedAt);
     items.push({
       executionId: record.executionId,

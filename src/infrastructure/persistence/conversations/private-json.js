@@ -108,7 +108,11 @@ function cleanTemps(root,verify,{workspace=null,maxBytes=QUOTA_BYTES}={}) {
     }
     verify();
     const file=path.join(root,name);
-    const previous=fs.lstatSync(file,{bigint:true});
+    // The workspace index may predate this account's first access. A name
+    // absent at first inspection is stale. Once seen, verifyExpected still
+    // requires that exact file before unlink, including for workspaces.
+    const previous=fs.lstatSync(file,{bigint:true,throwIfNoEntry:!workspace});
+    if (workspace && previous === undefined) continue;
     const safe=isPrivateFile(previous) && previous.size <= BigInt(maxBytes);
     if (workspace && !safe) return;
     invariant(safe);

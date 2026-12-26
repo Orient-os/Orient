@@ -1,0 +1,415 @@
+{
+  "demo_capture": {
+    "source_commit": "dc9fe2046941da5e78a411ea47d0f4525acd69b7",
+    "source_tree": "51d22c7a52049d58beb0d2d856186bcca31ef9c3",
+    "documented_original_vp8_sha256": "5eb17aeee37887ce9f0a2f3d79d83712364af57cf1d1c945c2da71452c6f573f",
+    "replacement_assets_sha256": {
+      "website-public/assets/workbench-recording.webm": "4826cb0a6ac635c26618b9c6e3373e3fd7f12611e2617f6166b18925e030466b",
+      "website-public/assets/workbench-recording.mp4": "e1937d44ad88a8bf0d27df34c814a3e7ed3aaed5d64ec109138e3551082421ef",
+      "website-public/assets/workbench-audit.webp": "f15d8e26a2144fabd9f68231a8dcb49d81d6bcc41b861c3eb6b49a1de70dee03"
+    },
+    "provenance_scope": "repository capture record, tracked and built asset bytes verified; independent legal rights review remains open"
+  },
+  "status": "local draft, not an exhaustive release inventory or certification",
+  "base_commit": "a70485a0c8a113c7939ce7bc2ddcc09431103bd4",
+  "tree": "4c56b47ce883eeb2e8355d7db14435391944af27",
+  "root_license_sha256": "a6842f8a620e8f9e389a2733a4abf349310e286d75ce3f71bec374cc32b44e9e",
+  "root_package_lock_sha256": "edc166853335b2d4bfbf3a7d8e603ea6b6ec07a3d69e8bce78fdb9a12f787ec0",
+  "root_package_lock_entries": 14,
+  "installed_runtime_entries": 14,
+  "npm_runtime_sbom_sha256": "c8f88b7949a12accd3e9266e7246e171902f7f5b556848d7f7e01f025876ec35",
+  "npm_runtime_sbom_validation": "JSON parse + exact package/version/license/SHA512/distribution URL/graph reference match to package-lock and installed manifests; not formal schema validation",
+  "runtime_dependencies": [
+    {
+      "name": "pg",
+      "version": "8.23.1",
+      "license": "MIT",
+      "scope": "runtime",
+      "source": "https://registry.npmjs.org/pg/-/pg-8.23.1.tgz",
+      "integrity": "sha512-aL96AHANtWjPLDOLqnhx+ngp9+UK7ETEU8VJrDCGvsSSi/mGLcWYsS6Herg7lmaBJe4uwrfqsa7gTEFaSizDoQ==",
+      "notice_path": "node_modules/pg/LICENSE",
+      "notice_selection": "complete license file",
+      "source_file_sha256": "192b8f5c96900f04a1271dec39688655d7416c1c6ea84a508e18b50d2b6751f3",
+      "notice_sha256": "192b8f5c96900f04a1271dec39688655d7416c1c6ea84a508e18b50d2b6751f3",
+      "notice_bytes": 1077
+    },
+    {
+      "name": "pg-cloudflare",
+      "version": "1.4.1",
+      "license": "MIT",
+      "scope": "optional",
+      "source": "https://registry.npmjs.org/pg-cloudflare/-/pg-cloudflare-1.4.1.tgz",
+      "integrity": "sha512-6PQbsFWZcp9EmJEwy5cGQ2La+AMWpP46lgbb8X+U/XsHIUweYDNCpeuKck5RxL2MdVFi7krbbEi5nX4Zh7JhrQ==",
+      "notice_path": "node_modules/pg-cloudflare/LICENSE",
+      "notice_selection": "complete license file",
+      "source_file_sha256": "192b8f5c96900f04a1271dec39688655d7416c1c6ea84a508e18b50d2b6751f3",
+      "notice_sha256": "192b8f5c96900f04a1271dec39688655d7416c1c6ea84a508e18b50d2b6751f3",
+      "notice_bytes": 1077
+    },
+    {
+      "name": "pg-connection-string",
+      "version": "2.14.1",
+      "license": "MIT",
+      "scope": "runtime",
+      "source": "https://registry.npmjs.org/pg-connection-string/-/pg-connection-string-2.14.1.tgz",
+      "integrity": "sha512-qR3kGNPBLpCNtz0evbKA0Y/MRFXwSSdT+pTJvYp/bXTcReZbvX1kzF0IyTc1QnxqF7AZbOeBhNL8R5mYQZV/MA==",
+      "notice_path": "node_modules/pg-connection-string/LICENSE",
+      "notice_selection": "complete license file",
+      "source_file_sha256": "2244b5486c4427001b6756a87b9a297d427c111dcc3ba64a097492a8979c23d0",
+      "notice_sha256": "2244b5486c4427001b6756a87b9a297d427c111dcc3ba64a097492a8979c23d0",
+      "notice_bytes": 1082
+    },
+    {
+      "name": "pg-int8",
+      "version": "1.0.1",
+      "license": "ISC",
+      "scope": "runtime",
+      "source": "https://registry.npmjs.org/pg-int8/-/pg-int8-1.0.1.tgz",
+      "integrity": "sha512-WCtabS6t3c8SkpDBUlb1kjOs7l66xsGdKpIPZsg4wR+B3+u9UAum2odSsF9tnvxg80h4ZxLWMy4pRjOsFIqQpw==",
+      "notice_path": "node_modules/pg-int8/LICENSE",
+      "notice_selection": "complete license file",
+      "source_file_sha256": "4e8e87ccdfc7e4b47fd89015f78468aa53b6bf43ab6e6e12d43e8f55294911de",
+      "notice_sha256": "4e8e87ccdfc7e4b47fd89015f78468aa53b6bf43ab6e6e12d43e8f55294911de",
+      "notice_bytes": 750
+    },
+    {
+      "name": "pg-pool",
+      "version": "3.14.0",
+      "license": "MIT",
+      "scope": "runtime",
+      "source": "https://registry.npmjs.org/pg-pool/-/pg-pool-3.14.0.tgz",
+      "integrity": "sha512-gKtPkFdQPU3DksooVLi9LsjZxrsBUZIpa+7aVx+LV5pNh0KzP4Zleud2po+ConrxbuXGBJ6Hfer6hdgpIBpBaw==",
+      "notice_path": "node_modules/pg-pool/LICENSE",
+      "notice_selection": "complete license file",
+      "source_file_sha256": "4f15ee7fc2a72082859d7e0d12dfa4bcdd70b1c744ad3850d07780730ac08557",
+      "notice_sha256": "4f15ee7fc2a72082859d7e0d12dfa4bcdd70b1c744ad3850d07780730ac08557",
+      "notice_bytes": 1073
+    },
+    {
+      "name": "pg-protocol",
+      "version": "1.16.1",
+      "license": "MIT",
+      "scope": "runtime",
+      "source": "https://registry.npmjs.org/pg-protocol/-/pg-protocol-1.16.1.tgz",
+      "integrity": "sha512-p9VOFMiHB/ZbJATetbg+99PxssTVSQRnyuPSQ67mN1+1KBOjZaZ83ZQzltnxPhJwSsC3nwVjJ10DVJlerbFzLg==",
+      "notice_path": "node_modules/pg-protocol/LICENSE",
+      "notice_selection": "complete license file",
+      "source_file_sha256": "192b8f5c96900f04a1271dec39688655d7416c1c6ea84a508e18b50d2b6751f3",
+      "notice_sha256": "192b8f5c96900f04a1271dec39688655d7416c1c6ea84a508e18b50d2b6751f3",
+      "notice_bytes": 1077
+    },
+    {
+      "name": "pg-types",
+      "version": "2.2.0",
+      "license": "MIT",
+      "scope": "runtime",
+      "source": "https://registry.npmjs.org/pg-types/-/pg-types-2.2.0.tgz",
+      "integrity": "sha512-qTAAlrEsl8s4OiEQY69wDvcMIdQN6wdz5ojQiOy6YRMuynxenON0O5oCpJI6lshc6scgAY8qvJ2On/p+CXY0GA==",
+      "notice_path": "node_modules/pg-types/README.md",
+      "notice_selection": "license section (after ## License heading through EOF)",
+      "source_file_sha256": "ecda9bca71d3f0cee4e600d1dd2bef336213f39ef2e8fca6a1a1c1c8723f643a",
+      "notice_sha256": "2c8a6e1b7782f0ca241792868af742f1c281c9661f59ec36c9acf40381c86645",
+      "notice_bytes": 1083
+    },
+    {
+      "name": "pgpass",
+      "version": "1.0.5",
+      "license": "MIT",
+      "scope": "runtime",
+      "source": "https://registry.npmjs.org/pgpass/-/pgpass-1.0.5.tgz",
+      "integrity": "sha512-FdW9r/jQZhSeohs1Z3sI1yxFQNFvMcnmfuj4WBMUTxOrAyLMaTcE1aAMBiTlbMNaXvBCQuVi0R7hd8udDSP7ug==",
+      "notice_path": "node_modules/pgpass/README.md",
+      "notice_selection": "license section (after ## License heading through EOF)",
+      "source_file_sha256": "62549909404b5a0dcb2b4b74c9a930baf8095dbcfa1543c4ffc79378acd22b57",
+      "notice_sha256": "492e56ee92e47d39ca91d60ef75f55b1104678fab8f09838206b61b43136e211",
+      "notice_bytes": 1061
+    },
+    {
+      "name": "postgres-array",
+      "version": "2.0.0",
+      "license": "MIT",
+      "scope": "runtime",
+      "source": "https://registry.npmjs.org/postgres-array/-/postgres-array-2.0.0.tgz",
+      "integrity": "sha512-VpZrUqU5A69eQyW2c5CA1jtLecCsN2U/bD6VilrFDWq5+5UIEVO7nazS3TEcHf1zuPYO/sqGvUvW62g86RXZuA==",
+      "notice_path": "node_modules/postgres-array/license",
+      "notice_selection": "complete license file",
+      "source_file_sha256": "f057f36739d53d228a746de4440c1e0c644ecde06d6beab45337d39c9d12a393",
+      "notice_sha256": "f057f36739d53d228a746de4440c1e0c644ecde06d6beab45337d39c9d12a393",
+      "notice_bytes": 1111
+    },
+    {
+      "name": "postgres-bytea",
+      "version": "1.0.1",
+      "license": "MIT",
+      "scope": "runtime",
+      "source": "https://registry.npmjs.org/postgres-bytea/-/postgres-bytea-1.0.1.tgz",
+      "integrity": "sha512-5+5HqXnsZPE65IJZSMkZtURARZelel2oXUEO8rH83VS/hxH5vv1uHquPg5wZs8yMAfdv971IU+kcPUczi7NVBQ==",
+      "notice_path": "node_modules/postgres-bytea/license",
+      "notice_selection": "complete license file",
+      "source_file_sha256": "f057f36739d53d228a746de4440c1e0c644ecde06d6beab45337d39c9d12a393",
+      "notice_sha256": "f057f36739d53d228a746de4440c1e0c644ecde06d6beab45337d39c9d12a393",
+      "notice_bytes": 1111
+    },
+    {
+      "name": "postgres-date",
+      "version": "1.0.7",
+      "license": "MIT",
+      "scope": "runtime",
+      "source": "https://registry.npmjs.org/postgres-date/-/postgres-date-1.0.7.tgz",
+      "integrity": "sha512-suDmjLVQg78nMK2UZ454hAG+OAW+HQPZ6n++TNDUX+L0+uUlLywnoxJKDou51Zm+zTCjrCl0Nq6J9C5hP9vK/Q==",
+      "notice_path": "node_modules/postgres-date/license",
+      "notice_selection": "complete license file",
+      "source_file_sha256": "f057f36739d53d228a746de4440c1e0c644ecde06d6beab45337d39c9d12a393",
+      "notice_sha256": "f057f36739d53d228a746de4440c1e0c644ecde06d6beab45337d39c9d12a393",
+      "notice_bytes": 1111
+    },
+    {
+      "name": "postgres-interval",
+      "version": "1.2.0",
+      "license": "MIT",
+      "scope": "runtime",
+      "source": "https://registry.npmjs.org/postgres-interval/-/postgres-interval-1.2.0.tgz",
+      "integrity": "sha512-9ZhXKM/rw350N1ovuWHbGxnGh/SNJ4cnxHiM0rxE4VN41wsg8P8zWn9hv/buK00RP4WvlOyr/RBDiptyxVbkZQ==",
+      "notice_path": "node_modules/postgres-interval/license",
+      "notice_selection": "complete license file",
+      "source_file_sha256": "f057f36739d53d228a746de4440c1e0c644ecde06d6beab45337d39c9d12a393",
+      "notice_sha256": "f057f36739d53d228a746de4440c1e0c644ecde06d6beab45337d39c9d12a393",
+      "notice_bytes": 1111
+    },
+    {
+      "name": "split2",
+      "version": "4.2.0",
+      "license": "ISC",
+      "scope": "runtime",
+      "source": "https://registry.npmjs.org/split2/-/split2-4.2.0.tgz",
+      "integrity": "sha512-UcjcJOWknrNkF6PLX83qcHM6KHgVKNkV62Y8a5uYDVv9ydGQVwAHMKqHdJje1VTWpljG0WYpCDhrCdAOYH4TWg==",
+      "notice_path": "node_modules/split2/LICENSE",
+      "notice_selection": "complete license file",
+      "source_file_sha256": "c372ef2fa1dfcb124ed807609751e75e3a009f108c5724916b489288fcb88a0c",
+      "notice_sha256": "c372ef2fa1dfcb124ed807609751e75e3a009f108c5724916b489288fcb88a0c",
+      "notice_bytes": 764
+    },
+    {
+      "name": "xtend",
+      "version": "4.0.2",
+      "license": "MIT",
+      "scope": "runtime",
+      "source": "https://registry.npmjs.org/xtend/-/xtend-4.0.2.tgz",
+      "integrity": "sha512-LKYU1iAXJXUgAXn9URjiu+MWhyUXHsvfp7mcuYm9dSUKK0/CjtrUwFAxD82/mCWbtLsGjFIad0wIsod4zrTAEQ==",
+      "notice_path": "node_modules/xtend/LICENSE",
+      "notice_selection": "complete license file",
+      "source_file_sha256": "82e67379203d5794e7c44549847d8d64ae6904591381682360470898bd306821",
+      "notice_sha256": "82e67379203d5794e7c44549847d8d64ae6904591381682360470898bd306821",
+      "notice_bytes": 1078
+    }
+  ],
+  "bundled_notices": [
+    {
+      "name": "IETF Trust RFC 6234 SHA-256 implementation",
+      "license": "BSD-3-Clause (IETF notice)",
+      "notice_path": "src/infrastructure/model/local-isolation/vendor/rfc6234-sha256.h",
+      "source_file_sha256": "294f3701abc35c7ffd1a73e1c56ab1a28c0efc000b04defcf716d43b6cdc82dd",
+      "notice_sha256": "80ae9c5efab1d2145c13ad652e7dcd08402ffcf86c0ad8db42ecd575afe2fbb9",
+      "notice_bytes": 1661,
+      "notice_selection": "complete first copyright/license comment, delimiters retained"
+    },
+    {
+      "name": "IBM Plex Sans Arabic",
+      "license": "OFL-1.1",
+      "notice_path": "website-public/assets/ibm-plex-arabic-OFL.txt",
+      "source_file_sha256": "1c32ddc3fc6efd167cdcbe475195287f2dc26ed1a4c92fbe31c87ceaffe44f98",
+      "notice_sha256": "1c32ddc3fc6efd167cdcbe475195287f2dc26ed1a4c92fbe31c87ceaffe44f98",
+      "notice_bytes": 4808,
+      "notice_selection": "complete OFL text, including font copyright"
+    },
+    {
+      "name": "Instrument Sans",
+      "license": "OFL-1.1",
+      "notice_path": "website-public/assets/instrument-sans-OFL.txt",
+      "source_file_sha256": "c27a3c53c3beed7f5c26853afa15991478ff7145d3754a36b0382f84e10c0d03",
+      "notice_sha256": "c27a3c53c3beed7f5c26853afa15991478ff7145d3754a36b0382f84e10c0d03",
+      "notice_bytes": 4538,
+      "notice_selection": "complete OFL text, including font copyright"
+    }
+  ],
+  "repo_assets_and_provenance": [
+    {
+      "path": "android/icon-source/launcher-icon.json",
+      "bytes": 400,
+      "sha256": "20d3a8abc5aa44f138f619cea164d79cc78fc3c336bfdc24badf9802d1f20637"
+    },
+    {
+      "path": "docs/security/COMMON-PASSWORDS-DATA.md",
+      "bytes": 1150,
+      "sha256": "0a61c65dffd8fde625f2c2a7b0780f0e5c4d1fcabdc98e623f331da3603524d1"
+    },
+    {
+      "path": "docs/security/EVENT-REPLAY-DATA.md",
+      "bytes": 2572,
+      "sha256": "c6a05868c2210053c0cdb298bf68606699d1130965bad6451aa084914465ded7"
+    },
+    {
+      "path": "docs/verification/pr-495-screenshots/account-desktop.png",
+      "bytes": 436918,
+      "sha256": "61443c51c555f233fa30888336ec8dfe0c7c37e2b1c536425e0c83988959a35a"
+    },
+    {
+      "path": "docs/verification/pr-495-screenshots/account-mobile.png",
+      "bytes": 217845,
+      "sha256": "e5093659c831a3e530ae0637ed1209735ef169e3a37b25d2d42a681340d6b7e1"
+    },
+    {
+      "path": "docs/verification/pr-495-screenshots/auth-desktop.png",
+      "bytes": 608333,
+      "sha256": "5bc99f8ec7998fa4e83e9606d812f1ae468d35155c389bb639f4aca9fdec13af"
+    },
+    {
+      "path": "docs/verification/pr-495-screenshots/auth-mobile.png",
+      "bytes": 215984,
+      "sha256": "1da69aa83548716bc86d06d514c4aaa3882d5cb71c9e05058768063adc0ec385"
+    },
+    {
+      "path": "docs/verification/pr-495-screenshots/auth-owner-mode-desktop.png",
+      "bytes": 382945,
+      "sha256": "b1990a1990e67f09d7b2611cd77242ab5b3c7c47c3a34d9c3a4bbaf10bf5d72d"
+    },
+    {
+      "path": "docs/verification/pr-495-screenshots/auth-owner-mode-mobile.png",
+      "bytes": 174494,
+      "sha256": "694fbc42aa417718d10c67b99359d19aa66b66b3ec76172a907be3395c6085da"
+    },
+    {
+      "path": "docs/verification/pr-495-screenshots/index-desktop.png",
+      "bytes": 1202806,
+      "sha256": "7bdddef904b0d93ebf00630d37959a241aca1d5aa0e273e394875c27b0ba8780"
+    },
+    {
+      "path": "docs/verification/pr-495-screenshots/index-mobile.png",
+      "bytes": 810355,
+      "sha256": "237bbd079df73409c0c845fad4ae86db3ab762af3d60927471fef277b9e44115"
+    },
+    {
+      "path": "docs/verification/pr-495-screenshots/owner-desktop.png",
+      "bytes": 377220,
+      "sha256": "32662087a1ef092d07126720f177868e428142b7406a5b038df3030f6f7b21cd"
+    },
+    {
+      "path": "docs/verification/pr-495-screenshots/owner-mobile.png",
+      "bytes": 173145,
+      "sha256": "00a855c081377a40a9a38a6d97db7e010740b300bb02567640daf6613a9ec05d"
+    },
+    {
+      "path": "src/core/security/common-passwords.json",
+      "bytes": 246606,
+      "sha256": "36f1b1ec2d2881901ea27408d85cf9f9f622138146080b0f11045cba61cf4ac4"
+    },
+    {
+      "path": "website-public/assets/ibm-plex-arabic-400.woff2",
+      "bytes": 42848,
+      "sha256": "6010e7fd0dce5d527583951750728cbe3c895efbd16aa0f809ab8c824878c9d8"
+    },
+    {
+      "path": "website-public/assets/ibm-plex-arabic-600.woff2",
+      "bytes": 45688,
+      "sha256": "16734a5adb27b0f363e566cbbeacec480da0dc0baa19c8f0053251c2e2bc0eac"
+    },
+    {
+      "path": "website-public/assets/ibm-plex-arabic-OFL.txt",
+      "bytes": 4808,
+      "sha256": "1c32ddc3fc6efd167cdcbe475195287f2dc26ed1a4c92fbe31c87ceaffe44f98"
+    },
+    {
+      "path": "website-public/assets/instrument-sans-OFL.txt",
+      "bytes": 4538,
+      "sha256": "c27a3c53c3beed7f5c26853afa15991478ff7145d3754a36b0382f84e10c0d03"
+    },
+    {
+      "path": "website-public/assets/instrument-sans.woff2",
+      "bytes": 30092,
+      "sha256": "2ee17598a98d8a59e4df8152d015bec9ab8e4d5672cc0ab42bef806b568e3971"
+    },
+    {
+      "path": "website-public/assets/orient-logo.svg",
+      "bytes": 849,
+      "sha256": "1785d5f3244aa5490d262f027482fd7d5d52add4b30e1b0d2140f83d5dfd2c44"
+    },
+    {
+      "path": "website-public/assets/social.png",
+      "bytes": 21249,
+      "sha256": "3995507f47729fa772e67c96c27e57cdfee5c7b4172aa683218b1bba92adf29f"
+    },
+    {
+      "path": "website-public/assets/workbench-audit.webp",
+      "bytes": 93534,
+      "sha256": "f15d8e26a2144fabd9f68231a8dcb49d81d6bcc41b861c3eb6b49a1de70dee03"
+    },
+    {
+      "path": "website-public/assets/workbench-recording.mp4",
+      "bytes": 1288142,
+      "sha256": "e1937d44ad88a8bf0d27df34c814a3e7ed3aaed5d64ec109138e3551082421ef"
+    },
+    {
+      "path": "website-public/assets/workbench-recording.webm",
+      "bytes": 1461215,
+      "sha256": "4826cb0a6ac635c26618b9c6e3373e3fd7f12611e2617f6166b18925e030466b"
+    },
+    {
+      "path": "website-public/review/README.md",
+      "bytes": 12323,
+      "sha256": "26dc562473b07f2b9f2aa41245046afc73257b34c1161d5a5391703a2bdf55c6"
+    },
+    {
+      "path": "website-public/review/approval-mobile-ar.webp",
+      "bytes": 24334,
+      "sha256": "e86efc78574cc59563bfbdcb379286e84244c5e52956068b28afaad3171efff6"
+    },
+    {
+      "path": "website-public/review/denied-mobile-ar.webp",
+      "bytes": 24158,
+      "sha256": "cd7d7e8d1a80af479a17744e3b9bf34515de2783339a236e9f60709784a97b9f"
+    },
+    {
+      "path": "website-public/review/homepage-desktop.webp",
+      "bytes": 37412,
+      "sha256": "6deb46ea933df4de0496768fdf8ed9816cd94f8c8b06d4086d2530cc09fd17a9"
+    },
+    {
+      "path": "website-public/review/pages-1440.webp",
+      "bytes": 57662,
+      "sha256": "c7989bc5c91322f5fdd2b4bce3c7d2b54c51e1c6a7616dc156aa3582ac0e25f9"
+    },
+    {
+      "path": "website-public/review/pages-390.webp",
+      "bytes": 134818,
+      "sha256": "9be0fead73cfba8d0813d39eb8810863de57cfc217cf3a5085930cc060e72e5a"
+    },
+    {
+      "path": "website-public/review/receipt-mobile-ar.webp",
+      "bytes": 25022,
+      "sha256": "3b1879448075e5040dc8ed966e06a84095e6f815da71f3c578ea57308a3d0fad"
+    },
+    {
+      "path": "website-public/review/recording-desktop.webp",
+      "bytes": 29272,
+      "sha256": "2e71906d56618bce654716d31bad761d32a93555d80f19fd149cd5a769b8c79a"
+    },
+    {
+      "path": "website/assets/orient-logo.svg",
+      "bytes": 849,
+      "sha256": "1785d5f3244aa5490d262f027482fd7d5d52add4b30e1b0d2140f83d5dfd2c44"
+    }
+  ],
+  "ci_security_evidence_lock_sha256": "dc8e9aaefe79849f8b5fe95cdd757b320793644d967bd397e12d3cae435a90ec",
+  "ci_security_evidence_lock_entries": 304,
+  "ci_security_evidence_declared_license_counts": {
+    "MIT": 241,
+    "ISC": 25,
+    "Apache-2.0": 19,
+    "CC-BY-4.0": 1,
+    "BlueOak-1.0.0": 7,
+    "BSD-3-Clause": 9,
+    "(BSD-2-Clause OR MIT OR Apache-2.0)": 1,
+    "0BSD": 1
+  },
+  "android": "declared direct dependency coordinates only; resolved artifacts and transitive license notices not available in this environment"
+}

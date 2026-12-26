@@ -379,3 +379,95 @@ test('a foreign owner snapshot is rejected without permission repair', { skip: !
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Linux rechecks a closing WAL after the parent directory read observes unlink completion',
+  { skip: process.platform !== 'linux' }, async t => {
+    await withClosingWriter('orient', (filePath, closeWriter) => {
+      const wal = filePath + '-wal';
+      const parent = path.dirname(wal);
+      const lstat = fs.lstatSync, open = fs.opendirSync;
+      let detached, directoryRead = false, staleLookups = 0;
+      // Model the dentry still resolving to the same zero-link inode until
+      // directory iteration synchronizes with the other process's unlink.
+      // The writer and the detached inode are real. No live SQLite handle
+      // in this process owns any descriptor when the writer is released.
+      const statMock = t.mock.method(fs, 'lstatSync', function (name, options) {
+        if (name !== wal || directoryRead) return lstat.call(this, name, options);
+        if (!detached) {
+          const fd = fs.openSync(wal, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+          try {
+            const original = fs.fstatSync(fd, { bigint: true });
+            closeWriter();
+            detached = fs.fstatSync(fd, { bigint: true });
+            assert.equal(detached.ino, original.ino);
+            assert.equal(detached.nlink, 0n);
+          } finally { fs.closeSync(fd); }
+        }
+        staleLookups++;
+        return detached;
+      });
+      const openMock = t.mock.method(fs, 'opendirSync', function (name, options) {
+        const dir = open.call(this, name, options);
+        if (name === parent && detached) {
+          const read = dir.readSync.bind(dir);
+          t.mock.method(dir, 'readSync', () => {
+            const entry = read();
+            directoryRead = true;
+            return entry;
+          });
+        }
+        return dir;
+      });
+      let db;
+      try {
+        db = new SqliteDatabase(filePath);
+        assert.equal(staleLookups, 1);
+        assert.equal(directoryRead, true);
+        assert.equal(db.query('SELECT MAX(version) AS version FROM schema_migrations')[0].version, 2);
+        assert.equal(db.query('PRAGMA integrity_check')[0].integrity_check, 'ok');
+      } finally {
+        openMock.mock.restore();
+        statMock.mock.restore();
+        db?.close();
+      }
+    });
+  });
+
+test('a failed directory read aborts sidecar recovery and closes the directory',
+  { skip: process.platform !== 'linux' }, t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-sqlite-unlink-'));
+    const filePath = path.join(dir, 'orient.db');
+    new SqliteDatabase(filePath).close();
+    const wal = filePath + '-wal';
+    createEmptyFixture(wal);
+    const original = fs.lstatSync, open = fs.opendirSync;
+    let closed = 0, seen = 0;
+    const failure = Object.assign(new Error('directory read failed'), { code: 'EIO' });
+    const statMock = t.mock.method(fs, 'lstatSync', function (name, options) {
+      const stat = original.call(this, name, options);
+      if (name === wal && seen === 0) {
+        seen++;
+        fs.unlinkSync(wal);
+      }
+      return stat;
+    });
+    const openMock = t.mock.method(fs, 'opendirSync', function (name, options) {
+      const directory = open.call(this, name, options);
+      if (name === dir && seen) {
+        const close = directory.closeSync.bind(directory);
+        t.mock.method(directory, 'readSync', () => { throw failure; });
+        t.mock.method(directory, 'closeSync', () => { close(); closed++; });
+      }
+      return directory;
+    });
+    let db;
+    try {
+      assert.throws(() => { db = new SqliteDatabase(filePath); }, error => error === failure);
+      assert.equal(closed, 1);
+    } finally {
+      db?.close();
+      openMock.mock.restore();
+      statMock.mock.restore();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });

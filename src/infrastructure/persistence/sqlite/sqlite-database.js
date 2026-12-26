@@ -178,6 +178,14 @@ function secureExistingFile(filePath, { required = false, sidecar = false, canRe
   catch (error) {
     if (!sidecar || error.code !== 'SQLITE_SIDECAR_DISAPPEARED') throw error;
     // A genuine sidecar can vanish when a different SQLite connection closes.
+    // On Linux two back-to-back lookups can both see the same detached
+    // inode while unlink still holds the parent directory lock. Directory
+    // iteration takes that lock shared. Read one entry without trusting
+    // its name or opening a descriptor on a SQLite file (POSIX locks).
+    if (process.platform === 'linux') {
+      const parent = fs.opendirSync(path.dirname(filePath), { bufferSize: 1 });
+      try { parent.readSync(); } finally { parent.closeSync(); }
+    }
     // One fresh, complete validation only; repeated churn fails distinctly.
     return inspect();
   }

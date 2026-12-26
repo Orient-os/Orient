@@ -214,7 +214,7 @@ async function verifyAndAcceptTrustManifest(manifest, { trustedRootKeys, version
   }
   const current = await versionStore.read();
   if (current !== null && (!current || !Number.isSafeInteger(current.version) ||
-      current.version < 1 || !HASH_PATTERN.test(current.digest || ''))) {
+      current.version < 1 || typeof current.digest !== 'string' || !HASH_PATTERN.test(current.digest))) {
     fail('EVIDENCE_TRUST_MANIFEST_STORE_INVALID', 'Monotonic trust state is malformed');
   }
   if (current && verified.version < current.version) {
@@ -230,7 +230,7 @@ async function verifyAndAcceptTrustManifest(manifest, { trustedRootKeys, version
     current,
     { version: verified.version, digest: verified.digest }
   );
-  if (!accepted) {
+  if (accepted !== true) {
     fail('EVIDENCE_TRUST_MANIFEST_STATE_RACE', 'Trust manifest state changed concurrently; reload and verify again');
   }
   return verified;

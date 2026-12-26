@@ -147,17 +147,26 @@ function fileTargets({ config, ownerDataRoot, scope }) {
     if (error.code !== 'ENOENT') fail('DATA_DELETE_RECORD_INVALID', 'Workspace directory is unsafe');
   }
   if (identity) {
-    const names = fs.readdirSync(workspaces);
+    // This inventory runs only after the offline owner password check. Give
+    // the operator a leaf name, never a path, target, contents or raw terminal
+    // escapes. Preserve non-UTF-8 names without conflating distinct entries.
+    const names = fs.readdirSync(workspaces, { encoding: 'buffer' }).map(bytes => {
+      const name = bytes.toString('utf8');
+      if (!Buffer.from(name, 'utf8').equals(bytes))
+        fail('DATA_DELETE_RECOVERY_REQUIRED', 'Unrecognized workspace filename (hex) ' + bytes.toString('hex'));
+      return name;
+    });
     // Journal abandoned writes before the committed workspaces. A retry can
     // still bind a torn write to its committed sibling until the temp is gone.
     for (const name of names) {
       if (workspaceFile.test(name)) continue;
-      if (!isJsonTemp(name)) fail('DATA_DELETE_RECOVERY_REQUIRED', 'Unrecognized workspace recovery artifact');
+      if (!isJsonTemp(name)) fail('DATA_DELETE_RECOVERY_REQUIRED',
+        'Unrecognized workspace recovery artifact (URL-encoded) ' + encodeURIComponent(name));
       const file = path.join(workspaces, name);
       let original;
       try { original = inspect(file); }
-      catch { fail('DATA_DELETE_RECORD_INVALID', 'Unsafe workspace staging file'); }
-      if (original.size > BigInt(MAX_BYTES)) fail('DATA_DELETE_RECORD_INVALID', 'Workspace staging file exceeds quota');
+      catch { fail('DATA_DELETE_RECORD_INVALID', 'Unsafe workspace staging file ' + name); }
+      if (original.size > BigInt(MAX_BYTES)) fail('DATA_DELETE_RECORD_INVALID', 'Workspace staging file exceeds quota ' + name);
       const committed = name.slice(0, name.indexOf('.tmp.'));
       const transform = (contents, selected) => {
         if (selected.kind === 'all') return removeFile();

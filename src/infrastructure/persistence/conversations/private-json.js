@@ -10,11 +10,14 @@ function syncDirectory(directory) {
   const fd = fs.openSync(directory, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
   try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
 }
+function isPrivateFile(stat) {
+  return stat.isFile() && stat.nlink === 1n && stat.uid === BigInt(process.getuid()) &&
+    (stat.mode & 0o7777n) === 0o600n;
+}
 function inspect(file, required = true) {
   try {
     const stat = fs.lstatSync(file, { bigint:true });
-    invariant(stat.isFile() && stat.nlink === 1n && stat.uid === BigInt(process.getuid()) &&
-      (stat.mode & 0o7777n) === 0o600n);
+    invariant(isPrivateFile(stat));
     return stat;
   } catch (error) {
     if (!required && error.code === 'ENOENT') return null;
@@ -89,17 +92,26 @@ function scopeFile(root,scope) {
 function isJsonTemp(name) {
   return /^[a-f0-9]{64}\.json\.tmp\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(name);
 }
-function cleanTemps(root,verify,{engineMarker=true,maxBytes=QUOTA_BYTES}={}) {
-  // The lifetime lock is already verified and no store operation is
-  // active. All candidate temp files are non-authoritative regardless of bytes.
+function cleanTemps(root,verify,{workspace=null,maxBytes=QUOTA_BYTES}={}) {
+  // Conversation recovery checks the entire store. Workspace recovery is
+  // optional and limited to one server-derived account under the same lock.
+  // Defer the whole account's cleanup on suspicious staging metadata. Never
+  // soften checks on committed data, directory identity, lock loss or a swap.
   const candidates=[];
-  for (const name of fs.readdirSync(root)) {
-    if ((engineMarker && name === 'engine') || /^[a-f0-9]{64}\.json$/.test(name)) continue;
-    invariant(isJsonTemp(name));
+  for (const name of workspace ? workspace.names : fs.readdirSync(root)) {
+    if (workspace) {
+      invariant(name.startsWith(workspace.file + '.tmp.'));
+      if (!isJsonTemp(name)) return;
+    } else {
+      if (name === 'engine' || /^[a-f0-9]{64}\.json$/.test(name)) continue;
+      invariant(isJsonTemp(name));
+    }
     verify();
     const file=path.join(root,name);
-    const previous=inspect(file);
-    invariant(previous.size <= BigInt(maxBytes));
+    const previous=fs.lstatSync(file,{bigint:true});
+    const safe=isPrivateFile(previous) && previous.size <= BigInt(maxBytes);
+    if (workspace && !safe) return;
+    invariant(safe);
     candidates.push({file,previous});
   }
   for(const {file,previous} of candidates){

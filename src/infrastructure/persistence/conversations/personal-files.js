@@ -27,11 +27,24 @@ function workspaceDirectory(directory, identity) {
   return s;
 }
 
+// Keep only staging names from the initial directory snapshot. A request
+// never adds a new cache entry or opens another account's staging files.
+function indexStaging(directory) {
+  const pending = new Map();
+  for (const name of fs.readdirSync(directory)) {
+    const file = /^([a-f0-9]{64}\.json)\.tmp\./.exec(name)?.[1];
+    if (!file) continue;
+    if (!pending.has(file)) pending.set(file, []);
+    pending.get(file).push(name);
+  }
+  return pending;
+}
+
 // A per-account sidecar under the same verified Runtime lifetime lock in
 // both supported modes. No client string is used as a path component.
 function createPersonalFiles(agentDirectory, verify) {
   const directory = path.join(agentDirectory, DIRECTORY);
-  let identity, recovered = false;
+  let identity, pending;
   const check = () => {
     verify();
     identity = workspaceDirectory(directory, identity);
@@ -52,14 +65,19 @@ function createPersonalFiles(agentDirectory, verify) {
       syncDirectory(agentDirectory);
       check();
     }
-    // Only the first authenticated workspace access under the lifetime lock
-    // can recover an earlier writer. Never serve or promote uncommitted bytes.
-    if (!recovered) {
-      cleanTemps(directory, check, { engineMarker: false, maxBytes: MAX_BYTES });
+    if (!pending) {
+      const snapshot = indexStaging(directory);
       check();
-      recovered = true;
+      pending = snapshot;
     }
-    const file = path.join(directory, nameFor(scope));
+    const name = nameFor(scope);
+    const names = pending.get(name);
+    if (names) {
+      cleanTemps(directory, check, { workspace: { file: name, names }, maxBytes: MAX_BYTES });
+      check();
+      pending.delete(name);
+    }
+    const file = path.join(directory, name);
     const previous = boundedRead(file, MAX_BYTES);
     check();
     const decision = transact(scope, previous?.raw ?? null, body);

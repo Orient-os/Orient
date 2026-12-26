@@ -22,26 +22,8 @@ const AuthorizationService = require('../../src/core/agent/authorization/authori
 const ApprovalService = require('../../src/core/agent/approval/approval-service');
 const JsonPersistence = require('../../src/infrastructure/persistence/json-persistence');
 const verifiedJsonPersistenceCapabilities = require('../helpers/json-persistence-capabilities');
-const WorkspacePolicy = require('../../src/core/agent/project-builder/workspace/workspace-policy');
-const CommandRunner = require('../../src/core/agent/project-builder/workspace/command-runner');
 const ProjectOperationReceiptStore = require('../../src/infrastructure/execution/project-operation-receipt-store');
-
-async function skipIfOsSandboxUnavailable(t, root) {
-  const policy = new WorkspacePolicy({
-    allowedRoot: root,
-    allowCommands: true,
-    allowedCommands: ['node'],
-    timeoutMs: 5000
-  });
-  const result = await new CommandRunner({ policy }).run('node', {
-    args: ['--version']
-  });
-  if (result.code !== 0 && /Failed RTM_NEWADDR|Operation not permitted/.test(result.stderr || '')) {
-    t.skip('host runner cannot create the network namespace required by the OS sandbox; execution fails closed');
-    return true;
-  }
-  return false;
-}
+const { skipIfOsSandboxUnavailable } = require('../helpers/os-sandbox-availability');
 
 function createRuntime(root, { secure = false, projectPolicy = {} } = {}) {
   fs.mkdirSync(path.join(root, '.git'), { recursive: true });
@@ -106,7 +88,7 @@ test('project change-proposal mission finds a real issue and never executes the 
 
 test('project change mission executes the proposal in the bounded workspace and verifies it', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-execution-'));
-  if (await skipIfOsSandboxUnavailable(t, root)) { fs.rmSync(root, { recursive: true, force: true }); return; }
+  if (await skipIfOsSandboxUnavailable(t)) { fs.rmSync(root, { recursive: true, force: true }); return; }
   fs.mkdirSync(path.join(root, 'test'));
   fs.writeFileSync(path.join(root, 'test', 'smoke.test.js'), "const test = require('node:test'); const assert = require('node:assert/strict'); test('smoke', () => assert.equal(1, 1));\n");
   const manifestPath = path.join(root, 'package.json');
@@ -130,7 +112,7 @@ test('project change mission executes the proposal in the bounded workspace and 
 
 test('verification failure rolls the project back to its pre-execution state', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-rollback-'));
-  if (await skipIfOsSandboxUnavailable(t, root)) { fs.rmSync(root, { recursive: true, force: true }); return; }
+  if (await skipIfOsSandboxUnavailable(t)) { fs.rmSync(root, { recursive: true, force: true }); return; }
   fs.mkdirSync(path.join(root, 'test'));
   fs.writeFileSync(path.join(root, 'test', 'failing.test.js'), "const test = require('node:test'); test('fails', () => { throw new Error('intentional'); });\n");
   const manifestPath = path.join(root, 'package.json');
@@ -236,7 +218,7 @@ test('project change reconciliation refuses an unexpected external state', async
 
 test('high-risk project execution requires a real approval, then executes through the full canonical path', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-high-risk-e2e-'));
-  if (await skipIfOsSandboxUnavailable(t, root)) { fs.rmSync(root, { recursive: true, force: true }); return; }
+  if (await skipIfOsSandboxUnavailable(t)) { fs.rmSync(root, { recursive: true, force: true }); return; }
   fs.mkdirSync(path.join(root, 'test'));
   fs.writeFileSync(path.join(root, 'test', 'smoke.test.js'), "const test = require('node:test'); const assert = require('node:assert/strict'); test('smoke', () => assert.equal(1, 1));\n");
   const manifestPath = path.join(root, 'package.json');

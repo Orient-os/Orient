@@ -294,6 +294,10 @@ test('PostgreSQL 17 provisions isolated ORIENT roles and transfers owned objects
         const flags = (await admin.query(`SELECT has_schema_privilege('orient_runtime_login', 'public', 'CREATE') AS can_create,
           pg_has_role('orient_runtime_login', 'orient_owner', 'MEMBER') AS is_owner`)).rows[0];
         assert.deepEqual(flags, { can_create: false, is_owner: false });
+        await t.test('a separate manifest writer advances one durable chain while Runtime has no access', async () => {
+          const { proveTrustVersionStore } = require('../helpers/postgres-trust-version-store');
+          await proveTrustVersionStore(admin, runtime);
+        });
         // A repeated command leaves catalog ACLs and ledger timestamps unchanged.
         await migratePostgres({ env: migrationEnv });
         assert.deepEqual((await admin.query(catalogSql)).rows, catalogBefore);

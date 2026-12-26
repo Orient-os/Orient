@@ -34,7 +34,7 @@ function failure(error,operation){
     return result(503,'ANSWER_RECEIPT_UNKNOWN',{state:'INDETERMINATE'});
   return result(status,code,{},'authenticated',status===429?{retryAfter:1}:{});
 }
-function createUserAnswerTurnRoute({guard,storeAccess,maxTurnBytes,initProof,lifecycle}){
+function createUserAnswerTurnRoute({guard,storeAccess,maxTurnBytes,initProof,lifecycle,personalDraft}){
   // One lazy coordinator bound to the same lifetime-owned store. No
   // provider, readiness option, transport or caller-injected guard exists.
   let coordinator,coordinatorStore;
@@ -44,7 +44,7 @@ function createUserAnswerTurnRoute({guard,storeAccess,maxTurnBytes,initProof,lif
     return coordinator;
   };
   return async function handle(req,pathname,context){
-    const operation=mutations.get(pathname);
+    const operation=typeof personalDraft==='function'&&pathname===BASE+'/personal'?'personal':mutations.get(pathname);
     const lookup=LOOKUP.exec(pathname);
     // Malformed / invented namespaces never reach a store or authenticate.
     if(!operation&&(!lookup||!validId(lookup[1])||!validId(lookup[2])))return null;
@@ -59,10 +59,11 @@ function createUserAnswerTurnRoute({guard,storeAccess,maxTurnBytes,initProof,lif
       authenticated=guard.authenticate(req);
       if(!authenticated.ok)return authenticated;
     }else{
-      const verified=await guard.verifyMutation(req,operation==='turn'?maxTurnBytes:4096);
+      const verified=await guard.verifyMutation(req,operation==='turn'||operation==='personal'?maxTurnBytes:4096);
       if(!verified.ok)return {...verified,close:true};
-      try{body=parseCommand(verified.body);}catch{return bad();}
-      const invalid=validate(operation,body);if(invalid)return bad(invalid);
+      try{body=parseCommand(verified.body,operation==='personal'?5:3);}catch{return bad();}
+      const invalid=operation==='personal'?require('./personal-command').validate(body):validate(operation,body);
+      if(invalid)return bad(invalid);
       // A fresh synchronous authority check directly before the operation.
       authenticated=guard.verifyMutationIdentity(req);
       if(!authenticated.ok)return authenticated;
@@ -89,6 +90,10 @@ function createUserAnswerTurnRoute({guard,storeAccess,maxTurnBytes,initProof,lif
         const revoked=checkCurrent();if(revoked)return revoked;
         store.reconcileOwn(p);
         return currentReceipt(result(200,'USER_CHAT_INITIALIZED',{initTag:initProof.issue(authenticated),answerReady:false}));
+      }
+      if(operation==='personal'){
+        const revoked=checkCurrent();if(revoked)return revoked;
+        return currentReceipt(require('./personal-command').respond({store,p,body,personalDraft,result}));
       }
       if(lookup){
         const found=store.lookupOwnRequest(p,lookup[1],lookup[2]);

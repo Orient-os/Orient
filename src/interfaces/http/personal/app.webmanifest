@@ -1,0 +1,22 @@
+{
+  "id": "/assistant",
+  "name": "ORIENT",
+  "short_name": "ORIENT",
+  "start_url": "/assistant",
+  "scope": "/assistant",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#18181b",
+  "icons": [
+    {
+      "src": "/assistant/icon-192.png",
+      "type": "image/png",
+      "sizes": "192x192"
+    },
+    {
+      "src": "/assistant/icon-512.png",
+      "type": "image/png",
+      "sizes": "512x512"
+    }
+  ]
+}

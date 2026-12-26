@@ -659,7 +659,14 @@ class OrientRuntime {
     });
   }
 
-  async listExecutionSummaries({ limit = 50, offset = 0, persistencePrincipal = null } = {}) {
+  preparePersonalDraft(principal, body) {
+    this.assertReady('preparePersonalDraft');
+    const verified = require('../security/persistence-principal').assertPrincipalTenant(principal, this.tenantId);
+    if (verified.role !== 'user') throw new AppError('User required', 403, 'USER_AUTH_REQUIRED');
+    return require('./personal-draft').prepare(body);
+  }
+
+  async listExecutionSummaries({ limit = 50, offset = 0, persistencePrincipal = null, personalStatus = false } = {}) {
     if (!this.persistence?.executions?.findAll) {
       throw Object.assign(new Error('Durable execution storage is required for history'), {
         code: 'EXECUTION_STORAGE_REQUIRED'
@@ -685,6 +692,10 @@ class OrientRuntime {
       );
       total = ordered.length;
       page = ordered.slice(boundedOffset, boundedOffset + boundedLimit);
+    }
+    if (personalStatus) {
+      const executions = await require('./user-task-status').project(this, page, persistencePrincipal);
+      return { total, limit: boundedLimit, offset: boundedOffset, executions };
     }
     return {
       total,

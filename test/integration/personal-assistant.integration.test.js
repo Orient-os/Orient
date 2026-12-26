@@ -1,0 +1,557 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs'),
+  path = require('node:path'),
+  os = require('node:os');
+const { execFileSync } = require('node:child_process');
+const { once } = require('node:events');
+
+async function actual() {
+  const assert = require('node:assert/strict');
+  const { randomBytes } = require('node:crypto');
+  const { server, runtime } = require('./app.js');
+  await require('node:events').once(server, 'listening');
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const base = '/api/v1/user/chat',
+    personal = base + '/personal';
+  const get = (p, headers = {}) => fetch(origin + p, { headers, redirect: 'manual' });
+  const post = (p, body, headers = {}) =>
+    fetch(origin + p, {
+      method: 'POST',
+      headers: { Origin: origin, 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+      redirect: 'manual'
+    });
+  const page = await get('/assistant');
+  if (process.env.ORIENT_PERSONAL_UI_ENABLED !== '1' || process.env.ORIENT_ANSWER_ONLY_ENABLED !== '1') {
+    assert.notEqual(page.status, 200);
+    assert.notEqual((await get('/')).headers.get('location'), '/assistant');
+    assert.equal((await post(personal, { kind: 'history' })).status, 404);
+    process.kill(process.pid, 'SIGTERM');
+    return;
+  }
+  assert.equal((await get('/')).headers.get('location'), '/assistant');
+  assert.equal(page.status, 200, 'the main app must serve the opt-in personal assistant');
+  assert.match(page.headers.get('content-security-policy'), /connect-src 'self'/);
+  assert.match(await page.text(), /\/assistant\/ui\.js/);
+  assert.equal((await get('/assistant', { Origin: 'https://example.invalid' })).status, 403);
+  assert.equal((await get('/assistant?extra=1')).status, 404);
+  const js = await (await get('/assistant/ui.js')).text();
+  assert.match(js, /\/api\/v1\/user\/chat/);
+  assert.doesNotMatch(
+    js,
+    /\/owner\/|\/api\/v1\/tasks|localStorage|sessionStorage|orient_owner_session|demo@orient/
+  );
+  const userPass = randomBytes(30).toString('hex');
+  async function user(username) {
+    const reg = await post('/api/auth/register', { username, password: userPass });
+    assert.equal(reg.status, 201);
+    const headers = { Cookie: reg.headers.get('set-cookie').split(';')[0] };
+    const s = await (await get(base + '/session', headers)).json();
+    assert.equal(s.answerReady, false);
+    headers['X-Orient-User-Chat-Session'] = s.sessionTag;
+    headers['X-Orient-CSRF'] = s.csrfToken;
+    assert.equal((await post(personal, { kind: 'history' }, headers)).status, 409);
+    const init = await post(base + '/initialize', {}, headers);
+    assert.equal(init.status, 200);
+    headers['X-Orient-User-Chat-Init'] = (await init.json()).initTag;
+    return headers;
+  }
+  const a = await user('AlphaTest'),
+    b = await user('BetaTest');
+  assert.equal((await post(personal, { kind: 'history' })).status, 401);
+  assert.equal(
+    (await post(personal, { kind: 'history' }, { ...a, 'X-Orient-CSRF': 'x'.repeat(43) })).status,
+    403
+  );
+  assert.equal((await post(personal, { kind: 'history' }, { ...a, Cookie: b.Cookie })).status, 401);
+  assert.equal(
+    (await post(personal, { kind: 'history' }, { ...a, Cookie: a.Cookie + '; orient_owner_session=invalid' }))
+      .status,
+    401
+  );
+  assert.equal((await post(personal, { kind: 'history', userId: 'other' }, a)).status, 400);
+  assert.equal((await post(personal, { kind: 'send', input: 'do it', lang: 'en' }, a)).status, 400);
+  assert.equal((await post(personal, { kind: 'plan', input: 'a'.repeat(4001), lang: 'en' }, a)).status, 400);
+  assert.equal(
+    (await post(personal, { kind: 'calendar', input: 'event', start: 'not a date' }, a)).status,
+    400
+  );
+  const personalReq = (body, session = a) => post(personal, body, session);
+  const files = 'files';
+  const listFiles = async (session = a) => {
+    const res = await personalReq({ kind: files }, session);
+    assert.equal(res.status, 200);
+    return (await res.json()).items;
+  };
+  assert.deepEqual(await listFiles(), []);
+  const create = { kind: 'save', title: 'يومي', input: '☐ المراجعة' };
+  const saved = await (await personalReq(create)).json();
+  assert.equal(saved.code, 'WORKSPACE_SAVED');
+  const fileId = saved.item.id;
+  const open = { kind: 'file', id: fileId };
+  const remove = { kind: 'remove', id: fileId, revision: '1' };
+  const update = { ...create, id: fileId, revision: '1', input: '☑ المراجعة' };
+  assert.equal((await personalReq(open, b)).status, 404);
+  assert.equal((await personalReq(remove, b)).status, 404);
+  assert.equal((await personalReq(update, b)).status, 404);
+  assert.deepEqual(await listFiles(b), []);
+  assert.equal((await personalReq({ ...open, userId: 'a' }, b)).status, 400);
+  assert.equal((await personalReq({ ...open, id: '../../owner.json' })).status, 400);
+  assert.equal((await personalReq({ ...create, input: 'x'.repeat(8001) })).status, 400);
+  assert.equal((await personalReq({ ...create, title: '\n' })).status, 400);
+  assert.equal((await personalReq(create, { ...a, Cookie: b.Cookie })).status, 401);
+  assert.equal((await personalReq(create, { ...a, 'X-Orient-CSRF': '-'.repeat(43) })).status, 403);
+  assert.deepEqual(
+    (await listFiles()).map((r) => r.title),
+    ['يومي']
+  );
+  assert.ok(!('input' in (await listFiles())[0]));
+  const login = await post('/api/auth/login', { username: 'AlphaTest', password: userPass });
+  const c = { Cookie: login.headers.get('set-cookie').split(';')[0] };
+  const s = await (await get(base + '/session', c)).json();
+  c['X-Orient-User-Chat-Session'] = s.sessionTag;
+  c['X-Orient-CSRF'] = s.csrfToken;
+  c['X-Orient-User-Chat-Init'] = (await (await post(base + '/initialize', {}, c)).json()).initTag;
+  assert.equal((await (await personalReq(open, c)).json()).item.input, create.input);
+  assert.deepEqual(
+    (await Promise.all([personalReq(update, c), personalReq(update)])).map((r) => r.status).sort(),
+    [200, 409]
+  );
+  assert.equal((await personalReq(remove, c)).status, 409);
+  assert.equal((await (await personalReq(open)).json()).item.input, update.input);
+  assert.equal((await personalReq({ ...remove, revision: '2' }, c)).status, 200);
+  assert.deepEqual(await listFiles(), []);
+  assert.equal((await personalReq(open)).status, 404);
+  const ask = { kind: 'ask', input: 'متى صيانة الوحدة؟' };
+  const visit = await (
+    await personalReq({ kind: 'save', title: 'الصيانة', input: 'الموقع الثاني\nصيانة الوحدة يوم الأحد.' })
+  ).json();
+  const matches = await (await personalReq(ask, c)).json();
+  assert.equal(matches.code, 'WORKSPACE_MATCHES');
+  assert.equal(matches.hits[0].id, visit.item.id);
+  assert.equal(matches.hits[0].line, 2);
+  assert.deepEqual((await (await personalReq(ask, b)).json()).hits, []);
+  assert.equal((await personalReq({ ...ask, tenantId: 'other' })).status, 400);
+  assert.equal((await personalReq(ask, { ...a, 'X-Orient-CSRF': 'x'.repeat(43) })).status, 403);
+  assert.equal((await personalReq(ask, { ...a, Cookie: b.Cookie })).status, 401);
+  const date = '2026-12-26';
+  const readPlan = async (session) =>
+    (await (await personalReq({ kind: 'day', date }, session)).json()).items;
+  assert.equal((await personalReq({ kind: 'save-day', date, input: '☐ اختبار الضغط' })).status, 200);
+  const [entry] = await readPlan(c);
+  const change = { kind: 'check', id: entry.id, revision: '1', index: '0', checked: '1' };
+  assert.equal((await personalReq(change, b)).status, 404);
+  assert.deepEqual(await readPlan(b), []);
+  assert.deepEqual(
+    (await Promise.all([personalReq(change, c), personalReq(change)])).map((r) => r.status).sort(),
+    [200, 409]
+  );
+  assert.equal((await readPlan(c))[0].entries[0].done, true);
+  await personalReq({ kind: 'remove', id: entry.id, revision: '2' });
+  await personalReq({ kind: 'remove', id: visit.item.id, revision: '1' });
+  const pageA = await (await get('/user/chat/session', a)).json();
+  const tasks = await get('/user/chat/tasks?limit=100', {
+    Cookie: a.Cookie,
+    'X-Orient-User-Chat-Session': pageA.sessionTag
+  });
+  assert.equal(tasks.status, 200);
+  assert.deepEqual((await tasks.json()).items, []);
+  const original = runtime.preparePersonalDraft.bind(runtime);
+  let calls = 0,
+    principal;
+  runtime.preparePersonalDraft = (...args) => {
+    calls++;
+    principal = args[0];
+    return original(...args);
+  };
+  const plan = await (await post(personal, { kind: 'plan', lang: 'ar', input: 'زيارة، صيانة' }, a)).json();
+  assert.equal(plan.code, 'PERSONAL_DRAFT');
+  assert.equal(plan.text, '☐ زيارة\n☐ صيانة');
+  const letter = await (
+    await post(personal, { kind: 'letter', lang: 'en', input: 'confirm my visit' }, a)
+  ).json();
+  assert.match(letter.text, /confirm my visit/);
+  const summary = await (
+    await post(personal, { kind: 'summary', lang: 'en', input: 'One two three.' }, a)
+  ).json();
+  assert.match(summary.text, /3 words/);
+  const cal = await (
+    await post(personal, { kind: 'calendar', start: '2027-01-02T10:30:00.000Z', input: 'صيانة' }, a)
+  ).json();
+  assert.match(cal.text, /BEGIN:VCALENDAR/);
+  assert.match(cal.text, /DTSTART:20270102T103000Z/);
+  assert.equal(calls, 4);
+  assert.deepEqual((await (await post(personal, { kind: 'history' }, a)).json()).items, []);
+  const ticket = await (await post(base + '/tickets', { kind: 'create' }, a)).json();
+  const input = 'ما معنى الاختبار اليومي؟';
+  const turn = await (
+    await post(base + '/turns', { kind: 'create', ticket: ticket.ticket, input }, a)
+  ).json();
+  assert.equal(turn.code, 'LOCAL_MODEL_NOT_READY');
+  assert.equal(turn.state, 'FAILED');
+  assert.ok(!('answer' in turn));
+  const ref = { kind: 'open', conversationId: turn.conversationId };
+  assert.equal((await post(personal, ref, b)).status, 404);
+  assert.deepEqual((await (await post(personal, { kind: 'history' }, b)).json()).items, []);
+  const own = await (await post(personal, ref, a)).json();
+  assert.equal(own.turns[0].input, input);
+  assert.equal(own.turns[0].state, 'FAILED');
+  assert.ok(!('answer' in own.turns[0]));
+  const list = await (await post(personal, { kind: 'history' }, a)).json();
+  assert.equal(list.items.length, 1);
+  assert.equal(list.items[0].id, turn.conversationId);
+  const { userId, tenantId } = principal;
+  const ids = ['waiting', 'approved', 'blocked', 'fallback', 'terminal', 'other', 'foreign', 'mixed'];
+  const records = ids.map((id) => ({
+    executionId: id,
+    requestId: 'req-' + id,
+    userId: id === 'other' ? 'fixture-b' : userId,
+    status: id === 'terminal' ? 'completed' : 'running',
+    updatedAt: new Date().toISOString(),
+    input: 'private-content',
+    result: 'internal-result',
+    currentStep: 'never-return-this',
+    metadata: {
+      tenantId: id === 'foreign' ? 'not-here' : tenantId,
+      userId: id === 'other' || id === 'mixed' ? 'fixture-b' : userId,
+      pendingStepInputs: { 1: { operationId: 'op' } },
+      ...(['blocked', 'terminal', 'foreign', 'mixed', 'other'].includes(id)
+        ? { recovery: { status: 'recovery_blocked', reason: { code: 'SENSITIVE_INTERNAL_REASON' } } }
+        : {})
+    },
+    ...(id === 'fallback'
+      ? { cancellationReason: 'approval_recovery_blocked:SENSITIVE_INTERNAL_REASON' }
+      : {}),
+    events: [
+      {
+        type: 'approval.challenge.persisted',
+        data: { executionId: id, approvalId: 'approval-' + id, step: 1, operationId: 'op', planRevision: 1 }
+      }
+    ]
+  }));
+  const { db, executions, approvals } = runtime.persistence;
+  if (db)
+    for (const row of records)
+      db.run('INSERT INTO executions(execution_id,payload,updated_at) VALUES (?,?,?)', [
+        row.executionId,
+        JSON.stringify(row),
+        row.updatedAt
+      ]);
+  else require('node:fs').writeFileSync(executions.filePath, JSON.stringify(records));
+  for (const id of ['waiting', 'approved']) {
+    const decision =
+      id === 'approved'
+        ? { status: 'approved', actorId: 'private-actor', decidedAt: new Date().toISOString() }
+        : null;
+    await approvals.save(
+      {
+        approvalId: 'approval-' + id,
+        executionId: id,
+        userId,
+        tenantId,
+        step: 1,
+        planRevision: 1,
+        tool: 'internal-tool',
+        capability: 'private',
+        used: false,
+        metadata: { userId, tenantId, decision },
+        decision,
+        issuedAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 120000).toISOString()
+      },
+      { tenantId, persistencePrincipal: principal }
+    );
+  }
+  const listTasks = async (headers) => {
+    const { sessionTag } = await (await get('/user/chat/session', headers)).json();
+    const r = await get('/user/chat/tasks', {
+      Cookie: headers.Cookie,
+      'X-Orient-User-Chat-Session': sessionTag
+    });
+    assert.equal(r.status, 200);
+    return (await r.json()).items;
+  };
+  const items = await listTasks(a);
+  const durable = process.env.ORIENT_PERSISTENCE_CAPABILITIES === 'approval.durable';
+  assert.deepEqual(Object.fromEntries(items.map((i) => [i.id, i.status])), {
+    waiting: durable ? 'awaiting_approval' : 'unknown',
+    approved: durable ? 'approved_waiting_resume' : 'unknown',
+    blocked: 'recovery_blocked',
+    fallback: 'recovery_blocked',
+    terminal: 'completed'
+  });
+  assert.doesNotMatch(
+    JSON.stringify(items),
+    /SENSITIVE|private|never-return|internal|approval-|foreign|mixed|other/
+  );
+  assert.deepEqual(await listTasks(b), []);
+  assert.equal((await post('/api/v1/tasks', { goal: 'no creation' }, a)).status, 401);
+  if (durable && process.env.ORIENT_REQUIRE_BROWSER_TESTS === '1') {
+    const { chromium } = require('playwright');
+    const browser = await chromium.launch({
+      headless: true,
+      ...(process.env.ORIENT_TEST_CHROMIUM_EXECUTABLE
+        ? { executablePath: process.env.ORIENT_TEST_CHROMIUM_EXECUTABLE }
+        : {})
+    });
+    try {
+      const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true });
+      const page = await context.newPage();
+      page.setDefaultTimeout(4500);
+      const errors = [],
+        requests = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      page.on('request', (r) => requests.push(new URL(r.url())));
+      const snap = async (name) => {
+        if (process.env.PERSONAL_QA_PATH && process.env.ORIENT_PERSISTENCE === 'json') {
+          await page.evaluate(() => document.fonts.ready);
+          await page.screenshot({
+            path: process.env.PERSONAL_QA_PATH + '/' + name + '.png',
+            animations: 'disabled'
+          });
+        }
+      };
+      const tap = (s) =>
+        page
+          .locator(s + ':visible')
+          .first()
+          .click();
+      const action = (key) => tap('[data-do="' + key + '"]');
+      const type = (s, v) => page.locator(s).fill(v);
+      const check = async () =>
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await page.goto(origin + '/assistant');
+      await page.locator('#username').waitFor();
+      await check();
+      await snap('auth');
+      await action('signup');
+      await type('#username', 'Sandbox');
+      await type('#password', userPass);
+      await page.locator('#consent').check();
+      await tap('#auth-submit');
+      await page.locator('#prompt').waitFor();
+      await check();
+      await snap('home');
+      await action('plan');
+      await type('#prompt', 'شراء الدواء، قراءة كتاب');
+      await tap('#send');
+      await page.getByText('☐ شراء الدواء', { exact: false }).first().waitFor();
+      await check();
+      await snap('plan');
+      await action('store:0');
+      await type('#file-title', 'خطة السبت');
+      await tap('#file-save');
+      await page.locator('[data-do^="read:"]').first().waitFor();
+      await check();
+      await snap('workspace');
+      const tablet = await browser.newContext({ viewport: { width: 768, height: 1024 }, hasTouch: true });
+      const device = await tablet.newPage();
+      device.setDefaultTimeout(6500);
+      await device.goto(origin + '/assistant');
+      await device.locator('#username').fill('Sandbox');
+      await device.locator('#password').fill(userPass);
+      await device.locator('#auth-submit').click();
+      await device.locator('#prompt').waitFor();
+      await device.locator('[data-do="workspace"]:visible').first().click();
+      await device.locator('[data-do^="read:"]').first().click();
+      const body = device.locator('#file-body');
+      assert.match(await body.inputValue(), /قراءة كتاب/);
+      await body.fill('موعد في العاشرة');
+      await device.locator('#file-save').click();
+      await device.locator('[data-do^="read:"]').first().waitFor();
+      await device.setViewportSize({ width: 1024, height: 768 });
+      await device.evaluate(() => document.fonts.ready);
+      assert.equal(await device.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      if (process.env.PERSONAL_QA_PATH && process.env.ORIENT_PERSISTENCE === 'json')
+        await device.screenshot({ path: process.env.PERSONAL_QA_PATH + '/tablet.png' });
+      await device.locator('[data-do="new"]:visible').first().click();
+      await device.locator('#prompt').fill('رتب يومي: العمل، القراءة، المشي');
+      await device.locator('#send').click();
+      await device
+        .getByText(/☐ العمل/)
+        .first()
+        .waitFor();
+      await action('ask');
+      await type('#prompt', 'ما الموعد؟');
+      await tap('#send');
+      await page.locator('[data-do^="cite:"]').first().waitFor();
+      assert.match(await page.locator('.evidence').first().innerText(), /موعد في العاشرة/);
+      await check();
+      await snap('sources');
+      await tap('[data-do^="cite:"]');
+      assert.equal(await page.locator('#file-body').inputValue(), 'موعد في العاشرة');
+      assert.equal(
+        await page.locator('#file-body').evaluate((el) => el.value.slice(el.selectionStart, el.selectionEnd)),
+        'موعد في العاشرة'
+      );
+      await action('workspace');
+      await tap('[data-do^="read:"]');
+      assert.equal(await page.locator('#file-body').inputValue(), 'موعد في العاشرة');
+      await tap('[data-do="remove"]');
+      await tap('[data-do="confirm-remove"]');
+      await page.getByText('مساحتك جاهزة لأول ملف.', { exact: true }).waitFor();
+      await action('chat');
+      await tap('[data-do^="cite:"]');
+      await page.locator('#toast.show').waitFor();
+      assert.match(await page.locator('#toast').innerText(), /لم يعد متاحًا/);
+      assert.equal(await page.locator('#file-body').count(), 0);
+      await action('today-add:0');
+      await action('today');
+      await page.getByText('قراءة كتاب', { exact: true }).waitFor();
+      await page.locator('.task input').first().check();
+      await page.locator('[data-completed="1"]').waitFor();
+      await snap('today');
+      await page.reload();
+      await page.locator('#prompt').waitFor();
+      await action('today');
+      await page.locator('[data-completed="1"]').waitFor();
+      assert.equal(await page.locator('.task input').first().isChecked(), true);
+      await device.locator('[data-do="today"]:visible').first().click();
+      await device.locator('[data-completed="1"]').waitFor();
+      assert.equal(await device.locator('.task input').first().isChecked(), true);
+      await device.locator('.task input').last().check();
+      await device.locator('[data-completed="2"]').waitFor();
+      await page.locator('.task input').last().check();
+      await page.locator('[data-completed="2"]').waitFor();
+      await tablet.close();
+      await check();
+      await action('account');
+      await action('logout');
+      await page.locator('#username').waitFor();
+      await type('#username', 'AlphaTest');
+      await type('#password', userPass);
+      await tap('#auth-submit');
+      await page.locator('#prompt').waitFor();
+      await action('today');
+      await page.getByText('تعذّر الاستئناف', { exact: true }).first().waitFor();
+      await page.getByText('بانتظار الموافقة', { exact: true }).waitFor();
+      await page.getByText('تمت الموافقة، بانتظار الاستئناف', { exact: true }).waitFor();
+      await check();
+      await snap('tasks');
+      assert.doesNotMatch(
+        await page.locator('body').innerText(),
+        /قراءة كتاب|SENSITIVE|private-actor|internal-tool/
+      );
+      await action('history');
+      await page.locator('[data-do^="open:"]').first().click();
+      await page.getByText(input, { exact: true }).waitFor();
+      await page.locator('[data-do="new"]:visible').first().click();
+      await type('#prompt', 'ما معنى القراءة المتأنية؟');
+      await tap('#send');
+      await page.locator('.assistant').first().waitFor();
+      assert.match(await page.locator('.assistant').first().innerText(), /النموذج المحلي/);
+      await action('new');
+      await action('calendar');
+      await type('#prompt', 'اجتماع الفريق');
+      await type('#date', '2027-05-03T13:45');
+      await tap('#send');
+      await page.locator('[data-do="download:0"]').waitFor();
+      const download = page.waitForEvent('download');
+      await action('download:0');
+      const downloaded = await download;
+      assert.match(downloaded.suggestedFilename(), /\.ics$/);
+      assert.match(require('node:fs').readFileSync(await downloaded.path(), 'utf8'), /SUMMARY:اجتماع الفريق/);
+      await action('new');
+      await action('locale');
+      await page.setViewportSize({ width: 320, height: 680 });
+      await check();
+      await snap('small');
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await action('theme');
+      await check();
+      await snap('desktop');
+      await page.locator('#picker').setInputFiles({
+        name: 'notes.txt',
+        mimeType: 'text/plain',
+        buffer: Buffer.from('Fresh text here.')
+      });
+      await page.waitForFunction(() => document.querySelector('#prompt').value === 'Fresh text here.');
+      await tap('#send');
+      await page
+        .getByText(/3 words/)
+        .first()
+        .waitFor();
+      await context.clearCookies();
+      await action('history');
+      await page.locator('#username').waitFor();
+      assert.doesNotMatch(await page.locator('body').innerText(), /Fresh text|AlphaTest/);
+      assert.ok(
+        requests.every(
+          (u) =>
+            u.origin === origin && !u.pathname.includes('/owner/') && !u.pathname.includes('/api/v1/tasks')
+        )
+      );
+      assert.deepEqual(errors, []);
+    } finally {
+      await browser.close();
+    }
+  }
+  assert.equal((await post('/api/auth/logout', {}, a)).status, 200);
+  assert.equal((await post(personal, ref, a)).status, 401);
+  process.kill(process.pid, 'SIGTERM');
+}
+for (const [mode, enabled, chat, caps = ''] of [
+  ['json', '1', '1', 'approval.durable'],
+  ['sqlite', '1', '1', 'approval.durable'],
+  ['json', '1', '1'],
+  ['sqlite', '1', '1'],
+  ['json', '0', '1'],
+  ['json', '1', '0']
+]) {
+  test(
+    'Personal UI with actual app.js ' + mode + ' ui=' + enabled + ' chat=' + chat + ' ' + caps,
+    { skip: process.platform !== 'linux', timeout: 80000 },
+    async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-personal-ui-'));
+      const source = path.resolve(__dirname, '../..'),
+        project = path.join(dir, 'project');
+      try {
+        fs.mkdirSync(project, { mode: 0o700 });
+        for (const f of ['app.js', 'server.js', 'src', 'package.json', 'website'])
+          fs.cpSync(path.join(source, f), path.join(project, f), { recursive: true });
+        if (fs.existsSync(path.join(source, 'node_modules')))
+          fs.symlinkSync(path.join(source, 'node_modules'), path.join(project, 'node_modules'), 'junction');
+        const probe = require('node:net').createServer();
+        probe.listen(0, '127.0.0.1');
+        await once(probe, 'listening');
+        const port = probe.address().port;
+        await new Promise((r) => probe.close(r));
+        execFileSync(
+          process.execPath,
+          ['-e', '(' + actual.toString() + ')().catch(e=>{console.error(e);process.exit(1)})'],
+          {
+            cwd: project,
+            timeout: 69000,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            env: {
+              ...process.env,
+              NODE_ENV: 'test',
+              ORIENT_TEST_COMPOSITION: '1',
+              ORIENT_DATA_DIR: path.join(project, '.orient-data'),
+              ORIENT_ACTION_AUDIT_DIRECTORY: path.join(dir, 'audit'),
+              ORIENT_OWNER_BOOTSTRAP_PASSWORD: require('node:crypto').randomBytes(30).toString('hex'),
+              ORIENT_OWNER_EMAIL: 'synthetic@orient.invalid',
+              ORIENT_PERSONAL_UI_ENABLED: enabled,
+              ORIENT_ANSWER_ONLY_ENABLED: chat,
+              ORIENT_PERSISTENCE: mode,
+              ORIENT_PERSISTENCE_PROFILE: 'local',
+              ORIENT_PERSISTENCE_CAPABILITIES: caps,
+              ORIENT_TENANT_ID: 'local',
+              ORIENT_DATABASE_URL: '',
+              DATABASE_URL: '',
+              ORIENT_MODEL_PROVIDER: 'none',
+              ORIENT_ALLOW_UNSANDBOXED: '',
+              ORIENT_BROWSER_RUNTIME_ORIGIN: '',
+              HOST: '127.0.0.1',
+              PORT: String(port)
+            }
+          }
+        );
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  );
+}

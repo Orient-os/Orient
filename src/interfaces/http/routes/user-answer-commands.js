@@ -2,7 +2,7 @@
 
 // This ingress accepts flat objects of string values only. Native JSON.parse
 // alone would let duplicate (even escaped duplicate) keys silently win.
-function parseCommand(raw) {
+function parseCommand(raw,maxFields=3) {
   const syntax=()=>{throw new TypeError('USER_JSON_INVALID');};
   const str=/"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/y;
   let i=0;
@@ -16,7 +16,7 @@ function parseCommand(raw) {
   const result=Object.create(null);
   if(raw[i]==='}')i++;
   else while(true){
-    const key=string();if(Object.hasOwn(result,key)||Object.keys(result).length>=3)syntax();
+    const key=string();if(Object.hasOwn(result,key)||Object.keys(result).length>=maxFields)syntax();
     whitespace();if(raw[i++]!==':')syntax();result[key]=string();whitespace();
     const next=raw[i++];if(next==='}')break;if(next!==',')syntax();
   }

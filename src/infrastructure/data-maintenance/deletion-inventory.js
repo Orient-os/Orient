@@ -43,6 +43,7 @@ function deletionInventory(persistence, scope) {
     ...filesystem(['owner.json'], 'installation', 'revoke'),
     ...filesystem(['access-audit.jsonl', 'server-activity.jsonl', 'provider-consent.json', 'provider-models.json'],
       'installation', requiresOwnership),
+    ...filesystem(['Personal workspaces'], 'record-identity', requiresOwnership),
     ...filesystem(['Project operation receipts'], 'record-identity', requiresOwnership),
     ...describe(['Runtime and website sessions'], 'process', 'account', 'revoke'),
     ...filesystem(['Agent action ledger', 'Existing backup archives'], 'installation', 'preserve')

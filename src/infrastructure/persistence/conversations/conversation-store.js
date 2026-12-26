@@ -79,6 +79,7 @@ function openConversationStore({engine,repoRoot,maintenanceLock,schemaVersion=2}
     openRoots.add(root);registered=true;
     adapter=engine==='json'?new JsonConversationAdapter(root,verify)
       :new (require('./sqlite-adapter'))(root,verify,schemaVersion);
+    let personalFiles;
     const activeAttempts=new Map(), barriers=new Set(), tickets=createTicketRegistry();
     let closed=false,closing=false,poisoned=false;
     const poisonScopes=new Set();
@@ -222,6 +223,12 @@ function openConversationStore({engine,repoRoot,maintenanceLock,schemaVersion=2}
       createAndReserve(principal,ticket,input,fenceSignal=null,chatLease=null){return admit(principal,ticket,input,'create',null,fenceSignal,chatLease);},
       appendAndReserve(principal,ticket,input,fenceSignal=null,chatLease=null){return admit(principal,ticket,input,'append',null,fenceSignal,chatLease);},
       ...(schemaVersion===3?{
+        workspace(principal,body){
+          const scope=ownScope(principal);
+          readReady(scope);
+          personalFiles??=require('./personal-files').createPersonalFiles(strategy.agentDirectory,verify);
+          return personalFiles(principal,body);
+        },
         recordLocalNotReady(principal,kind,ticket,input,chatLease=null){
           return admit(principal,ticket,input,kind,{state:'FAILED',failureCode:'LOCAL_MODEL_NOT_READY'},null,chatLease);
         },

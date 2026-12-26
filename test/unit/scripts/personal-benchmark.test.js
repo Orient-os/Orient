@@ -49,10 +49,15 @@ test(
         assert.ok(s.durationMs > 0 && s.p50ms <= s.p95ms && s.p95ms <= s.p99ms);
         assert.equal(s.errors, 0);
       }
+      const spike = row.results[3];
+      assert.equal(spike.requests, 50);
+      assert.equal(spike.concurrency, 10);
+      // Two users can start at most 24 reads. Concurrent limits can reject more.
+      assert.ok(Number.isInteger(spike.rateLimited));
+      assert.ok(spike.rateLimited >= 26 && spike.rateLimited < spike.requests);
       const race = row.results.at(-1);
       assert.equal(race.requests, 16);
       assert.equal(race.conflicts, 14);
-      assert.equal(row.results[3].rateLimited, 26);
     }
   }
 );

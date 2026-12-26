@@ -122,25 +122,71 @@ function fileTargets({ config, ownerDataRoot, scope }) {
       }
     }
   }
-  const { DIRECTORY, nameFor } = require('../persistence/conversations/personal-files');
+  const { DIRECTORY, nameFor, workspaceDirectory } = require('../persistence/conversations/personal-files');
+  const { isJsonTemp, inspect, verifyExpected } = require('../persistence/conversations/private-json');
+  const { MAX_BYTES } = require('../../core/runtime/personal-workspace');
   const prefix = 'agent/' + DIRECTORY + '/';
   const workspaceFile = /^[a-f0-9]{64}\.json$/;
-  const addWorkspace = name => addAgent(DIRECTORY + '/' + name, (contents, selected) => {
+  const workspaces = path.join(root, DIRECTORY);
+  const workspaceOwner = (name, contents) => {
     const row = readJson(contents);
     const tenantId = ownership([row?.tenantId]);
     if (row?.version !== 1 || typeof row.userId !== 'string' || !row.userId || nameFor(row) !== name) {
       fail('DATA_DELETE_OWNERSHIP_UNPROVEN', 'Workspace identity could not be verified');
     }
-    return selected.kind === 'all' || selected.tenantId === tenantId ? removeFile() : { removed: 0, contents };
+    return tenantId;
+  };
+  const addWorkspace = name => addAgent(DIRECTORY + '/' + name, (contents, selected) => {
+    const tenant = workspaceOwner(name, contents);
+    return selected.kind === 'all' || selected.tenantId === tenant ? removeFile() : { removed: 0, contents };
   });
-  const workspaces = path.join(root, DIRECTORY);
-  try {
-    if (!fs.lstatSync(workspaces).isDirectory()) fail('DATA_DELETE_RECORD_INVALID', 'Workspace directory is unsafe');
-    for (const name of fs.readdirSync(workspaces)) {
-      if (workspaceFile.test(name)) addWorkspace(name);
-      else if (!name.endsWith('.orient-delete-stage')) fail('DATA_DELETE_RECOVERY_REQUIRED', 'Inspect unfinished workspace writes before deletion');
+
+  let identity;
+  try { identity = workspaceDirectory(workspaces); }
+  catch (error) {
+    if (error.code !== 'ENOENT') fail('DATA_DELETE_RECORD_INVALID', 'Workspace directory is unsafe');
+  }
+  if (identity) {
+    const names = fs.readdirSync(workspaces);
+    // Journal abandoned writes before the committed workspaces. A retry can
+    // still bind a torn write to its committed sibling until the temp is gone.
+    for (const name of names) {
+      if (workspaceFile.test(name)) continue;
+      if (!isJsonTemp(name)) fail('DATA_DELETE_RECOVERY_REQUIRED', 'Unrecognized workspace recovery artifact');
+      const file = path.join(workspaces, name);
+      let original;
+      try { original = inspect(file); }
+      catch { fail('DATA_DELETE_RECORD_INVALID', 'Unsafe workspace staging file'); }
+      if (original.size > BigInt(MAX_BYTES)) fail('DATA_DELETE_RECORD_INVALID', 'Workspace staging file exceeds quota');
+      const committed = name.slice(0, name.indexOf('.tmp.'));
+      const transform = (contents, selected) => {
+        if (selected.kind === 'all') return removeFile();
+        // Every readable identity must agree with the file name. Only a
+        // torn write may fall back to its independently verified sibling.
+        let tenant;
+        try { tenant = workspaceOwner(committed, contents); }
+        catch (error) {
+          if (error.code !== 'DATA_DELETE_RECORD_INVALID') throw error;
+          const stable = read(path.join(workspaces, committed));
+          if (stable === null) fail('DATA_DELETE_RECOVERY_REQUIRED',
+            'First workspace save was interrupted. Open the personal workspace in the Runtime, stop it and retry.');
+          tenant = workspaceOwner(committed, stable);
+        }
+        return selected.tenantId === tenant ? removeFile() : { removed: 0, contents };
+      };
+      const beforeWrite = () => {
+        try {
+          workspaceDirectory(workspaces, identity);
+          verifyExpected(file, original);
+        } catch {
+          fail('DATA_DELETE_PLAN_DIVERGED', 'Workspace staging identity changed after inspection');
+        }
+      };
+      entries.set(prefix + name, { file, transform, beforeWrite });
     }
-  } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    workspaceDirectory(workspaces, identity);
+    for (const name of names) if (workspaceFile.test(name)) addWorkspace(name);
+  }
   const receipts = path.join(root, 'project-operation-receipts');
   let names = [];
   try {
@@ -164,7 +210,14 @@ function fileTargets({ config, ownerDataRoot, scope }) {
     entries,
     resolve(id) {
       if (!entries.has(id)) {
-        if (id.startsWith(prefix) && workspaceFile.test(id.slice(prefix.length))) addWorkspace(id.slice(prefix.length));
+        if (id.startsWith(prefix)) {
+          const workspace = id.slice(prefix.length);
+          if (workspaceFile.test(workspace)) addWorkspace(workspace);
+          // A journal may name a temp already removed before interruption.
+          // A name absent from the verified inventory cannot authorize a write.
+          if (isJsonTemp(workspace)) addAgent(DIRECTORY + '/' + workspace, () =>
+            fail('DATA_DELETE_PLAN_DIVERGED', 'A removed staging file reappeared'));
+        }
         const name = id.slice('agent/project-operation-receipts/'.length);
         if (id.startsWith('agent/project-operation-receipts/') && /^[a-f0-9]{64}\.json(?:\.intent\.json)?$/.test(name)) addReceipt(name);
         for (const [prefix, register] of [['agent/access-audit.jsonl', addAgent], ['owner/server-activity.jsonl', addOwner]]) {

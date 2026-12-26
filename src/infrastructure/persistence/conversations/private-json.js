@@ -86,20 +86,25 @@ function scopeFile(root,scope) {
   const digest = crypto.createHash('sha256').update(JSON.stringify([scope.tenantId,scope.userId])).digest('hex');
   return path.join(root,digest+'.json');
 }
-function cleanTemps(root,verify) {
-  // The lifetime lock is already verified and no conversation operation is
+function isJsonTemp(name) {
+  return /^[a-f0-9]{64}\.json\.tmp\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(name);
+}
+function cleanTemps(root,verify,{engineMarker=true,maxBytes=QUOTA_BYTES}={}) {
+  // The lifetime lock is already verified and no store operation is
   // active. All candidate temp files are non-authoritative regardless of bytes.
   const candidates=[];
   for (const name of fs.readdirSync(root)) {
-    if (name === 'engine' || /^[a-f0-9]{64}\.json$/.test(name)) continue;
-    invariant(/^[a-f0-9]{64}\.json\.tmp\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(name));
+    if ((engineMarker && name === 'engine') || /^[a-f0-9]{64}\.json$/.test(name)) continue;
+    invariant(isJsonTemp(name));
     verify();
     const file=path.join(root,name);
-    candidates.push({file,previous:inspect(file)});
+    const previous=inspect(file);
+    invariant(previous.size <= BigInt(maxBytes));
+    candidates.push({file,previous});
   }
   for(const {file,previous} of candidates){
     verify();
-    invariant(same(previous,inspect(file)));
+    verifyExpected(file,previous);
     fs.unlinkSync(file);
     syncDirectory(root);
   }
@@ -125,4 +130,4 @@ class JsonConversationAdapter {
   }
   close() {}
 }
-module.exports = { JsonConversationAdapter, boundedRead, atomicWrite, syncDirectory, inspect, same };
+module.exports = { JsonConversationAdapter, boundedRead, atomicWrite, syncDirectory, inspect, same, isJsonTemp, cleanTemps, verifyExpected };

@@ -205,6 +205,7 @@ async function deleteUserData({
     }
     for (const { target, entry, result } of changes) {
       if (digest(read(target.file)) !== entry.before) fail('DATA_DELETE_PLAN_DIVERGED', 'A file changed before its scheduled deletion');
+      target.beforeWrite?.();
       writeDurably(target.file, result.contents);
       await afterWrite?.(entry.id);
     }

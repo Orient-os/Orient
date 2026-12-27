@@ -789,6 +789,7 @@ class AgentLoop {
           if (typeof runtimeContext.reconcileOperation === 'function') {
             reconciliation = await runtimeContext.reconcileOperation({
               operationId,
+              tenantId: operationTenantId,
               executionId: context.executionId,
               step: stepNumber,
               planRevision,
@@ -801,6 +802,7 @@ class AgentLoop {
               resolvedInput,
               {
                 operationId,
+                tenantId: operationTenantId,
                 executionId: context.executionId,
                 step: stepNumber,
                 planRevision,

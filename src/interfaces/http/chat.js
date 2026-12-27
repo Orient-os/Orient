@@ -42,10 +42,40 @@
     }
     return answer;
   }
+  const unconfirmedMessage = 'تعذّر التحقق من نتيجة التغيير؛ لا تكرّر الطلب. راجع سجل المهام للقراءة فقط.';
+  const unconfirmedKey = 'orient.chat.unconfirmed.v1';
+  let blockedKey = null;
+  try { blockedKey = sessionStorage.getItem(unconfirmedKey); } catch (_) {}
+  function lockSubmission(key) {
+    blockedKey = key;
+    try { sessionStorage.setItem(unconfirmedKey, key); } catch (_) {}
+    $('send').disabled = true;
+    setStatus(unconfirmedMessage, true);
+  }
+  function projectFailure(task) {
+    if (task?.status !== 'failed') return null;
+    const outcome = task.projectOutcome;
+    if (outcome?.kind === 'rolled_back') {
+      const ref = typeof outcome.receiptRef === 'string' && /^[a-f0-9]{64}$/.test(outcome.receiptRef)
+        ? ' · مرجع الإيصال: ' + outcome.receiptRef : '';
+      return 'فشل التنفيذ وأُعيدت الملفات؛ لا تكرّر الطلب.' + ref;
+    }
+    if (outcome?.kind === 'unknown') return 'تعذّر التحقق من نتيجة التغيير؛ لا تكرّر الطلب.';
+    return null;
+  }
   function requestError(payload, status) {
     const error = new Error(payload.message || payload.code || ('HTTP ' + status));
     error.status = status;
     error.code = payload.code;
+    error.unconfirmed = status === 503 && payload.ok === false && payload.code === 'PROJECT_EXECUTION_STATUS_UNCONFIRMED' && payload.retryable === false;
+    const task = payload.task;
+    if (status === 409 && payload.ok === false && payload.retryable === false &&
+        typeof task?.id === 'string' && task.id.length > 0 && task.id.length <= 200 &&
+        ((payload.code === 'PROJECT_EXECUTION_ROLLED_BACK' && task.projectOutcome?.kind === 'rolled_back') ||
+         (payload.code === 'PROJECT_EXECUTION_OUTCOME_UNKNOWN' && task.projectOutcome?.kind === 'unknown'))) {
+      error.projectFailure = projectFailure(task);
+      error.taskId = task.id;
+    }
     return error;
   }
   async function request(path, options = {}) {
@@ -192,6 +222,17 @@
         if (hasVersionedResponse) renderResponseMetadata(bubble, response);
         const actual = detail.task || {};
         const status = String(actual.status || task.status || 'unknown').toLowerCase();
+        const failure = projectFailure(actual) || (status === 'failed' && response?.task?.id === task.id
+          ? projectFailure(response.task) : null);
+        if (failure) {
+          streamState.finalReceived = true;
+          streamState.allowResponseFallback = false;
+          if (state.activeStream?.taskId === task.id) closeStream(state.activeStream);
+          renderFinalAnswer(bubble, failure, true, true);
+          if (stateLine) stateLine.textContent = 'حالة Runtime: ' + failure + ' · معرّف المهمة: ' + task.id;
+          renderEvents(bubble, Array.isArray(eventPage.items) ? eventPage.items : []);
+          return;
+        }
         const assistant = response?.assistant || {};
         const hasAssistantText = typeof assistant.text === 'string' && assistant.text.trim().length > 0;
         let retryCompletedResponse = false;
@@ -421,6 +462,7 @@
   }
   async function submit(event) {
     event.preventDefault();
+    if (blockedKey) { lockSubmission(blockedKey); return; }
     if (state.sending) return;
     const userText = $('message').value.trim();
     if (!userText && !state.files.length) {
@@ -487,12 +529,29 @@
       startOwnerChatStream(task, runtimeBubble, stateLine, startMonitoring, streamState);
       startMonitoring();
     } catch (error) {
+      if (error.unconfirmed) {
+        lockSubmission(key);
+        runtimeBubble.querySelector('.content').textContent = unconfirmedMessage;
+        return;
+      }
+      if (error.projectFailure) {
+        const message = error.projectFailure + ' · معرّف المهمة: ' + error.taskId;
+        runtimeBubble.querySelector('.content').textContent = message;
+        setConnection(true, 'متصل · وردت نتيجة نهائية للمهمة');
+        $('message').value = '';
+        state.files = [];
+        $('attachments').value = '';
+        renderFiles();
+        $('counter').textContent = '0 / 4000';
+        setStatus(message, true);
+        return;
+      }
       runtimeBubble.querySelector('.content').textContent = 'تعذر تأكيد قبول المهمة: ' + error.message;
       setConnection(false, error.status === 401 ? 'يلزم تسجيل دخول المالك' : 'لم يتم تأكيد قبول المهمة');
       setStatus('لم أؤكد أن المهمة قُبلت. راجع سجل المهام قبل إعادة الإرسال لتجنب تكرار إجراء غير محسوم.', true);
     } finally {
       state.sending = false;
-      $('send').disabled = false;
+      $('send').disabled = Boolean(blockedKey);
       $('message').focus();
     }
   }
@@ -614,6 +673,7 @@
         setStatus('تم التحقق من جلسة المالك، لكن تعذر تحميل سجل المحادثة: ' + historyError.message, true);
       }
       await loadOwnerProfile();
+      if (blockedKey) { lockSubmission(blockedKey); return; }
       setStatus('جاهز. الملفات النصية تُقرأ محليًا بحدود صارمة؛ الصور والصوت وPDF تحتاج معالجة متعددة الوسائط لم تُفعّل بعد.');
     } catch (error) {
       setConnection(false, error.status === 401 ? 'يلزم تسجيل دخول المالك' : 'تعذر التحقق من جلسة المالك');

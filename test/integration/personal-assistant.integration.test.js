@@ -203,12 +203,12 @@ async function actual() {
   assert.equal(list.items.length, 1);
   assert.equal(list.items[0].id, turn.conversationId);
   const { userId, tenantId } = principal;
-  const ids = ['waiting', 'approved', 'blocked', 'fallback', 'terminal', 'other', 'foreign', 'mixed'];
+  const ids = ['waiting', 'approved', 'blocked', 'fallback', 'terminal', 'failed-personal', 'other', 'foreign', 'mixed'];
   const records = ids.map((id) => ({
     executionId: id,
     requestId: 'req-' + id,
     userId: id === 'other' ? 'fixture-b' : userId,
-    status: id === 'terminal' ? 'completed' : 'running',
+    status: id === 'terminal' ? 'completed' : id === 'failed-personal' ? 'failed' : 'running',
     updatedAt: new Date().toISOString(),
     input: 'private-content',
     result: 'internal-result',
@@ -217,6 +217,7 @@ async function actual() {
       tenantId: id === 'foreign' ? 'not-here' : tenantId,
       userId: id === 'other' || id === 'mixed' ? 'fixture-b' : userId,
       pendingStepInputs: { 1: { operationId: 'op' } },
+      ...(id === 'failed-personal' ? { projectOutcome: { kind: 'rolled_back', receiptRef: 'b'.repeat(64) } } : {}),
       ...(['blocked', 'terminal', 'foreign', 'mixed', 'other'].includes(id)
         ? { recovery: { status: 'recovery_blocked', reason: { code: 'SENSITIVE_INTERNAL_REASON' } } }
         : {})
@@ -238,7 +239,7 @@ async function actual() {
   // Enough hidden rows to trigger a false Next button on the 20-row UI.
   const invalid = [undefined, 'bad/private', '', 'x'.repeat(201), 42];
   const broken = Array.from({ length: 20 }, (_, i) => ({
-    ...records[4],
+    ...records[5],
     executionId: invalid[i % invalid.length],
     updatedAt: at(40 - i * 2),
     ...(i === 2 ? { id: 'never-use-this-fallback' } : {})
@@ -306,10 +307,10 @@ async function actual() {
     assert.equal(r.status, 200);
     return (await r.json()).items;
   };
-  await taskPage(0, ['waiting', 'approved'], 5);
-  await taskPage(2, ['blocked', 'fallback'], 5);
-  await taskPage(4, ['terminal'], 5);
-  await taskPage(6, [], 5);
+  await taskPage(0, ['waiting', 'approved'], 6);
+  await taskPage(2, ['blocked', 'fallback'], 6);
+  await taskPage(4, ['terminal', 'failed-personal'], 6);
+  await taskPage(6, [], 6);
   const items = await listTasks(a);
   const durable = process.env.ORIENT_PERSISTENCE_CAPABILITIES === 'approval.durable';
   assert.deepEqual(Object.fromEntries(items.map((i) => [i.id, i.status])), {
@@ -317,8 +318,14 @@ async function actual() {
     approved: durable ? 'approved_waiting_resume' : 'unknown',
     blocked: 'recovery_blocked',
     fallback: 'recovery_blocked',
-    terminal: 'completed'
+    terminal: 'completed',
+    'failed-personal': 'failed'
   });
+  const failedPersonal = items.filter(item => item.id === 'failed-personal');
+  assert.equal(failedPersonal.length, 1);
+  assert.deepEqual(Object.keys(failedPersonal[0]).sort(), ['id', 'status', 'updatedAt']);
+  assert.equal(failedPersonal[0].status, 'failed');
+  assert.doesNotMatch(JSON.stringify(items), /receiptRef|projectOutcome|rolled_back/);
   assert.doesNotMatch(
     JSON.stringify(items),
     /SENSITIVE|private|never-return|internal|approval-|foreign|mixed|other/

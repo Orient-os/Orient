@@ -10,9 +10,31 @@ const recording = {
   goal: 'افحص المشروع الحالي قراءة فقط، واكتشف بنيته والاختبارات المتاحة، ثم أعطني ملخصًا بالأدلة والفجوات دون تعديل أي ملف.'
 };
 
+const personalRecording = {
+  revision: '124ffb14eff30964345474c0d7b23563c23daa15',
+  recordedAt: '2026-12-26T11:28:13.584828Z',
+  dateLabel: '2026-12-26 11:28:13 UTC',
+  durationSeconds: '24.800',
+  width: 1440,
+  height: 900,
+  posterWidth: 1440,
+  posterHeight: 900,
+  mp4Codec: 'avc1.640028'
+};
+
 const copy = {
   en: {
     eyebrow: 'Open source · local-first', line1: 'Your AI, on your machine.', line2: 'The call is yours.',
+    personalFilm: 'Watch the personal assistant',
+    personalLabel: 'Recorded · local ORIENT · personal account',
+    personalHeading: 'A personal assistant on your own machine.',
+    personalExplain: 'An actual recording of ORIENT under an ordinary local user account, with the model provider set to none, on the source revision below. The public page only plays the recording; it does not start a Runtime.',
+    personalLimits: 'This local deterministic path is gated on Linux with JSON or SQLite persistence and ORIENT_ANSWER_ONLY_ENABLED=1 and ORIENT_PERSONAL_UI_ENABLED=1. It is not live inference, a hosted assistant, or proof of physical-device synchronization.',
+    personalAlt: 'The local ORIENT personal assistant under an ordinary user account.',
+    personalVideo: 'Recorded local personal assistant',
+    personalTranscript: 'A synthetic account saves a fictional workshop note, searches for “workshop begins”, retrieves the exact quote “The workshop begins at 10:30.” and opens its source at the matching line. The assistant produces a three-item checklist; Today saves the dated list, marks one of three items complete and preserves that state after reload. No owner project audit or agent execution is claimed.',
+    personalDate: 'Recorded (UTC)',
+    historicalHeading: 'Earlier recording: owner project audit.',
     film: 'Watch the recording', install: 'Run ORIENT locally', record: 'Recorded · local ORIENT · read-only',
     evidence: 'From request to execution record.',
     explain: 'A real read-only project audit, recorded in the local Workbench with model provider set to none. This public site plays the recording; it does not execute a task.',
@@ -39,6 +61,16 @@ const copy = {
   },
   ar: {
     eyebrow: 'مفتوح المصدر · تشغيل محلي', line1: 'الوكيل على جهازك.', line2: 'والقرار لك.',
+    personalFilm: 'شاهد المساعد الشخصي',
+    personalLabel: 'مسجل · ORIENT المحلي · حساب مستخدم عادي',
+    personalHeading: 'مساعد شخصي على جهازك.',
+    personalExplain: 'تسجيل فعلي لـ ORIENT بحساب مستخدم محلي عادي دون استخدام نموذج على مراجعة المصدر الموضحة أدناه. يعرض الموقع العام التسجيل فقط ولا يشغّل المحرّك.',
+    personalLimits: 'هذا المسار المحلي الحتمي متاح بشرط استخدام Linux مع تخزين JSON أو SQLite وتفعيل ORIENT_ANSWER_ONLY_ENABLED=1 وORIENT_PERSONAL_UI_ENABLED=1. ليس استدلالًا حيًا أو مساعدًا مستضافًا أو دليلًا على المزامنة بين الأجهزة الفعلية.',
+    personalAlt: 'المساعد الشخصي المحلي لـ ORIENT بحساب مستخدم عادي.',
+    personalVideo: 'المساعد الشخصي المحلي المسجل',
+    personalTranscript: 'يسجل حساب تجريبي ملاحظة خيالية لتخطيط ورشة عمل، ويبحث عن “workshop begins” ويستخرج الاقتباس الحرفي “The workshop begins at 10:30.” ويفتح المصدر عند السطر المطابق. ينشئ المساعد قائمة من ثلاثة بنود، وتحفظ واجهة Today القائمة المؤرخة وتحدد بندًا واحدًا من ثلاثة كمكتمل؛ وتبقى الحالة بعد إعادة التحميل. لا يدّعي هذا التسجيل إجراء فحص مشروع المالك أو تنفيذ وكيل.',
+    personalDate: 'وقت التسجيل (UTC)',
+    historicalHeading: 'تسجيل سابق: فحص مشروع المالك.',
     film: 'شاهد التسجيل', install: 'شغّل ORIENT محليًا', record: 'مسجل · ORIENT المحلي · قراءة فقط',
     evidence: 'من الطلب إلى سجل التنفيذ.',
     explain: 'فحص مشروع حقيقي للقراءة فقط، مسجل من واجهة المهام المحلية دون استخدام نموذج. يعرض الموقع العام التسجيل ولا ينفّذ مهمة.',
@@ -71,10 +103,35 @@ function renderHome(language, info, relative, prefix, escape) {
   const webm = asset('workbench-recording.webm');
   const mp4 = asset('workbench-recording.mp4');
   const revisionUrl = 'https://github.com/Orient-os/Orient/commit/' + recording.revision;
+  const personalWebm = asset('personal-recording.webm');
+  const personalMp4 = asset('personal-recording.mp4');
+  const personalRevisionUrl = 'https://github.com/Orient-os/Orient/commit/' + personalRecording.revision;
   return `<section class="hero">
   <p class="status"><span class="signal" aria-hidden="true"></span>${t.eyebrow}</p>
   <h1><span>${t.line1}</span><span>${t.line2}</span></h1><p class="lead">${escape(info.description)}</p>
-  <div class="actions"><a class="primary" href="#recorded-demo">${t.film}</a><a class="secondary" href="${relative('install')}">${t.install}</a></div>
+  <div class="actions"><a class="primary" href="#recorded-personal">${t.personalFilm}</a><a class="secondary" href="${relative('install')}">${t.install}</a></div>
+</section>
+<section class="recording" id="recorded-personal" aria-labelledby="personal-title">
+  <div class="recording-copy"><p class="eyebrow" id="personal-label">${t.personalLabel}</p><h2 id="personal-title">${t.personalHeading}</h2>
+    <p>${t.personalExplain}</p>
+    <p id="personal-revision">${t.revision}: <a href="${personalRevisionUrl}" dir="ltr">${personalRecording.revision}</a></p>
+    <p>${t.personalDate}: <time dir="ltr" datetime="${personalRecording.recordedAt}">${personalRecording.dateLabel}</time><br>${t.duration}: <bdi>${personalRecording.durationSeconds}</bdi></p>
+    <p id="personal-flow">${t.personalTranscript}</p>
+    <p id="personal-limits">${t.personalLimits}</p>
+    <a class="secondary" id="open-personal-recording" href="${personalWebm}">${t.personalFilm}</a>
+    <noscript><a href="${personalMp4}">${t.personalFilm} (MP4)</a></noscript></div>
+  <figure><img width="${personalRecording.posterWidth}" height="${personalRecording.posterHeight}" src="${asset('personal-assistant.webp')}" alt="${t.personalAlt}"></figure>
+</section>
+<dialog id="personal-recording-dialog" aria-labelledby="personal-recording-title">
+  <div class="dialog-header"><h2 id="personal-recording-title">${t.personalVideo}</h2><button type="button" id="close-personal-recording">${t.close}</button></div>
+  <video controls playsinline preload="none" width="${personalRecording.width}" height="${personalRecording.height}" aria-describedby="personal-recording-transcript">
+    <source data-src="${personalWebm}" type='video/webm; codecs="vp9"'>
+    <source data-src="${personalMp4}" type='video/mp4; codecs="${personalRecording.mp4Codec}"'>
+    <a href="${personalMp4}">${t.personalFilm} (MP4)</a>
+  </video><p id="personal-recording-transcript">${t.personalTranscript}</p>
+</dialog>
+<section class="section" aria-label="${t.historicalHeading}">
+  <h2>${t.historicalHeading}</h2>
 </section>
 <section class="recording" id="recorded-demo" aria-labelledby="recorded-title">
   <div class="recording-copy"><p class="eyebrow" id="recording-label">${t.record}</p><h2 id="recorded-title">${t.evidence}</h2>

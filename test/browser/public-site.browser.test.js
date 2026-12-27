@@ -21,6 +21,13 @@ const types = {
   '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2',
   '.js': 'application/javascript', '.webp': 'image/webp', '.mp4': 'video/mp4', '.webm': 'video/webm'
 };
+const personal = {
+  recordedAt: '2026-12-26T11:28:13.584828Z',
+  duration: 24.8,
+  width: 1440,
+  height: 900,
+  mp4Codec: 'avc1.640028'
+};
 let temp;
 let artifact;
 let server;
@@ -78,7 +85,10 @@ test('Pages artifact exposes only the twenty-two public documents, 404 and publi
   const mediaDigests = {
     'workbench-recording.webm': '4826cb0a6ac635c26618b9c6e3373e3fd7f12611e2617f6166b18925e030466b',
     'workbench-recording.mp4': 'e1937d44ad88a8bf0d27df34c814a3e7ed3aaed5d64ec109138e3551082421ef',
-    'workbench-audit.webp': 'f15d8e26a2144fabd9f68231a8dcb49d81d6bcc41b861c3eb6b49a1de70dee03'
+    'workbench-audit.webp': 'f15d8e26a2144fabd9f68231a8dcb49d81d6bcc41b861c3eb6b49a1de70dee03',
+    'personal-recording.webm': '3fa4db1a2451fb1c5b84b64fdea33f90f111dd126916ff8232a275ab53dea6b9',
+    'personal-recording.mp4': '4fb5229f1b6845ced5e50cd9906bafd6dc0ee70bc4b0c462366c654b870e4a3c',
+    'personal-assistant.webp': '2c38b2ca4ab2472b1d52af94527c2515905c7dcbb480a08f0f57cfd82c73ce95'
   };
   for (const [name, expected] of Object.entries(mediaDigests)) {
     const data = await fs.readFile(path.join(artifact, 'assets', name));
@@ -117,6 +127,10 @@ test('public documents render without JavaScript and all local links resolve und
         assert.ok(await link.isVisible());
         assert.match(await link.getAttribute('href'), /assets\/workbench-recording\.webm$/);
         assert.ok(await tab.locator('#recorded-evidence').isVisible());
+        assert.ok(await tab.locator('#open-personal-recording').isVisible());
+        assert.match(await tab.locator('#open-personal-recording').getAttribute('href'), /assets\/personal-recording\.webm$/);
+        assert.match(await tab.locator('#recorded-personal noscript a').getAttribute('href'), /assets\/personal-recording\.mp4$/);
+        assert.match(await tab.locator('#recorded-demo noscript a').getAttribute('href'), /assets\/workbench-recording\.mp4$/);
       }
       assert.doesNotMatch(await tab.content(), /ORIENT\s+ONE/iu);
       assert.equal(await tab.locator('.bar nav a').count(), pages.length);
@@ -237,10 +251,10 @@ for (const language of ['en', 'ar']) {
       const mediaUrl = new URL(await tab.locator('#open-recording').getAttribute('href'), tab.url()).href;
       assert.equal(await tab.locator('main form, main input, main textarea').count(), 0);
       assert.equal(await tab.locator('#request-form, #approval-card, #approve, #deny, #receipt, #reset').count(), 0);
-      assert.equal(await tab.locator('main button').count(), 1, 'only the recording close control may be a button');
+      assert.equal(await tab.locator('main button').count(), 2, 'only the two recording close controls may be buttons');
       assert.match(await tab.locator('#recording-label').innerText(), ar ? /مسجل.*المحلي.*قراءة فقط/u : /Recorded.*local.*read-only/);
-      assert.match(await tab.locator('.recording-copy').innerText(), ar ? /دون استخدام نموذج/u : /model provider set to none/);
-      assert.equal(await tab.locator('.recording time').getAttribute('datetime'), '2026-12-25T22:30:55.942Z');
+      assert.match(await tab.locator('#recorded-demo .recording-copy').innerText(), ar ? /دون استخدام نموذج/u : /model provider set to none/);
+      assert.equal(await tab.locator('#recorded-demo time').getAttribute('datetime'), '2026-12-25T22:30:55.942Z');
       assert.equal(await tab.locator('#recorded-revision').innerText(), 'dc9fe2046941da5e78a411ea47d0f4525acd69b7');
       assert.equal(await tab.locator('#recorded-revision').getAttribute('href'),
         'https://github.com/Orient-os/Orient/commit/dc9fe2046941da5e78a411ea47d0f4525acd69b7');
@@ -254,8 +268,8 @@ for (const language of ['en', 'ar']) {
       assert.match(await tab.locator('#recorded-limits').innerText(), ar ? /لم تُشغّل الاختبارات أو البناء/u : /Tests and builds were not run/);
       assert.match(await tab.locator('#recorded-persistence').innerText(), ar ? /لم تتغير ملفات المشروع المتتبعة/u : /Tracked project files were unchanged/);
       assert.equal(await tab.locator('#recorded-install').evaluate(link => link.href), base + (ar ? 'ar/install/' : 'install/'));
-      assert.equal(await tab.locator('video').getAttribute('src'), null, 'video is not loaded before explicit playback');
-      const sources = await tab.locator('video source').evaluateAll(elements => elements.map(element => ({
+      assert.equal(await tab.locator('#recording-dialog video').getAttribute('src'), null, 'video is not loaded before explicit playback');
+      const sources = await tab.locator('#recording-dialog video source').evaluateAll(elements => elements.map(element => ({
         source: new URL(element.dataset.src, document.baseURI).href, type: element.type, src: element.getAttribute('src')
       })));
       assert.deepEqual(sources, [
@@ -265,38 +279,38 @@ for (const language of ['en', 'ar']) {
       assert.equal(await tab.evaluate(() => document.documentElement.scrollWidth), 390);
       const initialRequests = requests.slice();
       assert.ok(initialRequests.every(({url, method}) => url.startsWith(base) && method === 'GET'));
-      assert.ok(initialRequests.every(({ url }) => !sources.some(source => source.source === url)),
+      assert.ok(initialRequests.every(({ url }) => !/recording\.(webm|mp4)$/.test(url)),
         'no recording media is requested before explicit playback');
       requests.length = 0;
 
       const open = tab.locator('#open-recording');
       await open.focus();
       await tab.keyboard.press('Enter');
-      assert.equal(await tab.locator('dialog').evaluate(dialog => dialog.open), true);
+      assert.equal(await tab.locator('#recording-dialog').evaluate(dialog => dialog.open), true);
       assert.equal(await tab.evaluate(() => document.activeElement.id), 'close-recording');
-      const source = await tab.locator('video').getAttribute('src');
+      const source = await tab.locator('#recording-dialog video').getAttribute('src');
       assert.equal(new URL(source, tab.url()).href, mediaUrl);
       assert.equal((await fetch(mediaUrl)).headers.get('content-type'), 'video/webm');
       assert.equal((await fetch(sources[1].source)).headers.get('content-type'), 'video/mp4');
       await tab.waitForFunction(() => {
-        const video = document.querySelector('video');
+        const video = document.querySelector('#recording-dialog video');
         return video.readyState >= 2 && video.videoWidth === 1600 && video.videoHeight === 1300
           && Math.abs(video.duration - 15.92) < 0.1;
       });
-      await tab.waitForFunction(() => document.querySelector('video').currentTime > 0.25);
-      assert.equal(await tab.locator('video').evaluate(video => video.currentSrc), mediaUrl);
+      await tab.waitForFunction(() => document.querySelector('#recording-dialog video').currentTime > 0.25);
+      assert.equal(await tab.locator('#recording-dialog video').evaluate(video => video.currentSrc), mediaUrl);
       assert.equal(await tab.evaluate(() => document.documentElement.scrollWidth), 390);
       await tab.keyboard.press('Escape');
-      assert.equal(await tab.locator('dialog').evaluate(dialog => dialog.open), false);
+      assert.equal(await tab.locator('#recording-dialog').evaluate(dialog => dialog.open), false);
       await tab.waitForFunction(() => {
-        const video = document.querySelector('video');
+        const video = document.querySelector('#recording-dialog video');
         return video.getAttribute('src') === null && video.readyState === 0 && video.paused && video.currentTime === 0;
       });
       assert.equal(await tab.evaluate(() => document.activeElement.id), 'open-recording');
       // The explicit close control also restores focus and releases the video.
       await open.click();
       await tab.locator('#close-recording').click();
-      await tab.waitForFunction(() => !document.querySelector('dialog').open && document.querySelector('video')?.getAttribute('src') === null);
+      await tab.waitForFunction(() => !document.querySelector('#recording-dialog').open && document.querySelector('#recording-dialog video')?.getAttribute('src') === null);
       assert.equal(await tab.evaluate(() => document.activeElement.id), 'open-recording');
       assert.ok(requests.length > 0, 'playback must load the actual recorded media');
       assert.ok(requests.every(({ url, method }) => url === mediaUrl && method === 'GET'),
@@ -308,8 +322,94 @@ for (const language of ['en', 'ar']) {
   });
 }
 
+for (const language of ['en', 'ar']) {
+  test(`personal recording is primary, truthful, playable and keyboard-accessible: ${language}`, async () => {
+    const ar = language === 'ar';
+    const context = await browser.newContext({ viewport: { width: 390, height: 900 } });
+    try {
+      const tab = await context.newPage();
+      const requests = [], errors = [];
+      tab.on('pageerror', error => errors.push(error.message));
+      tab.on('request', request => requests.push({ url: request.url(), method: request.method() }));
+      await tab.goto(base + (ar ? 'ar/' : ''), { waitUntil: 'networkidle' });
+      assert.equal(await tab.locator('.hero a.primary').getAttribute('href'), '#recorded-personal');
+      assert.ok(await tab.locator('#recorded-personal').evaluate((personal, auditId) =>
+        Boolean(personal.compareDocumentPosition(document.getElementById(auditId)) & Node.DOCUMENT_POSITION_FOLLOWING), 'recorded-demo'));
+      assert.match(await tab.locator('#personal-label').innerText(), ar ? /حساب مستخدم عادي/u : /personal account/);
+      assert.match(await tab.locator('#recorded-personal .recording-copy').innerText(), ar ? /دون استخدام نموذج/u : /model provider set to none/);
+      assert.match(await tab.locator('#personal-flow').innerText(), /The workshop begins at 10:30\./);
+      assert.match(await tab.locator('#personal-flow').innerText(), ar ? /السطر المطابق.*واحدًا من ثلاثة.*إعادة التحميل/u : /matching line.*one of three.*after reload/s);
+      assert.match(await tab.locator('#personal-limits').innerText(), /ORIENT_ANSWER_ONLY_ENABLED=1.*ORIENT_PERSONAL_UI_ENABLED=1/s);
+      assert.match(await tab.locator('#personal-limits').innerText(), /Linux.*JSON.*SQLite/s);
+      assert.match(await tab.locator('#personal-limits').innerText(), ar ? /استدلالًا حيًا.*مستضافًا.*الأجهزة الفعلية/u : /not live inference.*hosted assistant.*physical-device synchronization/);
+      assert.equal(await tab.locator('#personal-revision a').innerText(), '124ffb14eff30964345474c0d7b23563c23daa15');
+      assert.equal(await tab.locator('#personal-revision a').getAttribute('href'), 'https://github.com/Orient-os/Orient/commit/124ffb14eff30964345474c0d7b23563c23daa15');
+      const sourceContrast = await tab.locator('#personal-revision a').evaluate(link => {
+        const luminance = color => {
+          const rgb = color.match(/\d+/g).slice(0, 3).map(channel => {
+            const value = Number(channel) / 255;
+            return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+          });
+          return rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
+        };
+        const foreground = luminance(getComputedStyle(link).color);
+        const background = luminance(getComputedStyle(link.closest('.recording')).backgroundColor);
+        return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+      });
+      assert.ok(sourceContrast >= 4.5, 'source revision link must meet text contrast: ' + sourceContrast);
+      assert.equal(await tab.locator('#recorded-personal time').getAttribute('datetime'), personal.recordedAt);
+      assert.equal(await tab.locator('main form, main input, main textarea').count(), 0);
+      assert.ok(requests.every(({ url, method }) => url.startsWith(base) && method === 'GET' && !/recording\.(webm|mp4)$/.test(url)));
+      assert.equal(await tab.locator('video[src], video source[src]').count(), 0);
+      const video = tab.locator('#personal-recording-dialog video');
+      const mediaUrl = base + 'assets/personal-recording.webm';
+      assert.deepEqual(await video.locator('source').evaluateAll(elements => elements.map(element => ({
+        source: new URL(element.dataset.src, document.baseURI).href, type: element.type, src: element.getAttribute('src')
+      }))), [
+        { source: mediaUrl, type: 'video/webm; codecs="vp9"', src: null },
+        { source: base + 'assets/personal-recording.mp4', type: 'video/mp4; codecs="' + personal.mp4Codec + '"', src: null }
+      ]);
+      requests.length = 0;
+      await tab.locator('#open-personal-recording').focus();
+      await tab.keyboard.press('Enter');
+      assert.ok(await tab.locator('#personal-recording-dialog').evaluate(dialog => dialog.open));
+      assert.equal(await tab.locator('#recording-dialog').evaluate(dialog => dialog.open), false);
+      assert.equal(await tab.evaluate(() => document.activeElement.id), 'close-personal-recording');
+      assert.equal(await video.evaluate(element => element.src), mediaUrl);
+      await tab.waitForFunction(({ width, height, duration }) => {
+        const video = document.querySelector('#personal-recording-dialog video');
+        return video.readyState >= 2 && video.videoWidth === width && video.videoHeight === height &&
+          Math.abs(video.duration - duration) < 0.1 && video.currentTime > 0.25;
+      }, personal);
+      assert.equal(await tab.evaluate(() => document.documentElement.scrollWidth), 390);
+      await tab.keyboard.press('Escape');
+      await tab.waitForFunction(() => !document.querySelector('#personal-recording-dialog').open &&
+        document.querySelector('#personal-recording-dialog video').getAttribute('src') === null &&
+        document.querySelector('#personal-recording-dialog video').readyState === 0 &&
+        document.querySelector('#personal-recording-dialog video').paused);
+      assert.equal(await tab.evaluate(() => document.activeElement.id), 'open-personal-recording');
+      assert.ok(requests.length > 0 && requests.every(({ url, method }) => url === mediaUrl && method === 'GET'));
+      await tab.locator('#open-recording').click();
+      assert.ok(await tab.locator('#recording-dialog').evaluate(dialog => dialog.open));
+      assert.equal(await video.getAttribute('src'), null);
+      await tab.locator('#close-recording').click();
+      await tab.waitForFunction(() => document.activeElement.id === 'open-recording');
+      await tab.locator('#open-personal-recording').click();
+      await tab.locator('#close-personal-recording').click();
+      await tab.waitForFunction(() => document.activeElement.id === 'open-personal-recording' &&
+        document.querySelector('#personal-recording-dialog video').getAttribute('src') === null);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
 test('recording chooses the supported codec in priority order and releases the source', async () => {
-  for (const [available, expected] of [
+  for (const clip of [
+    { trigger: '#open-recording', dialog: '#recording-dialog', close: '#close-recording', asset: 'workbench-recording', width: 1600, height: 1300, duration: 15.92, mp4Codec: 'avc1.64002a' },
+    { trigger: '#open-personal-recording', dialog: '#personal-recording-dialog', close: '#close-personal-recording', asset: 'personal-recording', ...personal }
+  ]) for (const [available, expected] of [
     [['webm', 'mp4'], 'webm'],
     [['webm'], 'webm'],
     [['mp4'], 'mp4']
@@ -317,11 +417,11 @@ test('recording chooses the supported codec in priority order and releases the s
     const context = await browser.newContext();
     try {
       const tab = await context.newPage();
-      const nativeSupport = await tab.evaluate(() => {
+      const nativeSupport = await tab.evaluate(mp4Codec => {
         const video = document.createElement('video');
         return { webm: video.canPlayType('video/webm; codecs="vp9"'),
-          mp4: video.canPlayType('video/mp4; codecs="avc1.64002a"') };
-      });
+          mp4: video.canPlayType('video/mp4; codecs="' + mp4Codec + '"') };
+      }, clip.mp4Codec);
       // Override only capability reporting, not actual media playback or requests.
       await tab.addInitScript(codecs => {
         HTMLMediaElement.prototype.canPlayType = type =>
@@ -330,25 +430,25 @@ test('recording chooses the supported codec in priority order and releases the s
       await tab.goto(base, { waitUntil: 'networkidle' });
       const requests = [];
       tab.on('request', request => requests.push({ url: request.url(), method: request.method() }));
-      await tab.locator('#open-recording').click();
-      const video = tab.locator('video');
-      const selected = base + 'assets/workbench-recording.' + expected;
+      await tab.locator(clip.trigger).click();
+      const video = tab.locator(clip.dialog + ' video');
+      const selected = base + 'assets/' + clip.asset + '.' + expected;
       assert.equal(await video.evaluate(element => element.src), selected);
       // CI Chromium does not decode proprietary H.264. Still verify its
       // selection/request when advertised; where available, verify real playback.
       if (nativeSupport[expected]) {
-        await tab.waitForFunction(() => {
-          const element = document.querySelector('video');
-          return element.readyState >= 2 && element.videoWidth === 1600 &&
-            element.videoHeight === 1300 && Math.abs(element.duration - 15.92) < 0.1 &&
+        await tab.waitForFunction(({ dialog, width, height, duration }) => {
+          const element = document.querySelector(dialog + ' video');
+          return element.readyState >= 2 && element.videoWidth === width &&
+            element.videoHeight === height && Math.abs(element.duration - duration) < 0.1 &&
             element.currentTime > 0.25;
-        });
+        }, clip);
       }
-      await tab.locator('#close-recording').click();
-      await tab.waitForFunction(() => !document.querySelector('dialog').open &&
-        document.querySelector('video').getAttribute('src') === null &&
-        document.querySelector('video').readyState === 0 && document.querySelector('video').paused);
-      assert.equal(await tab.evaluate(() => document.activeElement.id), 'open-recording');
+      await tab.locator(clip.close).click();
+      await tab.waitForFunction(dialog => !document.querySelector(dialog).open &&
+        document.querySelector(dialog + ' video').getAttribute('src') === null &&
+        document.querySelector(dialog + ' video').readyState === 0 && document.querySelector(dialog + ' video').paused, clip.dialog);
+      assert.equal(await tab.evaluate(() => document.activeElement.id), clip.trigger.slice(1));
       assert.ok(requests.length > 0, 'the chosen static asset must be requested');
       assert.ok(requests.every(({ url, method }) => url === selected && method === 'GET'));
     } finally {

@@ -109,7 +109,7 @@ function projectOwnerMetrics(snapshot) {
  return{apiVersion:1,generatedAt,windows,summary};
 }
 
-function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAudit = null, activityAudit = null, ownerAuth = null, ownerMetrics = null, ownerProfile = null, providerRoutes = null, ownerChatStore = null, ownerChatHistoryResolver = null, websiteHandler = null, userSessionResolver = null, callerScopedTaskReads = false, answerOnlySessionEnabled = false, personalDraft = null, userAnswerStoreAccess = null, userChatLifecycle = null, browserRuntimeGateway = null, browserRuntimeVersion = 'unknown', unsandboxedExecution = false, tenantId = 'local', ownerId = 'owner' }) {
+function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAudit = null, activityAudit = null, ownerAuth = null, ownerMetrics = null, ownerProfile = null, providerRoutes = null, ownerChatStore = null, ownerAttachmentStore = null, ownerChatHistoryResolver = null, websiteHandler = null, userSessionResolver = null, callerScopedTaskReads = false, answerOnlySessionEnabled = false, personalDraft = null, userAnswerStoreAccess = null, userChatLifecycle = null, browserRuntimeGateway = null, browserRuntimeVersion = 'unknown', unsandboxedExecution = false, tenantId = 'local', ownerId = 'owner' }) {
   // The new family has no handler at all when disabled. The negative
   // namespace gate prevents fallthrough into existing owner/generic routes.
   const answerRoutes=answerOnlySessionEnabled===true&&ownerAuth?.enabled===true&&
@@ -140,6 +140,10 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
     const answerChatNamespace = requestUrl.pathname === '/api/v1/user/chat' || requestUrl.pathname.startsWith('/api/v1/user/chat/');
 
     res.setHeader('X-Request-ID', requestId);
+    // Never keep a rejected, potentially oversized upload connection alive.
+    if (req.method === 'POST' && requestUrl.pathname === '/owner/chat/attachments') {
+      res.setHeader('Connection', 'close');
+    }
     if (unsandboxedExecution === true) {
       res.setHeader('X-ORIENT-Unsandboxed', 'true');
     }
@@ -786,6 +790,22 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
           return;
         }
 
+        if (req.method === 'POST' && requestUrl.pathname === '/owner/chat/attachments') {
+          if (!ownerAttachmentStore) {
+            sendJson(res, 404, { ok: false, code: 'OWNER_ROUTE_NOT_FOUND', message: 'المسار غير موجود.' });
+            return;
+          }
+          if (!isSameOrigin(req) || !ownerAuth.verifyCsrf(ownerSession, req.headers['x-orient-csrf'])) {
+            authenticationOutcome = 'csrf_rejected';
+            sendJson(res, 403, { ok: false, code: 'OWNER_CSRF_REJECTED', message: 'تم رفض الطلب لأسباب أمنية.' });
+            return;
+          }
+          await require('./routes/owner-attachment-intake.routes').handleOwnerAttachmentIntake(req, res, {
+            store: ownerAttachmentStore, principal: ownerPersistencePrincipal, sendJson
+          });
+          return;
+        }
+
         if (providerRoutes && typeof providerRoutes.handle === 'function') {
           const handled = await providerRoutes.handle(req, res, {
             isSameOrigin,
@@ -825,12 +845,17 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
             sendJson(res, 503, { ok: false, code: 'OWNER_CHAT_DELETE_UNAVAILABLE', message: 'حذف سجل المحادثة غير متاح حاليًا.' });
             return;
           }
+          let finishAttachmentClear;
           try {
+            // Fence staged uploads before clearing the associated history.
+            if (ownerAttachmentStore) finishAttachmentClear = ownerAttachmentStore.beginClear(ownerPersistencePrincipal);
             await ownerChatStore.clear(ownerPersistencePrincipal);
             sendJson(res, 200, { ok: true, cleared: true });
           } catch (error) {
             logger.error('Owner chat history deletion failed', { code: error.code || 'OWNER_CHAT_DELETE_FAILED' });
             sendJson(res, 503, { ok: false, code: 'OWNER_CHAT_DELETE_FAILED', message: 'تعذر حذف سجل المحادثة.' });
+          } finally {
+            finishAttachmentClear?.();
           }
           return;
         }
@@ -1138,7 +1163,14 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
             return;
           }
           ownerAuth.logout(ownerCookie);
-          sendJson(res, 200, { ok: true }, {
+          let attachmentCleanupFailed = false;
+          if (ownerAttachmentStore) {
+            try { ownerAttachmentStore.prune(); }
+            catch (_) { attachmentCleanupFailed = true; }
+          }
+          sendJson(res, attachmentCleanupFailed ? 503 : 200, attachmentCleanupFailed
+            ? { ok: false, code: 'ATTACHMENT_STORAGE_UNAVAILABLE', message: 'Session revoked; staged attachment cleanup could not be confirmed.' }
+            : { ok: true }, {
             'Set-Cookie': 'orient_owner_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0' + (req.socket?.encrypted ? '; Secure' : '')
           });
           return;

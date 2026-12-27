@@ -22,27 +22,8 @@ const AuthorizationService = require('../../src/core/agent/authorization/authori
 const ApprovalService = require('../../src/core/agent/approval/approval-service');
 const JsonPersistence = require('../../src/infrastructure/persistence/json-persistence');
 const verifiedJsonPersistenceCapabilities = require('../helpers/json-persistence-capabilities');
-const WorkspacePolicy = require('../../src/core/agent/project-builder/workspace/workspace-policy');
-const CommandRunner = require('../../src/core/agent/project-builder/workspace/command-runner');
+const { skipIfOsSandboxUnavailable } = require('../helpers/os-sandbox-availability');
 const ProjectOperationReceiptStore = require('../../src/infrastructure/execution/project-operation-receipt-store');
-
-
-async function skipIfOsSandboxUnavailable(t, root) {
-  const policy = new WorkspacePolicy({
-    allowedRoot: root,
-    allowCommands: true,
-    allowedCommands: ['node'],
-    timeoutMs: 5000
-  });
-  const result = await new CommandRunner({ policy }).run('node', {
-    args: ['--version']
-  });
-  if (result.code !== 0 && /Failed RTM_NEWADDR|Operation not permitted/.test(result.stderr || '')) {
-    t.skip('host runner cannot create the network namespace required by the OS sandbox; execution fails closed');
-    return true;
-  }
-  return false;
-}
 
 function createRuntime(root, { persistence: persisted = null, projectPolicy = {} } = {}) {
   fs.mkdirSync(path.join(root, '.git'), { recursive: true });
@@ -137,8 +118,8 @@ async function approveChallenge(runtime) {
 }
 
 test('high-risk verification failure rolls back after a real approval and cannot be replayed', async t => {
+  if (await skipIfOsSandboxUnavailable(t)) return;
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-mission-8-rollback-'));
-  if (await skipIfOsSandboxUnavailable(t, root)) { fs.rmSync(root, { recursive: true, force: true }); return; }
   fs.mkdirSync(path.join(root, 'test'));
   fs.writeFileSync(
     path.join(root, 'test', 'failing.test.js'),
@@ -178,8 +159,8 @@ test('high-risk verification failure rolls back after a real approval and cannot
 });
 
 test('high-risk crash after side effect does not execute the side effect twice', async t => {
+  if (await skipIfOsSandboxUnavailable(t)) return;
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-mission-8-crash-'));
-  if (await skipIfOsSandboxUnavailable(t, root)) { fs.rmSync(root, { recursive: true, force: true }); return; }
   fs.mkdirSync(path.join(root, 'test'));
   fs.writeFileSync(
     path.join(root, 'test', 'smoke.test.js'),
@@ -276,12 +257,8 @@ test('high-risk crash after side effect does not execute the side effect twice',
 
 
 test('concurrent resume attempts are serialized by the durable lease', async t => {
+  if (await skipIfOsSandboxUnavailable(t)) return;
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-mission-8-concurrent-resume-'));
-  if (await skipIfOsSandboxUnavailable(t, root)) {
-    fs.rmSync(root, { recursive: true, force: true });
-    fs.rmSync(path.join(path.dirname(root), path.basename(root) + '.orient-agent-data'), { recursive: true, force: true });
-    return;
-  }
   fs.mkdirSync(path.join(root, 'test'));
   fs.writeFileSync(
     path.join(root, 'test', 'smoke.test.js'),

@@ -7,8 +7,30 @@ const path=require('node:path');
 const {acquireMaintenanceLock}=require('../../../../src/infrastructure/backup/maintenance-lock');
 const {createPersistencePrincipal}=require('../../../../src/core/security/persistence-principal');
 const {openAttachmentStore}=require('../../../../src/infrastructure/persistence/attachments/staged-store');
+const {atomicWrite,same}=require('../../../../src/infrastructure/persistence/conversations/private-json');
 const payload=(length=3)=>({files:[{name:'note.txt',contentBase64:Buffer.alloc(length,0x61).toString('base64')}]});
 const principal=(sessionId='s1',tenantId='tenant')=>createPersistencePrincipal({tenantId,role:'owner',userId:'owner',sessionId});
+function readPrivateFixture(file,maxBytes){
+ const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
+ try{
+  const before=fs.fstatSync(fd,{bigint:true});
+  assert.equal(before.isFile(),true);
+  assert.equal(before.nlink,1n);
+  assert.equal(before.uid,BigInt(process.getuid()));
+  assert.equal(before.mode&0o7777n,0o600n);
+  assert.ok(before.size<=BigInt(maxBytes));
+  const bytes=fs.readFileSync(fd);
+  const after=fs.fstatSync(fd,{bigint:true});
+  assert.equal(after.dev,before.dev);
+  assert.equal(after.ino,before.ino);
+  assert.equal(after.nlink,before.nlink);
+  assert.equal(after.size,before.size);
+  assert.equal(after.mtimeNs,before.mtimeNs);
+  assert.equal(after.ctimeNs,before.ctimeNs);
+  assert.equal(BigInt(bytes.length),before.size);
+  return bytes;
+ }finally{fs.closeSync(fd);}
+}
 function fixture(t){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'orient-staged-intake-'));
  const repoRoot=path.join(root,'repo'),storageParent=path.join(root,'private');
@@ -31,8 +53,9 @@ test('admission binds scope, ticket lifetime and atomic staged receipt',t=>{
  assert.equal(result[0].size,3);
  assert.equal(records().length,1);
  assert.match(records()[0],/^[a-f0-9-]+\.json$/);
- const file=path.join(directory(),records()[0]); assert.equal(fs.statSync(file).mode&0o777,0o600);
- assert.equal(fs.readFileSync(file,'utf8').includes('s1'),false);
+ const file=path.join(directory(),records()[0]);
+ const staged=readPrivateFixture(file,32*1024);
+ assert.equal(staged.includes(Buffer.from('s1')),false);
  assert.throws(()=>ticket.commit(payload()),{code:'ATTACHMENT_REQUEST_INVALIDATED'});
  ticket.release();
 });
@@ -132,10 +155,20 @@ test('missing or malformed durable scope marker with staged data refuses recover
  const a=store.begin(principal());a.commit(payload());a.release();store.close();
  const record=path.join(directory(),records()[0]),bytes=fs.readFileSync(record);
  const marker=path.join(directory(),'scope-v1');
- if(fs.existsSync(marker))fs.unlinkSync(marker);
+ fs.unlinkSync(marker);
  assert.throws(()=>openAttachmentStore(opts),{code:'ATTACHMENT_STORAGE_UNAVAILABLE'});
  assert.deepEqual(fs.readFileSync(record),bytes);
- fs.writeFileSync(marker,'unrecognized',{mode:0o600});
+ const markerDirectory=directory(),identity=fs.lstatSync(markerDirectory,{bigint:true});
+ const verifyDirectory=()=>{
+  const current=fs.lstatSync(markerDirectory,{bigint:true});
+  assert.equal(current.isDirectory(),true);
+  assert.equal(current.uid,BigInt(process.getuid()));
+  assert.equal(current.mode&0o7777n,0o700n);
+  assert.equal(fs.realpathSync(markerDirectory),markerDirectory);
+  assert.equal(same(identity,current),true);
+ };
+ atomicWrite(marker,'unrecognized',null,verifyDirectory);
+ assert.deepEqual(readPrivateFixture(marker,64),Buffer.from('unrecognized'));
  assert.throws(()=>openAttachmentStore(opts),{code:'ATTACHMENT_STORAGE_UNAVAILABLE'});
  assert.deepEqual(fs.readFileSync(record),bytes);
 });

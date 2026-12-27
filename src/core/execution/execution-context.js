@@ -25,6 +25,18 @@ const TERMINAL_STATUSES = new Set([
   EXECUTION_STATUS.CANCELLED
 ]);
 
+function restoreKnownStatus(value, statusEnum) {
+  // Legacy snapshots without the field used the created default. Explicit
+  // unsupported values must not silently become active or ambiguous states.
+  if (value === undefined) return statusEnum.CREATED;
+  if (!Object.values(statusEnum).includes(value)) {
+    throw Object.assign(new TypeError('Persisted execution status is unsupported'), {
+      code: 'EXECUTION_RESTORE_STATUS_UNSUPPORTED'
+    });
+  }
+  return value;
+}
+
 class ExecutionContext {
   constructor({
     requestId,
@@ -710,6 +722,9 @@ class ExecutionContext {
       throw new TypeError('snapshot.input is required');
     }
 
+    const restoredStatus = restoreKnownStatus(snapshot.status, EXECUTION_STATUS);
+    const restoredGoalStatus = restoreKnownStatus(snapshot.goal?.status, Goal.STATUS);
+
     const context = new ExecutionContext({
       requestId: snapshot.requestId,
       input: snapshot.input,
@@ -738,14 +753,13 @@ class ExecutionContext {
         workspaceId: snapshot.goal.workspaceId || context.workspaceId,
         metadata: snapshot.goal.metadata || {}
       });
-      context.goal.status = snapshot.goal.status || Goal.STATUS.CREATED;
+      context.goal.status = restoredGoalStatus;
       context.goal.createdAt = snapshot.goal.createdAt || context.goal.createdAt;
       context.goal.startedAt = snapshot.goal.startedAt || null;
       context.goal.completedAt = snapshot.goal.completedAt || null;
     }
 
-    context.status =
-      snapshot.status || EXECUTION_STATUS.CREATED;
+    context.status = restoredStatus;
 
     context.cancellationRequested = Boolean(snapshot.cancellationRequested);
     context.cancellationReason = snapshot.cancellationReason || null;

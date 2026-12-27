@@ -9,6 +9,9 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 
 const createProjectTools = require('../../../../src/application/tools/project.tools');
+const AgentLoop = require('../../../../src/core/execution/agent-loop');
+const ExecutionContext = require('../../../../src/core/execution/execution-context');
+const ToolRegistry = require('../../../../src/core/tools/tool.registry');
 const ProjectOperationReceiptStore = require('../../../../src/infrastructure/execution/project-operation-receipt-store');
 const createHardLinkOrSkip = require('../../../helpers/hard-link-capability');
 
@@ -164,6 +167,72 @@ test('verified project mutation writes a tenant-scoped receipt and reconciles on
     assert.match(result.projectOutcome.receiptRef, /^[a-f0-9]{64}$/);
   });
 });
+
+for (const [route, evidence] of [
+  ['default', 'verified receipt'], ['default', 'pending intent'],
+  ['override', 'verified receipt'], ['override', 'pending intent']
+]) {
+  test(route + ' project reconciliation restores tenant scope for a ' + evidence, async t => {
+    await withFixture(async ({ store, execute }) => {
+      const tenantId = 'tenant-recovery';
+      const tool = execute.name;
+      const input = { proposals: [{ action: 'create', path: 'src/restored.txt', content: 'once\n' }] };
+      const plan = { intent: tool, steps: [{ step: 1, tool, input }] };
+      const registry = new ToolRegistry();
+      registry.register(execute);
+      registry.seal();
+      const first = new AgentLoop({ toolRegistry: registry });
+      const recovery = new AgentLoop({ toolRegistry: registry });
+      const context = new ExecutionContext({ requestId: 'project-recovery', input: 'fixture', tenantId });
+      context.start();
+      context.setPlan(plan);
+
+      // Capture the running reservation and checkpoint before the tool writes any evidence.
+      let snapshot;
+      const onCheckpoint = ({ reason }) => {
+        if (reason !== 'step_started') return;
+        snapshot = JSON.parse(JSON.stringify(context.snapshot()));
+        const record = first.idempotencyStore.get(snapshot.steps[0].operationId, tenantId);
+        assert.equal(record.status, 'running');
+        recovery.idempotencyStore.begin(record);
+      };
+      const initial = () => first.run({ plan, context, runtimeContext: { tenantId, onCheckpoint } });
+      if (evidence === 'pending intent') {
+        t.mock.method(store, 'write', () => { throw new Error('simulated receipt write failure'); });
+        await assert.rejects(initial(), { code: 'PROJECT_EXECUTION_OUTCOME_UNKNOWN' });
+      } else {
+        await initial();
+      }
+
+      assert.equal(snapshot.tenantId, tenantId);
+      const { operationId } = snapshot.steps[0];
+      const restored = ExecutionContext.restore(snapshot);
+      const dispatch = t.mock.method(registry, 'execute');
+      const read = t.mock.method(store, 'read');
+      const readIntent = t.mock.method(store, 'readIntent');
+      // Neither recovery route receives a tenant from the caller. Restore it from the snapshot.
+      const override = t.mock.fn(request => execute.reconcile(request.input, request));
+      const runtimeContext = route === 'override' ? { reconcileOperation: override } : {};
+      const resume = () => recovery.run({ plan, context: restored, runtimeContext });
+      if (evidence === 'pending intent') {
+        await assert.rejects(resume(), { code: 'IDEMPOTENCY_RECONCILIATION_CONFLICT' });
+        const conflict = restored.events.find(event => event.type === 'idempotency.reconciliation_conflict');
+        assert.equal(conflict.data.reason, 'operation_outcome_unknown');
+        assert.equal(recovery.idempotencyStore.get(operationId, tenantId).status, 'running');
+      } else {
+        assert.equal((await resume()).status, 'done');
+        const record = recovery.idempotencyStore.get(operationId, tenantId);
+        assert.equal(record.status, 'completed');
+        assert.equal(record.result.projectOutcome.kind, 'verified');
+      }
+      // Verified receipts also consult the intent to validate the before-image journal.
+      assert.deepEqual(readIntent.mock.calls.map(call => call.arguments[0]), [{ operationId, tenantId }]);
+      assert.deepEqual(read.mock.calls.map(call => call.arguments[0]), [{ operationId, tenantId }]);
+      assert.equal(override.mock.callCount(), route === 'override' ? 1 : 0);
+      assert.equal(dispatch.mock.callCount(), 0);
+    });
+  });
+}
 
 test('matching workspace bytes without a receipt remain a fail-closed conflict', async () => {
   await withFixture(async ({ root, execute }) => {

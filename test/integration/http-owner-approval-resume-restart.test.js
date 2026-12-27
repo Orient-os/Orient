@@ -30,22 +30,10 @@ const ApprovalService = require('../../src/core/agent/approval/approval-service'
 const OwnerAuthService = require('../../src/core/security/owner-auth-service');
 const createAgentRoutes = require('../../src/interfaces/http/routes/agent.routes');
 const createServer = require('../../src/interfaces/http/server');
-const WorkspacePolicy = require('../../src/core/agent/project-builder/workspace/workspace-policy');
-const CommandRunner = require('../../src/core/agent/project-builder/workspace/command-runner');
+const { skipIfOsSandboxUnavailable } = require('../helpers/os-sandbox-availability');
 
 const TENANT = 'tenant-http-approval-restart';
 const PASSWORD = 'owner-approval-restart-test-secret-2026';
-
-async function sandboxAvailable(root) {
-  const policy = new WorkspacePolicy({
-    allowedRoot: root,
-    allowCommands: true,
-    allowedCommands: ['node'],
-    timeoutMs: 5000
-  });
-  const result = await new CommandRunner({ policy }).run('node', { args: ['--version'] });
-  return !(result.code !== 0 && /Failed RTM_NEWADDR|Operation not permitted/.test(result.stderr || ''));
-}
 
 function createRuntime(root, persistence, ownerAuth, recordFixtureExecution = null) {
   const agentDataRoot = path.join(path.dirname(root), path.basename(root) + '.orient-agent-data');
@@ -171,10 +159,7 @@ async function checkOwnerResume(t, { freshOwnerSession, realSandbox = !freshOwne
         : "const test = require('node:test'); const assert = require('node:assert/strict'); test('smoke', () => assert.equal(1, 1));\n");
     fs.writeFileSync(packagePath, originalPackage);
 
-    if (!freshOwnerSession && !await sandboxAvailable(root)) {
-      t.skip('host cannot create the OS sandbox network namespace; high-risk execution must fail closed');
-      return;
-    }
+    if (realSandbox && await skipIfOsSandboxUnavailable(t)) return false;
 
     const persistenceRoot = path.join(root, '.orient-state');
     let persistence = new JsonPersistence({ rootDir: persistenceRoot });
@@ -373,7 +358,7 @@ async function checkOwnerResume(t, { freshOwnerSession, realSandbox = !freshOwne
         rollback: step.result.rollback.rolledBack, committedReceiptCount: 0,
         pendingIntentCount: 1, lockRetained: true, replayed: false, fixtureBytesUnchangedAfterReplay: true
       }));
-      return;
+      return true;
     }
     if (rollbackEvidence) {
       assert.equal(resume.status, 409, resumeBody);
@@ -463,13 +448,17 @@ async function checkOwnerResume(t, { freshOwnerSession, realSandbox = !freshOwne
       assert.ok(!events.some(event => event.type === 'execution.step.completed' && event.data?.tool === 'project.execute_change'));
       assert.ok(eventTypes.includes('goal.failed') && eventTypes.includes('execution.failed'));
       assert.ok(!eventTypes.includes('goal.completed') && !eventTypes.includes('execution.completed'));
-      return;
+      return true;
     }
     assert.equal(resume.status, 200, resumeBody);
     assert.equal(resumed.resumed, true);
     assert.equal(resumed.execution.status, 'completed');
     if (!realSandbox) assert.equal(executions, 1);
-    else assert.equal(JSON.parse(fs.readFileSync(packagePath, 'utf8')).scripts.test, 'node --test');
+    else {
+      const pkg = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
+      assert.ok(pkg.scripts, 'package.json must contain a scripts field after the workspace write');
+      assert.equal(pkg.scripts.test, 'node --test');
+    }
     const sandboxReceipts = freshOwnerSession && realSandbox ? receiptFiles() : null;
     if (sandboxReceipts) assert.equal(sandboxReceipts.length, 1, 'the verified workspace write must produce one receipt');
 
@@ -496,8 +485,11 @@ async function checkOwnerResume(t, { freshOwnerSession, realSandbox = !freshOwne
     if (!realSandbox) assert.equal(executions, 1, 'repeating resume must not re-execute the operation');
     if (sandboxReceipts) {
       assert.deepEqual(receiptFiles(), sandboxReceipts, 'repeating resume must not create another operation receipt');
-      assert.equal(JSON.parse(fs.readFileSync(packagePath, 'utf8')).scripts.test, 'node --test');
+      const pkg = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
+      assert.ok(pkg.scripts, 'package.json must contain a scripts field after the workspace write');
+      assert.equal(pkg.scripts.test, 'node --test');
     }
+    return true;
   } finally {
     await stopServer(server);
     if (runtime) await runtime.shutdown({ cancelQueued: false });
@@ -532,7 +524,7 @@ test('injected rollback failure remains unknown with intent and lock retained, w
     throw Object.assign(new Error('synthetic rollback fault'), { code: 'WORKSPACE_ROLLBACK_CONFLICT' });
   };
   try {
-    await checkOwnerResume(t, { freshOwnerSession: true, realSandbox: true, rollbackFailureEvidence: true });
+    if (!await checkOwnerResume(t, { freshOwnerSession: true, realSandbox: true, rollbackFailureEvidence: true })) return;
     assert.equal(injected, 1);
   } finally {
     ProjectModifier.prototype.rollback = original;

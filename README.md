@@ -42,9 +42,14 @@ ORIENT is being built to turn a person's intent into controlled, observable work
 
 ### See ORIENT
 
-- [Public project website](https://orient-os.github.io/Orient/) · [Arabic website](https://orient-os.github.io/Orient/ar/) — static pages presenting recorded local execution evidence; the homepage does not submit tasks, host a Runtime, or start one.
-- [Watch the recorded audit (WebM)](https://orient-os.github.io/Orient/assets/workbench-recording.webm) · [MP4 alternative](https://orient-os.github.io/Orient/assets/workbench-recording.mp4) · [Recording provenance](website-public/review/README.md) — the same continuous, 15.92-second local Workbench recording, captured on [source revision `dc9fe2046941da5e78a411ea47d0f4525acd69b7`](https://github.com/Orient-os/Orient/commit/dc9fe2046941da5e78a411ea47d0f4525acd69b7).
+- [Public project website](https://orient-os.github.io/Orient/) · [Arabic website](https://orient-os.github.io/Orient/ar/) — static pages presenting recorded personal-assistant and owner task evidence; the homepage does not submit tasks, host a Runtime, or start one.
+- [Watch the recorded personal assistant (WebM)](website-public/assets/personal-recording.webm) · [MP4 alternative](website-public/assets/personal-recording.mp4) — actual feature-gated local ordinary-user registration, private note search and durable dated checklist on [source revision `124ffb14eff30964345474c0d7b23563c23daa15`](https://github.com/Orient-os/Orient/commit/124ffb14eff30964345474c0d7b23563c23daa15).
+- [Watch the historical recorded audit (WebM)](https://orient-os.github.io/Orient/assets/workbench-recording.webm) · [MP4 alternative](https://orient-os.github.io/Orient/assets/workbench-recording.mp4) · [Recording provenance](website-public/review/README.md) — the same continuous, 15.92-second local Workbench recording, captured on [source revision `dc9fe2046941da5e78a411ea47d0f4525acd69b7`](https://github.com/Orient-os/Orient/commit/dc9fe2046941da5e78a411ea47d0f4525acd69b7).
 - [Capability and evidence matrix](docs/CAPABILITY_MATRIX.md) · [Product contract](docs/product/ORIENT-PRODUCT-CONTRACT.md) — current boundaries and the intended product.
+
+[![ORIENT local personal assistant, recorded exact note excerpt](website-public/assets/personal-assistant.webp)](https://orient-os.github.io/Orient/#recorded-personal)
+
+The ordinary-user personal assistant is an experimental local feature. The recording registers a fictional account, saves a synthetic note, finds an exact quoted line and opens its source, then saves a dated checklist, marks one of three items complete, and verifies it after page reload. This is deterministic local formatting/search and persistence, not general model inference, a governed owner execution receipt, physical device sync, or cloud synchronization. Enable both `ORIENT_ANSWER_ONLY_ENABLED=1` and `ORIENT_PERSONAL_UI_ENABLED=1` on Linux with JSON or SQLite.
 
 [![ORIENT local Workbench, recorded completed read-only audit](website-public/assets/workbench-audit.webp)](https://orient-os.github.io/Orient/#recorded-demo)
 
@@ -57,7 +62,7 @@ The actual authenticated local Workbench submitted a read-only project audit wit
 | Runtime and task lifecycle | Canonical request path, plan validation, capability authorization, task status, approvals, events, and covered cancellation and restart/recovery scenarios where the selected adapter supports the required guarantees. [Architecture](docs/architecture/) |
 | Workspace and memory | Registered, bounded repository-root read/list/search and governed project tools; local memory persistence and scoped tests. Not arbitrary device filesystem access or web search. [Capability matrix](docs/CAPABILITY_MATRIX.md) |
 | Persistence and action evidence | JSON, SQLite and PostgreSQL adapters with capability-specific guarantees; action audit metadata, hash-chain verification with externally retained checkpoints and selected recovery tests. [Audit guide](docs/security/AGENT-ACTION-AUDIT.md) |
-| Ordinary-user chat | Authenticated, caller-scoped task summaries on JSON/SQLite; separately gated Linux JSON/SQLite conversation storage and deterministic admission/own receipt lookup. Real answer-only model inference remains unavailable. [2C-01C-1 contract](docs/product/USER-CHAT-2C-01C.md) |
+| Ordinary-user chat | Authenticated, caller-scoped task summaries on JSON/SQLite; separately gated Linux JSON/SQLite conversation storage and deterministic admission/own receipt lookup. The feature-gated local `/assistant` adds ordinary-user registration, private text files, exact line excerpts, dated checklists and deterministic formatting tools; task summaries remain read-only for ordinary users. Real answer-only model inference remains unavailable. [2C-01C-1 contract](docs/product/USER-CHAT-2C-01C.md) |
 | Local data portability | Native Linux owner-data archive export/restore for JSON and same-engine SQLite, four allowlisted logical payloads only. Not ordinary-user conversation recovery, identity migration, full-device backup or Windows support. [Export guide](docs/runbooks/USER-DATA-EXPORT-V1.md) |
 | Interfaces | Loopback web application, authenticated CLI, Kotlin/Compose Android companion. Native desktop packaging and physical-device acceptance remain open. [Android companion](#android-companion) |
 
@@ -110,6 +115,7 @@ try { npm start } finally { Remove-Item Env:ORIENT_OWNER_BOOTSTRAP_PASSWORD -Err
 Open these addresses in the same browser:
 
 - Local app landing page: http://127.0.0.1:8080/
+- Ordinary-user personal assistant (Linux JSON/SQLite with both flags enabled): http://127.0.0.1:8080/assistant
 - Owner sign-in: http://127.0.0.1:8080/auth?mode=owner
 - Owner console: http://127.0.0.1:8080/owner
 - Dashboard: http://127.0.0.1:8080/dashboard
@@ -118,6 +124,8 @@ Open these addresses in the same browser:
 - Memory: http://127.0.0.1:8080/memory
 
 Use the configured owner email in the owner sign-in form; when a new installation has no configured email, the default is owner@example.com. Complete the mandatory first-run password rotation before using owner Runtime operations. Changing the bootstrap environment variable does not rotate an existing account. The owner password is not generated or logged automatically.
+
+To enable the experimental ordinary-user personal assistant on Linux, set both `ORIENT_ANSWER_ONLY_ENABLED=1` and `ORIENT_PERSONAL_UI_ENABLED=1` before starting the canonical app with `ORIENT_PERSISTENCE=json` (or `sqlite`) and open `/assistant`. It uses a separate local username/password (minimum 15 characters), not owner credentials. The assistant provides deterministic local note search and planning tools without activating a general model; owner-only task execution remains in the authenticated Workbench.
 
 For isolated website-only testing, **npm run start:website-standalone** starts **server.js** without the canonical Runtime task routes. It is not the integrated application; use it only for local development and keep its separate ORIENT_HOST listener on loopback.
 
@@ -136,6 +144,7 @@ Common configuration variables read by the current code include:
 | ORIENT_DATABASE_POOL_MAX | PostgreSQL pool maximum | 10 |
 | ORIENT_MODEL_PROVIDER | Optional local model provider selection | none (no Ollama registration by default) |
 | ORIENT_ANSWER_ONLY_ENABLED | Experimental ordinary-user answer-only storage/admission | 0; Linux JSON/SQLite only when enabled; does not activate model inference |
+| ORIENT_PERSONAL_UI_ENABLED | Experimental local personal assistant UI | Off unless set to 1; requires `ORIENT_ANSWER_ONLY_ENABLED=1` on Linux JSON/SQLite |
 | ORIENT_OLLAMA_BASE_URL | Local Ollama endpoint | http://127.0.0.1:11434 |
 | ORIENT_OLLAMA_MODEL | Ollama model name | llama3.2:3b |
 | ORIENT_OLLAMA_TIMEOUT_MS | Ollama request timeout | 60000 |
@@ -165,7 +174,7 @@ This is a conceptual map, not a guarantee that every capability implements every
 
 ## Web application
 
-The public landing page is published at [https://orient-os.github.io/Orient/](https://orient-os.github.io/Orient/) through GitHub Pages. Its homepage shows a prerecorded read-only local audit, with the same recording served in VP9/WebM (preferred) and H.264/MP4 (fallback). There is no simulated task input or approval flow, and no hosted Runtime. The separate Connect page provides the existing explicit local pairing flow subject to its exact-origin and browser requirements.
+The public landing page is published at [https://orient-os.github.io/Orient/](https://orient-os.github.io/Orient/) through GitHub Pages. Its homepage shows a recorded ordinary-user deterministic personal assistant workflow and a separate historical read-only owner audit. Both recordings are served in VP9/WebM (preferred) and H.264/MP4 (fallback). There is no simulated task input or approval flow, and no hosted Runtime. The separate Connect page provides the existing explicit local pairing flow subject to its exact-origin and browser requirements.
 
 The Runtime-backed web application is a separate local service. Start it on the user's device with the Quick start instructions above; its default listener is **127.0.0.1:8080**.
 
@@ -175,6 +184,7 @@ Phase A browser pairing requires a project-owned HTTPS domain and an already-run
 |---|---|---|
 | / | Local app landing page served from `website/index.html` | Public entry point on the local service |
 | /auth | Sign-in and account registration | Public entry point on the local service |
+| /assistant | Experimental personal assistant, own text files, exact local search, dated checklists | Ordinary local account; both personal/answer-only flags enabled on Linux JSON/SQLite |
 | /account | Account and required first-run password-change flow | Authenticated account flow |
 | /owner | Owner console, owner metrics, action audit, provider settings and approvals | Owner session and first-run password rotation |
 | /chat | Owner chat interface backed by the Runtime | Owner session and first-run password rotation |

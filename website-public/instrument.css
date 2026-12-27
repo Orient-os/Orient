@@ -70,6 +70,7 @@ button:not(.primary):hover,.secondary:hover { background:#ecf2e7; }
 .recording-copy { display:flex; flex-direction:column; align-items:start; justify-content:center; gap:.88rem; padding:clamp(1.35rem,3vw,2.6rem); }
 .eyebrow { font-size:.875rem; font-weight:600; letter-spacing:.095em; color:var(--dim); }
 .recording .eyebrow,.recording p { color:#e0e9dd; }
+#personal-revision a { color:white; }
 .recording h2,.section h2 { font-size:clamp(1.95rem,4.2vw,3.8rem); line-height:1.05; letter-spacing:-.047em; }
 :lang(ar) .recording h2,:lang(ar) .section h2 { line-height:1.26; letter-spacing:normal; }
 .recording figure { background:var(--accent); padding:clamp(.85rem,3vw,2.35rem); display:grid; place-items:center; min-inline-size:0; }

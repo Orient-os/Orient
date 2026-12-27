@@ -140,3 +140,70 @@ node --test test/browser/public-site.browser.test.js
   تحقق FFprobe من 398 إطارًا و25 إطارًا/ثانية و1600×1300 و15.920 ثانية
   دون مسار صوتي؛ نجح فك الترميز الكامل. لا يتغير دليل المهمة أو بصمة
   MP4 أو صورة Workbench أعلاه.
+
+## Personal assistant demo — 26 December 2026
+
+Separate, real local ordinary-user recording from source revision
+[`124ffb14eff30964345474c0d7b23563c23daa15`](https://github.com/Orient-os/Orient/commit/124ffb14eff30964345474c0d7b23563c23daa15)
+(tree `a87a1163aabcbf975ec78307929912a34b8b44d0`), completed
+2026-12-26 11:28:13 UTC. This is not the historical owner audit described
+above; no owner task ID, execution event or receipt is assigned to the
+personal workflow.
+
+- Clean disposable checkout, Node 24.24.0, Chromium 158.0.8127.0,
+  JSON persistence, canonical loopback Runtime, model provider `none`,
+  `ORIENT_ANSWER_ONLY_ENABLED=1`, `ORIENT_PERSONAL_UI_ENABLED=1`.
+  The feature is Linux JSON/SQLite only; this recording exercises JSON.
+- Real `/assistant` UI registered a fictional local ordinary account
+  with a random disposable password (masked by the UI); saved a fictional
+  workshop note, found the exact quoted source line, opened the source,
+  saved a dated three-item checklist, marked one item complete, and
+  showed the same completion after page reload. Registration HTTP 201;
+  actual subsequent local workspace requests returned success. No mocked
+  responses, external model, cloud sync, physical-device acceptance,
+  arbitrary filesystem access or execution of owner-only tasks.
+- Native Playwright continuous capture, 1440×900, 25fps, 620 frames,
+  24.800 seconds, no audio, compositing or cuts. Original VP8 recording
+  SHA-256 `87737141674cf4275e8754a7a78d000fa7826897cc2c53c60a3bb250f34bde7b`.
+  Direct FFmpeg conversion to VP9 Profile 0 and H.264 High; both fully decode,
+  same dimensions/duration.
+- [WebM/VP9](../assets/personal-recording.webm), SHA-256
+  `3fa4db1a2451fb1c5b84b64fdea33f90f111dd126916ff8232a275ab53dea6b9`;
+  [MP4 fallback](../assets/personal-recording.mp4), SHA-256
+  `4fb5229f1b6845ced5e50cd9906bafd6dc0ee70bc4b0c462366c654b870e4a3c`;
+  [actual excerpt still](../assets/personal-assistant.webp), SHA-256
+  `2c38b2ca4ab2472b1d52af94527c2515905c7dcbb480a08f0f57cfd82c73ce95`.
+- Browser non-loopback request attempts = 0; page errors = 0; actual
+  Runtime graceful exit = 0. No tracked application source changed by
+  capture. Only synthetic, non-sensitive content appears in the footage.
+  The public website plays recordings and never submits these actions.
+- Existing personal assistant/workspace/crash/continuity/task-admission
+  tests on the exact recorded revision: **50/50**, no failures or skips,
+  exit 0. These tests are separate from the recorded task.
+
+### حدود الدليل الجديد
+
+- التسجيل للمساعد المحلي التجريبي على نسخة المصدر المذكورة، بحساب
+  عادي وبيانات خيالية. سجلنا حفظ ملاحظة والبحث عن اقتباس دقيق وفتح
+  مصدره، وقائمة مؤرخة وحالة إنجاز محفوظة بعد إعادة التحميل.
+- يتطلب المسار المحلي `/assistant` الخيارين
+  `ORIENT_ANSWER_ONLY_ENABLED=1` و`ORIENT_PERSONAL_UI_ENABLED=1`
+  على Linux مع JSON أو SQLite؛ التسجيل استخدم JSON. لا يمثل تشغيلًا
+  لنموذج استدلال، ولا مزامنة سحابية أو جهازًا فعليًا آخر، ولا تنفيذًا
+  لمهمة المالك. يظل تسجيل فحص المشروع التاريخي منفصلًا بمصدره وأدلته.
+
+### Current public artifact verification
+
+The public update preserves the earlier audit unchanged, makes the personal
+recording primary, and keeps separate uniquely labelled dialogs and evidence.
+New acceptance assertions failed on the old site (5 pass, 7 fail, exit 1),
+then passed on the updated site (12/12, no failures or skips, exit 0).
+An additional visual regression asserted at least 4.5:1 source-revision link
+contrast; it failed in both languages with 1.57:1 before the CSS correction.
+The final same browser suite passed again. The artifact built with the
+canonical GitHub Pages URL also passed 12/12. Checks cover both recordings'
+asset hashes, static GET-only homepage requests, no media preloading,
+keyboard open/Escape/close and focus return, codec selection and resource
+cleanup, direct links without JavaScript, and 390/1440px layouts across all
+22 localized documents. No public Runtime or deployment was exercised.
+The documentation/authentication guard suite passed 30/30, no skips.

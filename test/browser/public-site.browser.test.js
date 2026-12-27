@@ -12,7 +12,7 @@ const { build } = require('../../website-public/build.cjs');
 
 const pages = ['', 'product/', 'approvals/', 'privacy/', 'android/', 'install/', 'connect/', 'about/', 'terms/', 'reports/', 'contact/'];
 const routes = [...pages, ...pages.map(route => 'ar/' + route)];
-const canonicalBase = new URL(process.env.ORIENT_SITE_URL || 'https://orient-os.is-a.dev/');
+const canonicalBase = new URL(process.env.ORIENT_SITE_URL || 'https://orient-os.github.io/Orient/');
 if (!canonicalBase.pathname.endsWith('/')) canonicalBase.pathname += '/';
 const canonicalRoot = canonicalBase.href;
 const prefix = '/Orient/';

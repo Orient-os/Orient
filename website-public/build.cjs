@@ -5,7 +5,7 @@ const path = require('node:path');
 const { content, repository, installCommands } = require('./content.cjs');
 const { renderHome } = require('./home.cjs');
 
-const defaultSiteUrl = 'https://orient-os.is-a.dev/';
+const defaultSiteUrl = 'https://orient-os.github.io/Orient/';
 const pages = ['home', 'product', 'approvals', 'privacy', 'android', 'install', 'connect', 'about', 'terms', 'reports', 'contact'];
 const assets = [
   'orient-logo.svg', 'social.png', 'workbench-audit.webp', 'workbench-recording.mp4', 'workbench-recording.webm',

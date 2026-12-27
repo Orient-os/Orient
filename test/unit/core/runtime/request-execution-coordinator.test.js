@@ -138,6 +138,100 @@ test('reconciles a terminal durable execution instead of replaying an active che
 });
 
 
+test('matching terminal checkpoint retains full snapshot and reports no reconciliation on repeated resume', async () => {
+  for (const status of ['completed', 'failed', 'cancelled']) {
+    const identity = {
+      executionId: 'execution-terminal', requestId: 'request-terminal', goalId: 'goal-terminal',
+      parentExecutionId: null, tenantId: 'tenant-a', userId: 'user-a',
+      workspaceId: 'workspace-a', executionVersion: 1
+    };
+    const summary = { ...identity, input: 'already settled', status };
+    const original = {
+      checkpointId: 'checkpoint-terminal', sequence: 7,
+      snapshot: { ...summary, goal: { id: identity.goalId, input: summary.input, executionId: identity.executionId, status }, events: [] }
+    };
+    let checkpoint = structuredClone(original);
+    let saves = 0;
+    let attempts = 0;
+    const coordinator = new RequestExecutionCoordinator({
+      agentOrchestrator: {},
+      agentExecutionCoordinator: { run: async () => { attempts += 1; throw new Error('must not execute'); } },
+      recoveryCoordinator: {},
+      persistence: {
+        executions: { findById: async () => structuredClone(summary) },
+        checkpoints: {
+          findLatest: async () => structuredClone(checkpoint),
+          save: async (snapshot) => { saves++; checkpoint = { snapshot, sequence: checkpoint.sequence + 1 }; }
+        }
+      },
+      persistenceCoordinator: {},
+      quotaService: { assertTenant: () => {}, assertInputSize: () => {} },
+      quotaPolicy: { toJSON: () => ({}) },
+      tenantId: identity.tenantId, userId: identity.userId, workspaceId: identity.workspaceId,
+      maxInputChars: 1000
+    });
+    for (let i = 0; i < 2; i++) {
+      const result = await coordinator.resume(identity.executionId);
+      assert.equal(result.resumed, false, status);
+      assert.equal(result.reason, 'execution_already_terminal', status);
+      assert.equal(result.execution.status, status);
+      assert.equal(result.reconciled, false, status);
+      assert.equal(saves, 0, status + ' must retain checkpoint');
+      assert.equal(attempts, 0, status + ' must not replay');
+      assert.deepEqual(checkpoint, original);
+      assert.equal(checkpoint.snapshot.goal.status, status);
+    }
+  }
+});
+
+test('terminal checkpoint status or identity mismatch still reconciles the durable record without replay', async () => {
+  for (const variant of ['status', 'identity', 'no-save']) {
+    const identity = {
+      executionId: 'execution-terminal', requestId: 'request-terminal', goalId: 'goal-terminal',
+      parentExecutionId: null, tenantId: 'tenant-a', userId: 'user-a',
+      workspaceId: 'workspace-a', executionVersion: 1
+    };
+    const summary = { ...identity, input: 'already settled', status: 'failed' };
+    const checkpointStatus = variant === 'status' ? 'completed' : variant === 'no-save' ? 'running' : 'failed';
+    const goalId = variant === 'identity' ? 'old-goal' : identity.goalId;
+    const snapshot = {
+      ...summary, status: checkpointStatus, goalId,
+      goal: { id: goalId, input: summary.input, executionId: identity.executionId, status: checkpointStatus }
+    };
+    let saves = 0;
+    let attempts = 0;
+    const coordinator = new RequestExecutionCoordinator({
+      agentOrchestrator: {},
+      agentExecutionCoordinator: { run: async () => { attempts++; throw new Error('must not execute'); } },
+      recoveryCoordinator: {},
+      persistence: {
+        executions: { findById: async () => structuredClone(summary) },
+        checkpoints: {
+          findLatest: async () => ({ snapshot }),
+          ...(variant === 'no-save' ? {} : {
+            save: async (stored, options) => {
+              saves++;
+              assert.deepEqual(stored, summary);
+              assert.equal(options.reason, 'recovery_reconciled_terminal');
+            }
+          })
+        }
+      },
+      persistenceCoordinator: {},
+      quotaService: { assertTenant: () => {}, assertInputSize: () => {} },
+      quotaPolicy: { toJSON: () => ({}) },
+      tenantId: identity.tenantId, userId: identity.userId, workspaceId: identity.workspaceId,
+      maxInputChars: 1000
+    });
+    const result = await coordinator.resume(identity.executionId);
+    assert.equal(result.reason, 'execution_already_terminal');
+    assert.equal(result.resumed, false);
+    assert.equal(result.reconciled, variant !== 'no-save', variant);
+    assert.equal(saves, variant === 'no-save' ? 0 : 1, variant);
+    assert.equal(attempts, 0, variant);
+  }
+});
+
 test('forwards request-local approval collection to execution without corrupting it', async () => {
   let received = null;
   const coordinator = new RequestExecutionCoordinator({

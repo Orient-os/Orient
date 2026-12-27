@@ -539,17 +539,27 @@ class RequestExecutionCoordinator {
     }
 
     if (durableExecution && ['completed', 'failed', 'cancelled'].includes(durableExecution.status)) {
-      if (typeof this.persistence.checkpoints.save === 'function') {
+      // A matching terminal checkpoint is already authoritative for the
+      // full snapshot. Rewriting it with a summary would discard its goal
+      // and other state. Keep crash reconciliation for mismatched records.
+      const matchesTerminalCheckpoint = context.isTerminal() &&
+        context.status === durableExecution.status &&
+        Object.entries(context.identity()).every(([field, value]) =>
+          (durableExecution[field] ?? (field === 'executionVersion' ? 1 : null)) === value
+        );
+      let reconciled = false;
+      if (!matchesTerminalCheckpoint && typeof this.persistence.checkpoints.save === 'function') {
         await this.persistence.checkpoints.save(
           durableExecution,
           { reason: 'recovery_reconciled_terminal', tenantId: this.tenantId, ...(persistencePrincipal ? { persistencePrincipal } : {}) }
         );
+        reconciled = true;
       }
 
       return {
         resumed: false,
         reason: 'execution_already_terminal',
-        reconciled: true,
+        reconciled,
         execution: durableExecution
       };
     }

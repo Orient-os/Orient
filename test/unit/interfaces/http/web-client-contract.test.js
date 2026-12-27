@@ -67,7 +67,18 @@ test('owner console keeps password/session handling out of browser storage', () 
   assert.match(ownerConsole, /name="password"|id="password"/);
   assert.match(ownerScript, /credentials:\s*'same-origin'/);
   assert.match(ownerScript, /X-ORIENT-CSRF/);
-  assert.doesNotMatch(ownerScript, /localStorage|sessionStorage/);
+  // Only the approved non-credential approval/execution identity lock may use session storage.
+  const identityStorageCalls = [
+    'sessionStorage.getItem(unconfirmedStorage)',
+    'sessionStorage.setItem(unconfirmedStorage, JSON.stringify([...unconfirmedApprovals]))'
+  ];
+  assert.match(ownerScript, /const unconfirmedStorage = 'orient\.approvals\.unconfirmed\.v1'/);
+  let remaining = ownerScript;
+  for (const call of identityStorageCalls) {
+    assert.equal(remaining.split(call).length, 2, 'only one audited identity storage call is allowed');
+    remaining = remaining.replace(call, '');
+  }
+  assert.doesNotMatch(remaining, /localStorage|sessionStorage/);
   assert.match(server, /HttpOnly; SameSite=Strict/);
   assert.match(server, /OWNER_CSRF_REJECTED/);
 });

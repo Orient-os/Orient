@@ -152,16 +152,25 @@ test('high-risk verification failure rolls back after a real approval and cannot
   const runtime = createRuntime(root, { projectPolicy: { allowCommands: true, allowedCommands: ['node'] } });
   const { challenge, approval } = await approveChallenge(runtime);
 
-  const resumed = await runtime.resume(challenge.executionId, { approval }, null, testExecutionOptions(runtime).persistencePrincipal);
-
-  assert.equal(resumed.resumed, true);
-  assert.equal(resumed.result.status, 'failed');
-  assert.equal(resumed.result.rollback.rolledBack, true);
+  const persistencePrincipal = testExecutionOptions(runtime).persistencePrincipal;
+  await assert.rejects(
+    runtime.resume(challenge.executionId, { approval }, null, persistencePrincipal),
+    error => error.code === 'PROJECT_EXECUTION_ROLLED_BACK' &&
+      error.projectOutcome?.kind === 'rolled_back' && /^[a-f0-9]{64}$/.test(error.projectOutcome.receiptRef)
+  );
+  const execution = await runtime.persistence.executions.findById(challenge.executionId, { tenantId: challenge.tenantId, persistencePrincipal });
+  assert.equal(execution.status, 'failed');
+  const step = execution.steps.find(item => item.tool === 'project.execute_change');
+  assert.equal(step.status, 'failed');
+  assert.equal(step.result.status, 'failed');
+  assert.equal(step.result.rollback.rolledBack, true);
   assert.equal(fs.readFileSync(manifestPath, 'utf8'), original);
 
-  const replay = await runtime.resume(challenge.executionId, { approval }, null, testExecutionOptions(runtime).persistencePrincipal);
+  const replay = await runtime.resume(challenge.executionId, { approval }, null, persistencePrincipal);
   assert.equal(replay.resumed, false);
   assert.equal(replay.reason, 'execution_already_terminal');
+  assert.equal(replay.execution.status, 'failed');
+  assert.deepEqual(replay.execution.metadata.projectOutcome, execution.metadata.projectOutcome);
 
   runtime.shutdown({ cancelQueued: false });
   fs.rmSync(root, { recursive: true, force: true });

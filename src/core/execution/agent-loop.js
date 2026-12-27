@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const { performance } = require('perf_hooks');
 
 const AppError = require('../errors/AppError');
+const { PROJECT_TOOL, projectOutcome, withProjectOutcome, projectOutcomeError, isReceiptAmbiguity } = require('./project-outcome');
 
 const EvaluationEngine =
   require('../agent/evaluation/evaluation-engine');
@@ -161,12 +162,13 @@ class AgentLoop {
     let lastResult = null;
     let lastEvaluation = null;
 
-    this.restoreLoopState({
+    await this.restoreLoopState({
       steps,
       context,
       completedSteps,
       stepResults,
-      planRevision
+      planRevision,
+      tenantId: runtimeContext.tenantId || context.tenantId || 'local'
     });
 
     if (stepResults.length > 0) {
@@ -689,6 +691,14 @@ class AgentLoop {
             }
           );
 
+          if (step.tool === PROJECT_TOOL) {
+            const outcome = projectOutcome(existing.result, { tenantId: operationTenantId, operationId });
+            if (outcome.kind !== 'verified') {
+              throw this.recordProjectFailure(context, stepNumber, planRevision, existing.result, outcome);
+            }
+            context.metadata.projectOutcome = outcome;
+          }
+
           context.completeStep({
             step: stepNumber,
             tool: step.tool,
@@ -815,12 +825,17 @@ class AgentLoop {
               operationId,
               reason: reconciliation.reason || 'external_state_conflict'
             });
-
+            if (step.tool === PROJECT_TOOL) {
+              throw this.recordProjectFailure(context, stepNumber, planRevision, null, { kind: 'unknown' }, error);
+            }
             throw error;
           }
 
           if (reconciliation?.status === 'completed') {
-            const reconciledResult = reconciliation.result;
+            const reconciledOutcome = step.tool === PROJECT_TOOL
+              ? projectOutcome(reconciliation.result, { tenantId: operationTenantId, operationId }) : null;
+            const reconciledResult = reconciledOutcome
+              ? withProjectOutcome(reconciliation.result, reconciledOutcome) : reconciliation.result;
             await this.idempotencyStore.complete(
               idempotency.key,
               reconciledResult,
@@ -835,6 +850,10 @@ class AgentLoop {
               outcome: 'completed'
             });
 
+            if (reconciledOutcome && reconciledOutcome.kind !== 'verified') {
+              throw this.recordProjectFailure(context, stepNumber, planRevision, reconciledResult, reconciledOutcome);
+            }
+            if (reconciledOutcome) context.metadata.projectOutcome = reconciledOutcome;
             context.completeStep({
               step: stepNumber,
               tool: step.tool,
@@ -890,7 +909,9 @@ class AgentLoop {
             operationId,
             status: existing.status
           });
-
+          if (step.tool === PROJECT_TOOL) {
+            throw this.recordProjectFailure(context, stepNumber, planRevision, null, { kind: 'unknown' }, error);
+          }
           throw error;
         }
 
@@ -939,8 +960,9 @@ class AgentLoop {
       let idempotencyCompleted = false;
 
       try {
-        const execution =
-          await this.retryExecutor.execute({
+        let execution;
+        try {
+          execution = await this.retryExecutor.execute({
             tool: toolDefinition,
             step: stepNumber,
             context,
@@ -951,9 +973,16 @@ class AgentLoop {
                 injectedContext
               )
           });
+        } catch (toolError) {
+          if (step.tool !== PROJECT_TOOL || !isReceiptAmbiguity(toolError)) throw toolError;
+          // A thrown mutation outcome is not proof of either verification or rollback.
+          // Retain the terminal reservation as unknown, without exposing raw tool errors.
+          execution = { result: withProjectOutcome(null, { kind: 'unknown' }) };
+        }
 
-        const result =
-          execution.result;
+        const outcome = step.tool === PROJECT_TOOL
+          ? projectOutcome(execution.result, { tenantId: operationTenantId, operationId }) : null;
+        const result = outcome ? withProjectOutcome(execution.result, outcome) : execution.result;
 
         await this.idempotencyStore.complete(
           idempotency.key,
@@ -970,6 +999,15 @@ class AgentLoop {
             key: idempotency.key
           }
         );
+
+        if (outcome && outcome.kind !== 'verified') {
+          const error = this.recordProjectFailure(context, stepNumber, planRevision, result, outcome);
+          if (typeof runtimeContext.onCheckpoint === 'function') {
+            await runtimeContext.onCheckpoint({ step: stepNumber, planRevision, reason: 'step_failed' });
+          }
+          throw error;
+        }
+        if (outcome) context.metadata.projectOutcome = outcome;
 
         context.completeStep({
           step: stepNumber,
@@ -1165,12 +1203,13 @@ class AgentLoop {
     );
   }
 
-  restoreLoopState({
+  async restoreLoopState({
     steps,
     context,
     completedSteps,
     stepResults,
-    planRevision = 1
+    planRevision = 1,
+    tenantId = context.tenantId || 'local'
   }) {
     if (!context || !Array.isArray(context.steps)) {
       return;
@@ -1220,6 +1259,20 @@ class AgentLoop {
         );
       }
 
+      if (currentStep.tool === PROJECT_TOOL) {
+        const identity = { tenantId, operationId: persistedStep.operationId };
+        let outcome = projectOutcome(persistedStep.result, identity);
+        if (outcome.kind === 'verified') {
+          const durable = await this.idempotencyStore.get(identity.operationId, tenantId);
+          const durableOutcome = projectOutcome(durable?.result, identity);
+          if (!durable || durable.status !== 'completed' || durableOutcome.kind !== 'verified' ||
+              durableOutcome.receiptRef !== outcome.receiptRef) outcome = { kind: 'unknown' };
+        }
+        if (outcome.kind !== 'verified') {
+          throw this.recordProjectFailure(context, stepNumber, planRevision, persistedStep.result, outcome);
+        }
+        context.metadata.projectOutcome = outcome;
+      }
       completedSteps.add(stepNumber);
 
       stepResults.push({
@@ -1528,6 +1581,29 @@ class AgentLoop {
     }
 
     return [];
+  }
+
+  recordProjectFailure(context, stepNumber, planRevision, result, outcome, internalError = null) {
+    const error = internalError || projectOutcomeError(outcome, context.executionId);
+    if (internalError) {
+      error.projectOutcome = outcome;
+      error.executionId = context.executionId;
+    }
+    const classified = withProjectOutcome(result, outcome);
+    context.metadata.projectOutcome = outcome;
+    context.failStep({ step: stepNumber, tool: PROJECT_TOOL, error, planRevision });
+    const stepState = context.steps.find(item => item.step === stepNumber && Number(item.planRevision || 1) === planRevision);
+    stepState.result = classified;
+    context.result = classified;
+    context.addObservation({
+      step: stepNumber, tool: PROJECT_TOOL, success: false,
+      result: classified, error: { code: error.code, message: error.message }
+    });
+    context.record('evaluation.completed', {
+      ...this.evaluate({ plan: context.plan, step: { tool: PROJECT_TOOL }, result: classified, stepNumber }),
+      step: stepNumber, tool: PROJECT_TOOL
+    });
+    return error;
   }
 
   evaluate({

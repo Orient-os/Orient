@@ -126,6 +126,10 @@ class AgentExecutionCoordinator {
         throw Object.assign(new Error('Execution cancellation requested'), { code: 'EXECUTION_CANCELLATION_REQUESTED' });
       }
 
+      if (loopResult?.status === 'failed' && context.metadata?.projectOutcome &&
+          context.metadata.projectOutcome.kind !== 'verified') {
+        throw require('../execution/project-outcome').projectOutcomeError(context.metadata.projectOutcome, context.executionId);
+      }
       context.transitionAgentTo('observing');
       context.record('observations.collected', { count: context.observations.length, planRevision: currentRevision });
       context.transitionAgentTo('evaluating');

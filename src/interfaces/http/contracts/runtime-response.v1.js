@@ -1,5 +1,7 @@
 'use strict';
 
+const { sanitizeProjectOutcome } = require('../../../core/runtime/project-outcome-projection');
+
 const API_VERSION = 'v1';
 const TASK_STATUSES = new Set([
   'created', 'queued', 'pending', 'running', 'paused', 'awaiting_approval',
@@ -19,6 +21,7 @@ function createRuntimeResponseV1({
   taskId,
   status,
   evidenceReferences = [],
+  projectOutcome = null,
   approvalRequired = false
 } = {}) {
   if (typeof taskId !== 'string' || taskId.length < 1 || taskId.length > MAX_ID_CHARS || /[\r\n\0]/.test(taskId)) {
@@ -63,10 +66,11 @@ function createRuntimeResponseV1({
     throw invalid('approvalRequired must be a boolean.');
   }
 
+  const safeProjectOutcome = sanitizeProjectOutcome(projectOutcome, status);
   return Object.freeze({
     apiVersion: API_VERSION,
     assistant: Object.freeze({ text: assistantText, status: resolvedAssistantStatus }),
-    task: Object.freeze({ id: taskId, status }),
+    task: Object.freeze({ id: taskId, status, ...(safeProjectOutcome ? { projectOutcome: Object.freeze(safeProjectOutcome) } : {}) }),
     evidenceReferences: Object.freeze(safeEvidence),
     approvalRequired
   });

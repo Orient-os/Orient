@@ -110,3 +110,4 @@ async function readPair(files, initial, readContext, readDurableReservation) {
 }
 
 module.exports = readProjectEvidence;
+module.exports.bindProjectScope = bind;

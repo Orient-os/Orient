@@ -74,4 +74,4 @@ function createReservationReader({ scope, principal, storeId, readGeneration, cu
   };
 }
 
-module.exports = { createReservationReader };
+module.exports = { createReservationReader, belongsTo, readyEpoch };

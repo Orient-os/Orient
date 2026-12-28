@@ -162,4 +162,4 @@ function report(received, journal) {
     intent: Object.freeze(journal.slot), relation });
 }
 
-module.exports = { inspect, report, agreesWithScope };
+module.exports = { inspect, report, agreesWithScope, uniqueKeys };

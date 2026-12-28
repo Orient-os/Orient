@@ -16,8 +16,10 @@ const unavailable = { kind: 'reader_unavailable' };
 const noIdentity = { kind: 'identity_unavailable' };
 const absent = { state: 'absent' };
 const rejected = reason => ({ state: 'rejected', reason });
-const readable = { state: 'readable' };
-const readResult = (receipt = readable, intent = readable) => ({ kind: 'evidence_read', receipt, intent });
+const present = { state: 'present', version: 1, legacy: false, record: 'verified', count: 2 };
+const pending = { state: 'present', version: 3, legacy: false, record: 'pending', count: 2, metadata: 'unconfirmed' };
+const report = (receipt = present, intent = pending, relation = 'matched') =>
+  ({ kind: 'evidence_report', receipt, intent, relation });
 const save = (file, value) => fs.writeFileSync(file, JSON.stringify(value), { mode: 0o600 });
 const linux = { skip: process.platform !== 'linux' };
 
@@ -95,7 +97,7 @@ function snapshot(dir) {
   });
 }
 
-test('reader exposes only a frozen read summary from real store documents, without touching storage', linux, async t => {
+test('reader exposes only a frozen report from real store documents, without touching storage', linux, async t => {
   const f = fixture(t);
   const before = snapshot(f.directory);
   const keys = [];
@@ -103,7 +105,7 @@ test('reader exposes only a frozen read summary from real store documents, witho
   const result = await f.read({ readDurableReservation: async key => {
     keys.push(key); return f.reservation;
   } });
-  assert.deepEqual(result, readResult());
+  assert.deepEqual(result, report());
   assert.ok([result, result.intent, result.receipt, ...keys].every(Object.isFrozen));
   const key = { tenantId: f.reservation.tenantId, operationId: f.reservation.key };
   assert.deepEqual(keys, [key, key]);
@@ -177,17 +179,75 @@ test('missing or foreign document identity stops both slots even with invalid ev
   }
 });
 
+test('legacy evidence remains descriptive and is never upgraded', linux, async t => {
+  const f = fixture(t);
+  const v2 = { ...f.intent, version: 2, changes: f.intent.changes.map(({ beforeMode, beforeType, ...c }) => c) };
+  save(f.intentFile, v2);
+  const old = { ...pending, legacy: true, version: 2, metadata: 'not_recorded' };
+  assert.deepEqual(await f.read(), report(present, old));
+  save(f.receiptFile, { ...f.receipt, outcome: undefined });
+  const legacy = { ...present, legacy: true, record: 'legacy' };
+  assert.deepEqual(await f.read(), report(legacy, old, 'not_comparable'));
+  save(f.intentFile, { ...f.intent, version: 1, changes: undefined });
+  const before = snapshot(f.directory);
+  assert.deepEqual(await f.read(), report(legacy,
+    { ...old, version: 1, count: 0 }, 'not_comparable'));
+  assert.deepEqual(snapshot(f.directory), before);
+});
+
 test('missing receipt, missing intent, both absent and absent storage are distinct', linux, async t => {
   const f = fixture(t);
   fs.unlinkSync(f.intentFile);
-  assert.deepEqual(await f.read(), readResult(readable, absent));
+  assert.deepEqual(await f.read(), report(present, absent, 'not_comparable'));
   fs.unlinkSync(f.receiptFile);
-  assert.deepEqual(await f.read(), readResult(absent, absent));
+  assert.deepEqual(await f.read(), report(absent, absent, 'not_comparable'));
   save(f.intentFile, f.intent);
-  assert.deepEqual(await f.read(), readResult(absent, readable));
+  assert.deepEqual(await f.read(), report(absent, pending, 'not_comparable'));
   const missing = path.join(f.root, 'missing');
   assert.deepEqual(await f.read({ directory: missing }), unavailable);
   assert.equal(fs.existsSync(missing), false);
+});
+
+test('compare journal order, content and full rollback records without deciding an outcome', linux, async t => {
+  const f = fixture(t);
+  const r = f.receipt;
+  r.result.changeSet.changes.reverse();
+  save(f.receiptFile, r);
+  assert.deepEqual(await f.read(), report(present, pending, 'mismatched'));
+  r.result.changeSet.changes.reverse();
+  r.outcome = 'rolled_back';
+  r.result.status = 'failed';
+  r.result.rollback = { rolledBack: true, restored: f.intent.changes.map(c =>
+    ({ path: c.path, existed: c.beforeExists, contentSha256: c.beforeContentSha256 })) };
+  const rolled = { ...present, record: 'rolled_back' };
+  save(f.receiptFile, r);
+  assert.deepEqual(await f.read(), report(rolled));
+  r.result.rollback.restored[0].contentSha256 = hash('different');
+  save(f.receiptFile, r);
+  assert.deepEqual(await f.read(), report(rolled, pending, 'mismatched'));
+  r.result.rollback.restored.length = 0;
+  save(f.receiptFile, r);
+  assert.deepEqual(await f.read(), report(rejected('schema'), pending, 'not_comparable'));
+});
+
+test('strict decoding, duplicate keys including escaped names, version, schema and integrity', linux, async t => {
+  const f = fixture(t);
+  const json = JSON.stringify(f.intent);
+  for (const [raw, reason] of [
+    [json.slice(0, -1), 'schema'], [Buffer.from([0xc0, 0xaf]), 'encoding'],
+    [json.replace('"version":3', '"version":1,"v\\u0065rsion":3'), 'schema'],
+    [json.replace('"beforeExists":true', '"beforeExists":false,"beforeExists":true'), 'schema'],
+    [JSON.stringify({ ...f.intent, version: 99 }), 'unsupported_version'],
+    [JSON.stringify({ ...f.intent, recordedAt: 'yesterday' }), 'schema'],
+    [json.replace('before"', 'edited"'), 'integrity'],
+    [json.replace('"beforeMode":420', '"beforeMode":512'), 'schema']
+  ]) {
+    fs.writeFileSync(f.intentFile, raw);
+    assert.deepEqual(await f.read(), report(present, rejected(reason), 'not_comparable'), reason);
+  }
+  fs.writeFileSync(f.intentFile, json);
+  save(f.receiptFile, { ...f.receipt, outcome: null });
+  assert.deepEqual(await f.read(), report(rejected('schema'), pending, 'not_comparable'));
 });
 
 test('exact document byte caps and one byte over, independently', linux, async t => {
@@ -196,12 +256,26 @@ test('exact document byte caps and one byte over, independently', linux, async t
     const file = f[kind + 'File'];
     const body = JSON.stringify(f[kind]);
     fs.writeFileSync(file, body.padEnd(cap));
-    assert.deepEqual(await f.read(), readResult());
+    assert.deepEqual(await f.read(), report());
     fs.appendFileSync(file, ' ');
     const invalid = rejected('size');
     assert.deepEqual(await f.read(), kind === 'receipt'
-      ? readResult(invalid, readable) : readResult(readable, invalid));
+      ? report(invalid, pending, 'not_comparable') : report(present, invalid, 'not_comparable'));
     save(file, f[kind]);
+  }
+});
+
+test('journal item count, per-file bytes and aggregate bytes are bounded', linux, async t => {
+  const f = fixture(t);
+  for (const [count, bytes, accepted] of [
+    [10, 1, true], [11, 1, false], [1, 262144, true], [1, 262145, false],
+    [4, 262144, true], [5, 209716, false]
+  ]) {
+    const body = 'x'.repeat(bytes);
+    const changes = Array.from({ length: count }, (_, i) => ({ ...f.intent.changes[0],
+      path: 'file-' + i, beforeContent: body, beforeContentSha256: hash(body) }));
+    save(f.intentFile, { ...f.intent, changes });
+    assert.deepEqual((await f.read()).intent, accepted ? { ...pending, count } : rejected('size'));
   }
 });
 
@@ -216,7 +290,7 @@ test('reject wrong permissions without repairing, creating, or locking anything'
     assert.deepEqual(calls, []);
     t.mock.restoreAll();
     assert.deepEqual(snapshot(f.directory), before);
-    assert.deepEqual(result, readResult(rejected('file_policy'), rejected('file_policy')));
+    assert.deepEqual(result, report(rejected('file_policy'), rejected('file_policy'), 'not_comparable'));
   }
 });
 
@@ -224,7 +298,7 @@ test('links, non-regular files, wrong owner and untrusted directory are refused'
   const f = fixture(t);
   const other = path.join(f.root, 'other');
   fs.renameSync(f.receiptFile, other);
-  const expected = readResult(rejected('file_policy'), readable);
+  const expected = report(rejected('file_policy'), pending, 'not_comparable');
   fs.symlinkSync(other, f.receiptFile);
   assert.deepEqual(await f.read(), expected);
   fs.unlinkSync(f.receiptFile);
@@ -240,7 +314,7 @@ test('links, non-regular files, wrong owner and untrusted directory are refused'
   const foreign = stat => stat?.isFile() ? Object.assign(stat, { uid: stat.uid + 1n }) : stat;
   t.mock.method(fs, 'lstatSync', (...args) => foreign(lstat(...args)));
   t.mock.method(fs, 'fstatSync', (...args) => foreign(fstat(...args)));
-  assert.deepEqual(await f.read(), readResult(rejected('file_policy'), rejected('file_policy')));
+  assert.deepEqual(await f.read(), report(rejected('file_policy'), rejected('file_policy'), 'not_comparable'));
   t.mock.restoreAll();
   fs.symlinkSync(f.root, other);
   assert.deepEqual(await f.read({ directory: path.join(other, 'private') }), unavailable);
@@ -319,7 +393,7 @@ test('conflicting explicit owner or scope fields cannot override the trusted bin
   assert.deepEqual(calls, []);
 });
 
-test('a conflicting extra document binding stops the read even on a structurally valid receipt', linux, async t => {
+test('a conflicting extra document binding stops the report even on a structurally valid receipt', linux, async t => {
   const f = fixture(t);
   for (const key of ['executionId', 'planRevision', 'tool', 'step', 'userId']) {
     save(f.receiptFile, { ...f.receipt, [key]: 'foreign' });
@@ -341,6 +415,27 @@ test('a reader error after the first document produces no partial data or repair
   assert.deepEqual(calls, []);
 });
 
+test('malformed receipt fields, partial rollback and contradictory content never compare as valid', linux, async t => {
+  const f = fixture(t);
+  const changes = f.receipt.result.changeSet.changes;
+  const afterContentSha256 = hash('after');
+  changes[0] = { ...changes[0], afterContentSha256, content: 42 };
+  save(f.receiptFile, f.receipt);
+  assert.deepEqual((await f.read()).receipt, rejected('schema'));
+  changes[0].content = 'wrong';
+  save(f.receiptFile, f.receipt);
+  assert.deepEqual((await f.read()).receipt, rejected('integrity'));
+  delete changes[0].content;
+  save(f.receiptFile, f.receipt);
+  assert.deepEqual(await f.read(), report());
+  f.receipt.outcome = 'rolled_back';
+  f.receipt.result.status = 'failed';
+  f.receipt.result.rollback = { rolledBack: true,
+    restored: [{ path: 'private.txt', existed: true, contentSha256: hash('before') }] };
+  save(f.receiptFile, f.receipt);
+  assert.deepEqual((await f.read()).relation, 'mismatched');
+});
+
 test('session owner changed between the two lookups rejects even a newly valid context', linux, async t => {
   const f = fixture(t);
   let n = 0;
@@ -351,6 +446,16 @@ test('session owner changed between the two lookups rejects even a newly valid c
     }
     return f.context;
   } }), denied);
+});
+
+test('a created file records absence and never fabricates observed metadata', linux, async t => {
+  const f = fixture(t);
+  f.intent.changes.shift();
+  save(f.intentFile, f.intent);
+  assert.deepEqual(await f.read(), report(present, { ...pending, count: 1, metadata: 'absent' }, 'mismatched'));
+  f.intent.changes[0].beforeMode = 0o600;
+  save(f.intentFile, f.intent);
+  assert.deepEqual((await f.read()).intent, rejected('schema'));
 });
 
 test('unknown storage root or platform guarantees cannot be replaced by a default path', async t => {

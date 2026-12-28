@@ -11,6 +11,7 @@ const Lock = require('../../../../src/infrastructure/execution/workspace-mutatio
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const jsonHash = value => hash(JSON.stringify(value));
+const stamp = 'r1:40310c1b-8967-4bd4-b58b-2270c92b855b:21bc22c6-7a00-4403-a94e-813b938754d0:1';
 const denied = { kind: 'identity_denied' };
 const unavailable = { kind: 'reader_unavailable' };
 const noIdentity = { kind: 'identity_unavailable' };
@@ -47,7 +48,7 @@ function fixture(t) {
     plan: { executionId, planRevision, step, tool, workspaceRoot, input },
     attempt: { executionId, planRevision, step, tool, operationId, resolvedInput: structuredClone(input) }
   };
-  const reservation = { ...context.attempt, tenantId, key: operationId, stamp: 'record-1' };
+  const reservation = { ...context.attempt, tenantId, key: operationId, stamp };
   delete reservation.resolvedInput;
   const store = new Store({ directory });
   const changes = [
@@ -159,7 +160,7 @@ test('revocation, a changed reservation or an unavailable recheck discard the en
   assert.deepEqual(await f.read({ readContext: () => ++n === 1 ? f.context : null }), denied);
   n = 0;
   assert.deepEqual(await f.read({ readDurableReservation: () =>
-    ++n === 1 ? f.reservation : { ...f.reservation, stamp: 'changed' } }), denied);
+    ++n === 1 ? f.reservation : { ...f.reservation, stamp: stamp.slice(0, -1) + '2' } }), denied);
   n = 0;
   assert.deepEqual(await f.read({ readContext: () => {
     if (++n === 2) throw Error('private');
@@ -488,4 +489,22 @@ test('snapshot uses one descriptor per file and closes it on read error', linux,
   assert.equal(close.mock.callCount(), 3);
   assert.deepEqual(descriptors(close), descriptors(stat));
   t.mock.restoreAll();
+});
+
+test('a repeated nonempty but malformed stamp cannot authorize an evidence report', linux, async t => {
+  const f = fixture(t);
+  const prefix = stamp.slice(0, -1);
+  const calls = spyWrites(t);
+  for (const invalid of [
+    'x', stamp.toUpperCase(), stamp + '\n', ' ' + stamp, stamp.replace('r1:', 'r2:'),
+    stamp.replace('-4bd4', '-1bd4'), stamp.replace('-a94e', '-d94e'),
+    ...['0', '01', '-1', '+1', '1.0', '1e2', '9007199254740992'].map(n => prefix + n)
+  ]) {
+    const row = { ...f.reservation, stamp: invalid };
+    assert.deepEqual(await f.read({ readDurableReservation: () => row }), denied, invalid);
+  }
+  assert.equal(fs.openSync.mock.callCount(), 0);
+  assert.deepEqual(calls, []);
+  f.reservation.stamp = prefix + Number.MAX_SAFE_INTEGER;
+  assert.deepEqual(await f.read(), report());
 });

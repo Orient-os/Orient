@@ -3,6 +3,7 @@
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { openEvidence } = require('./project-evidence-files');
+const { validStamp } = require('./project-reservation-stamp');
 const { inspect, report, agreesWithScope } = require('./project-evidence-documents');
 
 const denied = Object.freeze({ kind: 'identity_denied' });
@@ -64,7 +65,7 @@ async function authorize(readContext, readDurableReservation) {
     // Only a pre-existing durable lookup is admissible. Its stamp identifies
     // this reservation revision. Null means missing. Technical failures throw.
     const row = await readDurableReservation(Object.freeze({ tenantId, operationId }));
-    if (!row || row.key !== operationId || !nonempty(row.stamp) || !agreesWithScope(row, scope) ||
+    if (!row || row.key !== operationId || !validStamp(row.stamp) || !agreesWithScope(row, scope) ||
         ['tenantId', 'operationId', 'executionId', 'planRevision', 'step', 'tool']
           .some(field => row[field] !== scope[field])) return denied;
     return { scope, stamp: row.stamp };

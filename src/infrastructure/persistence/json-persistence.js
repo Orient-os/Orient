@@ -1,4 +1,6 @@
 'use strict';
+const { checkLocalDecision, validateCheckpoint } = require('./project-decision');
+
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -25,13 +27,13 @@ const AGGREGATE_TEMP_PREFIXES = Object.freeze([
   'approvals.json.restore.'
 ]);
 
-function syncDirectory(directory) {
+function syncDirectory(directory, strict = false) {
   let descriptor;
   try {
     descriptor = fs.openSync(directory, 'r');
     fs.fsyncSync(descriptor);
   } catch (error) {
-    if (!['EINVAL', 'ENOTSUP', 'EPERM', 'EISDIR'].includes(error.code)) throw error;
+    if (strict || !['EINVAL', 'ENOTSUP', 'EPERM', 'EISDIR'].includes(error.code)) throw error;
   } finally {
     if (descriptor !== undefined) fs.closeSync(descriptor);
   }
@@ -191,7 +193,7 @@ class JsonPersistence {
     return journal;
   }
 
-  writeAggregateJournal(journal) {
+  writeAggregateJournal(journal, strict = false) {
     const serialized = Buffer.from(JSON.stringify(journal) + '\n', 'utf8');
     if (serialized.length > MAX_AGGREGATE_JOURNAL_BYTES) {
       throw aggregateError('Execution aggregate journal exceeds its size limit',
@@ -206,7 +208,7 @@ class JsonPersistence {
       fs.closeSync(descriptor);
       descriptor = undefined;
       fs.renameSync(temporaryPath, this.aggregateJournalPath);
-      syncDirectory(this.dataDirectory);
+      syncDirectory(this.dataDirectory, strict);
     } catch (error) {
       if (descriptor !== undefined) { try { fs.closeSync(descriptor); } catch {} }
       try { fs.unlinkSync(temporaryPath); } catch {}
@@ -428,14 +430,23 @@ class JsonPersistence {
       throw new TypeError('execution, events, and checkpoint are required for aggregate commit');
     }
 
-    return this.withAggregateJournal(1, () => {
+    const commit = () => {
       const snapshot = executionMode === 'insert'
         ? this.executions.insert(execution, options)
         : this.executions.update(execution.executionId, execution, options);
       if (!snapshot) throw aggregateError('Execution aggregate target does not exist', 'EXECUTION_NOT_FOUND');
       const persistedEvents = this.events.appendMany(events, options);
-      return { snapshot, events: persistedEvents, checkpoint: this.checkpoints.save(checkpoint, options) };
-    });
+      const result = { snapshot, events: persistedEvents, checkpoint: this.checkpoints.save(checkpoint, options) };
+      if (options.projectDecision) validateCheckpoint(result, execution, options.projectDecision, options.projectTerminal);
+      return result;
+    };
+    if (!options.projectDecision) return this.withAggregateJournal(1, commit);
+    // Recovery runs on aggregate lock entry. The reservation is a separate
+    // commitment and deliberately stays outside the journal's before images.
+    return this.executions.withLock(() => this.idempotency.withLock(() => {
+      checkLocalDecision(this, execution, options);
+      return this.withAggregateJournal(1, commit, true);
+    }));
   }
 
   commitApprovalStepStart(snapshot, options) {
@@ -449,25 +460,29 @@ class JsonPersistence {
     });
   }
 
-  withAggregateJournal(version, work) {
+  withAggregateJournal(version, work, strict = false) {
     return this.executions.withLock(() => {
       const journal = this.captureAggregateBeforeImages(version);
-      this.writeAggregateJournal(journal);
+      this.writeAggregateJournal(journal, strict);
       let result;
       try {
         result = work();
-        this.writeAggregateJournal({ ...journal, state: 'committed' });
+        this.writeAggregateJournal({ ...journal, state: 'committed' }, strict);
       } catch (error) {
         let committedMarker;
         try {
           const state = this.readAggregateJournalState();
-          if (version === 2 && !state) {
+          if ((strict || version === 2) && !state) {
             throw aggregateError('Approval checkpoint journal state cannot be confirmed', 'JSON_AGGREGATE_RECOVERY_FAILED');
           }
           committedMarker = state === 'committed';
         } catch (recoveryError) {
           error.recoveryRequired = true;
           error.rollbackError = recoveryError;
+          throw error;
+        }
+        if (strict && committedMarker) {
+          error.recoveryRequired = true;
           throw error;
         }
         if (!committedMarker) {

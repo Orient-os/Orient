@@ -1,3 +1,5 @@
+const { validateTransition } = require('../project-confirmation');
+
 class IdempotencyStore {
   constructor({ repository = null } = {}) {
     this.repository = repository;
@@ -37,9 +39,9 @@ class IdempotencyStore {
     return Boolean(this.get(key));
   }
 
-  get(key, tenantId = null) {
+  get(key, tenantId = null, persistencePrincipal = null) {
     if (this.repository) {
-      return this.repository.findByKey(key, { tenantId });
+      return this.repository.findByKey(key, { tenantId, persistencePrincipal });
     }
 
     return this.records.get(key) || null;
@@ -51,6 +53,7 @@ class IdempotencyStore {
     tool,
     planRevision = 1,
     operationId = null,
+    persistencePrincipal = null,
     tenantId = null
   } = {}) {
     const key =
@@ -70,7 +73,8 @@ class IdempotencyStore {
         tool,
         planRevision,
         operationId,
-        tenantId
+        tenantId,
+        persistencePrincipal
       });
     }
 
@@ -113,25 +117,11 @@ class IdempotencyStore {
     };
   }
 
-  complete(
-    key,
-    result,
-    tenantId = null
-  ) {
+  async complete(key, result, tenantId = null, expected = null, persistencePrincipal = null) {
     if (this.repository) {
-      const record =
-        this.repository.complete(
-          key,
-          result,
-          { tenantId }
-        );
-
-      if (!record) {
-        throw new Error(
-          'Idempotency record not found'
-        );
-      }
-
+      const record = await this.repository.complete(key, result, { tenantId, expected, persistencePrincipal });
+      if (expected) validateTransition(record, expected, 'completed', result);
+      if (!record) throw new Error('Idempotency record not found');
       return record;
     }
 
@@ -152,25 +142,11 @@ class IdempotencyStore {
     return record;
   }
 
-  fail(
-    key,
-    error,
-    tenantId = null
-  ) {
+  async fail(key, error, tenantId = null, expected = null, persistencePrincipal = null) {
     if (this.repository) {
-      const record =
-        this.repository.fail(
-          key,
-          error,
-          { tenantId }
-        );
-
-      if (!record) {
-        throw new Error(
-          'Idempotency record not found'
-        );
-      }
-
+      const record = await this.repository.fail(key, error, { tenantId, expected, persistencePrincipal });
+      if (expected) validateTransition(record, expected, 'failed', error);
+      if (!record) throw new Error('Idempotency record not found');
       return record;
     }
 

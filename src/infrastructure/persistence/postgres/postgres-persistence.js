@@ -1,3 +1,4 @@
+const { assertExpected, checkDecision, validateCheckpoint, requireMatch } = require('../project-decision');
 const crypto = require('crypto');
 const { sanitizeWorkflowSnapshotErrors } = require('../../../core/security/event-data-policy');
 
@@ -725,7 +726,7 @@ class PostgresIdempotencyRepository {
     });
   }
 
-  async complete(key, result, { tenantId = null, persistencePrincipal = null } = {}) {
+  async complete(key, result, { tenantId = null, persistencePrincipal = null, expected = null } = {}) {
     const effectiveTenant = tenantOrLocal(tenantId);
     return this.withPrincipal(persistencePrincipal, effectiveTenant, async client => {
       const selected = await client.query(
@@ -734,6 +735,7 @@ class PostgresIdempotencyRepository {
       );
       if (!selected.rows.length) return null;
       const record = selected.rows[0].payload;
+      assertExpected(record, expected);
       assertTenant(tenantOrLocal(record.tenantId), effectiveTenant, 'Idempotency');
       if (record.status === 'completed') {
         if (JSON.stringify(record.result) !== JSON.stringify(result ?? null)) {
@@ -750,8 +752,9 @@ class PostgresIdempotencyRepository {
       record.result = result ?? null;
       record.completedAt = new Date().toISOString();
       const updated = await client.query(
-        'UPDATE idempotency SET payload=$3,status=$4,updated_at=$5 WHERE key=$1 AND tenant_id=$2 AND status=$6',
-        [key, effectiveTenant, record, record.status, record.completedAt, 'running']
+        'UPDATE idempotency SET payload=$3,status=$4,updated_at=$5 WHERE key=$1 AND tenant_id=$2 AND status=$6' +
+          (expected ? ' AND payload=$7::jsonb' : ''),
+        [key, effectiveTenant, record, record.status, record.completedAt, 'running', ...(expected ? [expected] : [])]
       );
       if (updated.rowCount !== 1) {
         const error = new Error('Idempotency terminal transition lost a race');
@@ -761,7 +764,7 @@ class PostgresIdempotencyRepository {
     });
   }
 
-  async fail(key, error, { tenantId = null, persistencePrincipal = null } = {}) {
+  async fail(key, error, { tenantId = null, persistencePrincipal = null, expected = null } = {}) {
     const effectiveTenant = tenantOrLocal(tenantId);
     return this.withPrincipal(persistencePrincipal, effectiveTenant, async client => {
       const selected = await client.query(
@@ -770,6 +773,7 @@ class PostgresIdempotencyRepository {
       );
       if (!selected.rows.length) return null;
       const record = selected.rows[0].payload;
+      assertExpected(record, expected);
       assertTenant(tenantOrLocal(record.tenantId), effectiveTenant, 'Idempotency');
       if (record.status === 'failed') return record;
       if (record.status === 'completed') {
@@ -787,8 +791,9 @@ class PostgresIdempotencyRepository {
       };
       record.completedAt = new Date().toISOString();
       const updated = await client.query(
-        'UPDATE idempotency SET payload=$3,status=$4,updated_at=$5 WHERE key=$1 AND tenant_id=$2 AND status=$6',
-        [key, effectiveTenant, record, record.status, record.completedAt, 'running']
+        'UPDATE idempotency SET payload=$3,status=$4,updated_at=$5 WHERE key=$1 AND tenant_id=$2 AND status=$6' +
+          (expected ? ' AND payload=$7::jsonb' : ''),
+        [key, effectiveTenant, record, record.status, record.completedAt, 'running', ...(expected ? [expected] : [])]
       );
       if (updated.rowCount !== 1) {
         const conflict = new Error('Idempotency terminal transition lost a race');
@@ -1917,6 +1922,45 @@ class PostgresPersistence {
     this.ownerChat = new PostgresOwnerChatConversationRepository(this.db);
     this.ownerProfile = new PostgresOwnerWorkProfileRepository(this.db);
     this.workers = new PostgresWorkerRegistryRepository(this.db);
+  }
+
+  // This operation is limited to a bound project step. It is not a
+  // declaration of general execution.atomicCommit support.
+  async commitProjectDecision({ execution, events, checkpoint, options }) {
+    const principal = assertStepStartPrincipal(execution, options);
+    const { tenantId, projectDecision: row } = options;
+    return this.db.transactionWithPrincipal(principal, async client => {
+      await client.query('SET LOCAL synchronous_commit = on');
+      const current = await client.query(
+        "SELECT payload FROM executions WHERE execution_id=$1 AND tenant_id=$2 AND payload->>'userId'=$3 FOR UPDATE",
+        [execution.executionId, tenantId, principal.userId]);
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [execution.executionId]);
+      const latest = await client.query(
+        'SELECT snapshot FROM checkpoints WHERE execution_id=$1 AND tenant_id=$2 ORDER BY sequence DESC LIMIT 1 FOR UPDATE',
+        [execution.executionId, tenantId]);
+      const reservation = await client.query(
+        'SELECT payload FROM idempotency WHERE key=$1 AND tenant_id=$2 AND status=$3 FOR UPDATE',
+        [row.key, tenantId, row.status]);
+      const decision = execution.steps.find(s => s.operationId === row.key);
+      const prior = options.projectTerminal ? await client.query(
+        'SELECT payload FROM events WHERE tenant_id=$1 AND execution_id=$2 AND event_id=$3 FOR UPDATE',
+        [tenantId, execution.executionId, decision.projectDecision.eventId]) : null;
+      checkDecision(execution, options, current.rows[0]?.payload, latest.rows[0]?.snapshot,
+        reservation.rows[0]?.payload, prior?.rows.map(record => record.payload));
+      const bound = {
+        transactionWithPrincipal(actor, work) {
+          requireMatch(actor === principal);
+          return work(client);
+        }
+      };
+      const result = {
+        snapshot: await new PostgresExecutionRepository(bound).update(execution.executionId, execution, options),
+        events: await new PostgresEventRepository(bound).appendMany(events, options),
+        checkpoint: await this.checkpoints.save(checkpoint, { ...options, transactionClient: client })
+      };
+      validateCheckpoint(result, execution, row, options.projectTerminal);
+      return result;
+    });
   }
 
   async commitApprovalStepStart(snapshot, options) {

@@ -1,3 +1,4 @@
+const { proofFor, validateCheckpoint, uncertain } = require('../execution/project-confirmation');
 const { CAPABILITY_STATUS } = require('../persistence/contracts/persistence-capability.constants');
 
 class ExecutionPersistenceCoordinator {
@@ -70,11 +71,14 @@ class ExecutionPersistenceCoordinator {
       return { checkpoint, approvalConsumed: true };
     }
 
-    if (!this.usesAtomicCommit()) {
+    const proof = proofFor(context);
+    const specialized = proof && typeof this.persistence?.commitProjectDecision === 'function';
+    if (!specialized && !this.usesAtomicCommit()) {
+      if (proof) throw uncertain();
       return this.checkpointWithLegacyPersistence(context, mode, reason, persistencePrincipal);
     }
 
-    if (typeof this.persistence?.commitExecutionAggregate !== 'function') {
+    if (!specialized && typeof this.persistence?.commitExecutionAggregate !== 'function') {
       throw Object.assign(
         new Error('Persistence adapter does not support atomic execution aggregate commits'),
         { code: 'ATOMIC_EXECUTION_COMMIT_UNSUPPORTED' }
@@ -90,7 +94,8 @@ class ExecutionPersistenceCoordinator {
     }
 
     const events = Array.isArray(context.events) ? context.events : [];
-    let offset = this.persistedEventOffsets.get(context) || 0;
+    const owner = proof?.live || context;
+    let offset = this.persistedEventOffsets.get(owner) || 0;
     if (offset > events.length) offset = 0;
 
     const pendingEvents = events.slice(offset).map(event => ({
@@ -108,7 +113,12 @@ class ExecutionPersistenceCoordinator {
       ...(persistencePrincipal ? { persistencePrincipal } : {})
     };
 
-    const committed = await this.persistence.commitExecutionAggregate({
+    if (proof) {
+      options.projectDecision = proof.row;
+      options.projectTerminal = Boolean(proof.terminal);
+    }
+    const method = specialized ? 'commitProjectDecision' : 'commitExecutionAggregate';
+    const committed = await this.persistence[method]({
       execution: snapshot,
       executionMode: mode,
       events: pendingEvents,
@@ -117,17 +127,24 @@ class ExecutionPersistenceCoordinator {
     });
 
     const persistedEvents = committed.events;
-    this.persistedEventOffsets.set(context, events.length);
+    if (proof) validateCheckpoint(committed, context, proof.row, proof.terminal);
+    const acknowledge = () => {
+      this.persistedEventOffsets.set(owner, events.length);
 
-    if (this.progressHub && Array.isArray(persistedEvents) && persistedEvents.length) {
-      try {
-        this.progressHub.publish({
-          tenantId: context.tenantId,
-          executionId: context.executionId,
-          events: persistedEvents
-        });
-      } catch {}
-    }
+      if (this.progressHub && Array.isArray(persistedEvents) && persistedEvents.length) {
+        try {
+          this.progressHub.publish({
+            tenantId: context.tenantId,
+            executionId: context.executionId,
+            events: persistedEvents
+          });
+        } catch {}
+      }
+    };
+    // A caller can still lose the acknowledgement after the adapter returns.
+    // Delay publication and the offset until the loop accepts the receipt.
+    if (proof) proof.acknowledge = acknowledge;
+    else acknowledge();
 
     return {
       snapshot: committed.snapshot,

@@ -110,12 +110,12 @@ class AgentExecutionCoordinator {
           agentId: currentPlan.agentId || agentId || 'ORIENT_RUNTIME',
           isCancellationRequested,
           cancellationReason,
-          onCheckpoint: async ({ step, planRevision: checkpointPlanRevision, approvalConsumption, reason = resumed ? 'resume_step_completed' : 'step_completed' } = {}) => {
+          onCheckpoint: async ({ candidate = context, step, planRevision: checkpointPlanRevision, approvalConsumption, reason = resumed ? 'resume_step_completed' : 'step_completed' } = {}) => {
             if (typeof renewResumeLease === 'function') await renewResumeLease();
-            context.metadata.planRevision = checkpointPlanRevision;
-            context.metadata.replans = currentReplans;
+            candidate.metadata.planRevision = checkpointPlanRevision;
+            candidate.metadata.replans = currentReplans;
             const checkpointReason = reason + ':plan-' + checkpointPlanRevision + ':step-' + step;
-            return this.checkpoint(context, 'update', checkpointReason, persistencePrincipal, approvalConsumption);
+            return this.checkpoint(candidate, 'update', checkpointReason, persistencePrincipal, approvalConsumption);
           }
         }
       });

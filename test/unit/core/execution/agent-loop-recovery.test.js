@@ -61,6 +61,7 @@ function crashableIdempotencyRepository() {
 
       const record = {
         key,
+        tenantId: args.tenantId,
         executionId: args.executionId,
         step: args.step,
         tool: args.tool,

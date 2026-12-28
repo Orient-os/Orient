@@ -1,3 +1,4 @@
+const { uncertain, requireMatch, checkStart, checkReservation, finishProject } = require('./project-confirmation');
 const crypto = require('crypto');
 const { performance } = require('perf_hooks');
 
@@ -162,7 +163,21 @@ class AgentLoop {
     let lastResult = null;
     let lastEvaluation = null;
 
+    const scopedProject = steps.some(item => item.tool === PROJECT_TOOL) &&
+      (context.userId || runtimeContext.persistencePrincipal);
+    if (scopedProject) {
+      const { assertPrincipalTenant } = require('../security/persistence-principal');
+      try {
+        const actor = assertPrincipalTenant(runtimeContext.persistencePrincipal, context.tenantId);
+        if (actor.userId !== context.userId || runtimeContext.tenantId !== actor.tenantId ||
+            !this.idempotencyStore.repository || typeof runtimeContext.onCheckpoint !== 'function') throw uncertain();
+      } catch (error) {
+        throw uncertain(error);
+      }
+    }
+
     await this.restoreLoopState({
+      persistencePrincipal: runtimeContext.persistencePrincipal,
       steps,
       context,
       completedSteps,
@@ -417,7 +432,7 @@ class AgentLoop {
       // and idempotency ledger disagree, fail closed before authorization,
       // reservation, or tool invocation rather than treating it as a fresh run.
       const persistedOperation = hasPersistedRunningStep
-        ? await this.idempotencyStore.get(operationId, operationTenantId)
+        ? await this.idempotencyStore.get(operationId, operationTenantId, runtimeContext.persistencePrincipal)
         : null;
 
       if (hasPersistedRunningStep && !persistedOperation) {
@@ -615,18 +630,38 @@ class AgentLoop {
       const previousStep = context.currentStep;
       const stepOffset = context.steps.length;
       const eventOffset = context.events?.length;
-      const idempotency = await this.idempotencyStore.begin({
-        executionId: context.executionId,
-        step: stepNumber,
-        tool: step.tool,
-        planRevision,
-        operationId,
-        tenantId: operationTenantId
-      });
+      const project = step.tool === PROJECT_TOOL;
+      const principal = project ? runtimeContext.persistencePrincipal : null;
+      const identity = { executionId: context.executionId, step: stepNumber, tool: step.tool,
+        planRevision, operationId, tenantId: operationTenantId };
+      let idempotency;
+      try {
+        idempotency = await this.idempotencyStore.begin({ ...identity, persistencePrincipal: principal });
+        if (project) {
+          if (principal || context.userId || idempotency?.record?.id) {
+            if (!principal || principal.userId !== context.userId || principal.tenantId !== operationTenantId ||
+                !idempotency?.record?.id || !runtimeContext.onCheckpoint) throw uncertain();
+          }
+          if (typeof idempotency?.created !== 'boolean') throw uncertain();
+          checkReservation(idempotency.record, identity);
+          requireMatch(idempotency.key === operationId);
+          if (idempotency.created) requireMatch(idempotency.record.status === 'running');
+        }
+      } catch (error) {
+        if (!project) throw error;
+        throw uncertain(error);
+      }
+      const expected = project ? { ...idempotency.record } : null;
 
       let approvalCommitted = false;
       try {
-        context.startStep({ step: stepNumber, tool: step.tool, planRevision, operationId, resolvedInput });
+        if (project && recoveringPersistedOperation) {
+          requireMatch(!idempotency.created && expected.id === persistedOperation.id);
+          if (expected.id) checkStart(context, context, expected);
+        } else {
+          context.startStep({ step: stepNumber, tool: step.tool, planRevision, operationId, resolvedInput });
+          if (expected?.id) context.steps.at(-1).projectReservationId = expected.id;
+        }
         context.record('idempotency.checked', {
           step: stepNumber,
           tool: step.tool,
@@ -649,6 +684,7 @@ class AgentLoop {
             reason: 'step_started',
             ...(approvalConsumption ? { approvalConsumption } : {})
           });
+          if (expected?.id) checkStart(checkpoint?.checkpoint?.snapshot, context, expected);
           if (approvalConsumption) {
             if (checkpoint?.approvalConsumed !== true) {
               throw new AppError('Atomic approval checkpoint was not confirmed', 503, 'APPROVAL_ATOMIC_CHECKPOINT_REQUIRED');
@@ -665,7 +701,8 @@ class AgentLoop {
           if (context.agentState) context.agentState.currentStep = previousStep;
           if (eventOffset !== undefined) context.events.splice(eventOffset);
         }
-        if (idempotency.created && !approvalCommitted && !error.recoveryRequired) {
+        if (project && error.code !== 'EXECUTION_CANCELLATION_REQUESTED') throw uncertain(error);
+        if (!project && idempotency.created && !approvalCommitted && !error.recoveryRequired) {
           try {
             await this.idempotencyStore.delete(idempotency.key, operationTenantId);
           } catch (cleanupError) {
@@ -675,6 +712,31 @@ class AgentLoop {
         throw error;
       }
 
+      const settle = async (result, source) => {
+        let row = expected;
+        const unknown = expected.id && projectOutcome(result, identity).kind === 'unknown';
+        // An explicit rollback failure terminates this execution, while its
+        // operation stays reserved for inspection. No ledger transition.
+        if (unknown && (source !== 'completed' || result?.status !== 'rollback-failed' ||
+            result.rollback?.rolledBack !== false)) throw uncertain();
+        try {
+          if (!unknown && source !== 'reused') {
+            row = await this.idempotencyStore.complete(operationId, result, operationTenantId, expected, principal);
+          }
+        } catch (error) {
+          if (!expected.id && error.code) throw error;
+          throw uncertain(error);
+        }
+        const evaluation = await finishProject(this, context, runtimeContext, row, source, plan, step, result);
+        completedSteps.add(stepNumber);
+        stepResults.push({ step: stepNumber, planRevision, operationId, tool: step.tool, input: resolvedInput,
+          originalInput: step.input, dependsOn: step.dependsOn, result: row.result, success: true,
+          completedAt: row.completedAt, ...(source === 'reused' ? { idempotencyReused: true } : {}),
+          ...(source === 'reconciled' ? { reconciled: true } : {}) });
+        lastResult = row.result;
+        lastEvaluation = evaluation;
+      };
+
       if (!idempotency.created) {
         const existing =
           idempotency.record;
@@ -682,6 +744,10 @@ class AgentLoop {
         if (
           existing.status === 'completed'
         ) {
+          if (project) {
+            await settle(existing.result, 'reused');
+            continue;
+          }
           context.record(
             'idempotency.reused',
             {
@@ -690,14 +756,6 @@ class AgentLoop {
               key: idempotency.key
             }
           );
-
-          if (step.tool === PROJECT_TOOL) {
-            const outcome = projectOutcome(existing.result, { tenantId: operationTenantId, operationId });
-            if (outcome.kind !== 'verified') {
-              throw this.recordProjectFailure(context, stepNumber, planRevision, existing.result, outcome);
-            }
-            context.metadata.projectOutcome = outcome;
-          }
 
           context.completeStep({
             step: stepNumber,
@@ -838,6 +896,10 @@ class AgentLoop {
               ? projectOutcome(reconciliation.result, { tenantId: operationTenantId, operationId }) : null;
             const reconciledResult = reconciledOutcome
               ? withProjectOutcome(reconciliation.result, reconciledOutcome) : reconciliation.result;
+            if (project) {
+              await settle(reconciledResult, 'reconciled');
+              continue;
+            }
             await this.idempotencyStore.complete(
               idempotency.key,
               reconciledResult,
@@ -941,7 +1003,7 @@ class AgentLoop {
       } catch (error) {
         // This is the last cancellation gate before tool invocation. If this
         // operation was reserved in this attempt, no side effect has started.
-        if (idempotency.created) {
+        if (!project && idempotency.created) {
           try {
             await this.idempotencyStore.delete(
               idempotency.key,
@@ -960,6 +1022,7 @@ class AgentLoop {
         );
 
       let idempotencyCompleted = false;
+      let toolReturned = false;
 
       try {
         let execution;
@@ -982,9 +1045,18 @@ class AgentLoop {
           execution = { result: withProjectOutcome(null, { kind: 'unknown' }) };
         }
 
+        toolReturned = true;
         const outcome = step.tool === PROJECT_TOOL
           ? projectOutcome(execution.result, { tenantId: operationTenantId, operationId }) : null;
         const result = outcome ? withProjectOutcome(execution.result, outcome) : execution.result;
+
+        if (project) {
+          await settle(result, 'completed');
+          if (lastEvaluation.outcome === 'failed') {
+            return { status: 'failed', result, evaluation: lastEvaluation, stepsExecuted: stepNumber, stepResults };
+          }
+          continue;
+        }
 
         await this.idempotencyStore.complete(
           idempotency.key,
@@ -1001,15 +1073,6 @@ class AgentLoop {
             key: idempotency.key
           }
         );
-
-        if (outcome && outcome.kind !== 'verified') {
-          const error = this.recordProjectFailure(context, stepNumber, planRevision, result, outcome);
-          if (typeof runtimeContext.onCheckpoint === 'function') {
-            await runtimeContext.onCheckpoint({ step: stepNumber, planRevision, reason: 'step_failed' });
-          }
-          throw error;
-        }
-        if (outcome) context.metadata.projectOutcome = outcome;
 
         context.completeStep({
           step: stepNumber,
@@ -1100,15 +1163,23 @@ class AgentLoop {
         // considered committed. A later failure (for example, checkpoint
         // persistence) must not downgrade that operation to failed, because
         // doing so would make a retry eligible to execute the side effect twice.
-        if (idempotencyCompleted) {
+        if (project && expected.id && !toolReturned) {
+          // An exception is not evidence that dispatch had no effect. Only
+          // a proved transition may release a durable project reservation.
+          throw uncertain(error);
+        }
+        if (idempotencyCompleted || (project && toolReturned)) {
           throw error;
         }
 
-        await this.idempotencyStore.fail(
-          idempotency.key,
-          error,
-          operationTenantId
-        );
+        try {
+          const failure = project ? { code: 'TOOL_FAILED', message: 'Project tool failed' } : error;
+          await this.idempotencyStore.fail(idempotency.key, failure, operationTenantId, expected, principal);
+        } catch (failure) {
+          if (!project) throw failure;
+          if (!expected.id) throw error;
+          throw uncertain(failure);
+        }
 
         context.record(
           'idempotency.failed',
@@ -1211,6 +1282,7 @@ class AgentLoop {
     completedSteps,
     stepResults,
     planRevision = 1,
+    persistencePrincipal = null,
     tenantId = context.tenantId || 'local'
   }) {
     if (!context || !Array.isArray(context.steps)) {
@@ -1265,7 +1337,14 @@ class AgentLoop {
         const identity = { tenantId, operationId: persistedStep.operationId };
         let outcome = projectOutcome(persistedStep.result, identity);
         if (outcome.kind === 'verified') {
-          const durable = await this.idempotencyStore.get(identity.operationId, tenantId);
+          const durable = await this.idempotencyStore.get(identity.operationId, tenantId, persistencePrincipal);
+          if (persistencePrincipal) {
+            if (!persistedStep.projectDecision || !durable) throw uncertain();
+            checkReservation(durable, { ...persistedStep, executionId: context.executionId, tenantId });
+            requireMatch(durable.id === persistedStep.projectDecision.reservationId &&
+              durable.id === persistedStep.projectReservationId &&
+              require('node:util').isDeepStrictEqual(durable.result, persistedStep.result));
+          }
           const durableOutcome = projectOutcome(durable?.result, identity);
           if (!durable || durable.status !== 'completed' || durableOutcome.kind !== 'verified' ||
               durableOutcome.receiptRef !== outcome.receiptRef) outcome = { kind: 'unknown' };

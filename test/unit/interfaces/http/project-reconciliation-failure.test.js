@@ -56,3 +56,20 @@ for (const code of ['IDEMPOTENCY_RECONCILIATION_CONFLICT', 'IDEMPOTENCY_OPERATIO
     await assert.rejects(() => routes.resume({}, response(), id, {}, null, owner), e => e === error);
   });
 }
+
+test('unconfirmed project persistence never exposes a candidate or reports retryable success', async () => {
+  const error = Object.assign(new AppError(rawError, 503, 'STATUS_UNCONFIRMED'), {
+    confirmation: 'STATUS_UNCONFIRMED', recoveryRequired: true
+  });
+  const routes = createAgentRoutes({
+    resumeExecution: async () => { throw error; },
+    getExecutionStatus: async () => assert.fail('no projection of unconfirmed results')
+  });
+  const res = response();
+  await routes.resume({}, res, id, {}, null, owner);
+  assert.equal(res.status, 503);
+  assert.equal(res.body.code, 'PROJECT_EXECUTION_STATUS_UNCONFIRMED');
+  assert.equal(res.body.retryable, false);
+  assert.equal(res.body.task, undefined);
+  assert.ok(!JSON.stringify(res.body).includes(rawError));
+});

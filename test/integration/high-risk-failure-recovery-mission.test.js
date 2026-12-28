@@ -205,7 +205,8 @@ test('high-risk crash after side effect does not execute the side effect twice',
 
   await assert.rejects(
     runtime.resume(challenge.executionId, { approval }, null, testExecutionOptions(runtime).persistencePrincipal),
-    error => error && error.code === 'SIMULATED_PROCESS_CRASH'
+    error => error?.confirmation === 'STATUS_UNCONFIRMED' && error.recoveryRequired &&
+      error.cause?.code === 'SIMULATED_PROCESS_CRASH'
   );
 
   assert.equal(crashInjected, true);
@@ -315,3 +316,79 @@ test('concurrent resume attempts are serialized by the durable lease', async t =
     fs.rmSync(path.join(path.dirname(root), path.basename(root) + '.orient-agent-data'), { recursive: true, force: true });
   }
 });
+
+// The decision and checkpoint are real. Substitute only the effect to
+// exercise the request coordinator independently of OS command isolation.
+for (const fault of ['none', 'step_completed', 'execution_completed', 'rollback_failed', 'rolled_back']) {
+  test('approved project request confirms durable completion with fault=' + fault, async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-project-confirm-'));
+    fs.writeFileSync(path.join(root, 'package.json'), '{"name":"confirm"}\n');
+    const runtime = createRuntime(root);
+    t.after(async () => {
+      await runtime.shutdown({ cancelQueued: false });
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(root + '.orient-agent-data', { recursive: true, force: true });
+    });
+    const { challenge, approval } = await approveChallenge(runtime);
+    const persistencePrincipal = testExecutionOptions(runtime).persistencePrincipal;
+    const options = { persistencePrincipal, tenantId: challenge.tenantId };
+    let calls = 0, injected = false;
+    const original = runtime.toolRegistry.execute.bind(runtime.toolRegistry);
+    runtime.toolRegistry.execute = async (name, input, context) => {
+      if (name !== 'project.execute_change') return original(name, input, context);
+      calls++;
+      const receiptRef = require('node:crypto').createHash('sha256')
+        .update(context.tenantId + '\0' + context.operationId).digest('hex');
+      if (fault === 'rollback_failed') return {
+        status: 'rollback-failed', rollback: { rolledBack: false }, projectOutcome: { kind: 'unknown' }
+      };
+      if (fault === 'rolled_back') return {
+        status: 'failed', rollback: { rolledBack: true, restored: [] }, projectOutcome: { kind: 'rolled_back', receiptRef }
+      };
+      return { status: 'verified', verification: { status: 'passed', failed: 0 },
+        projectOutcome: { kind: 'verified', receiptRef } };
+    };
+    const checkpoints = runtime.persistence.checkpoints;
+    const save = checkpoints.save.bind(checkpoints);
+    checkpoints.save = (snapshot, opts) => {
+      if (!injected && opts.reason.split(':')[0] === fault) {
+        injected = true;
+        throw Error('injected save failure');
+      }
+      return save(snapshot, opts);
+    };
+    const id = challenge.executionId;
+    const run = runtime.resume(id, { approval }, null, persistencePrincipal);
+    if (fault === 'rollback_failed' || fault === 'rolled_back') {
+      const uncertain = fault === 'rollback_failed';
+      const code = uncertain ? 'PROJECT_EXECUTION_OUTCOME_UNKNOWN' : 'PROJECT_EXECUTION_ROLLED_BACK';
+      await assert.rejects(run, error => error.code === code);
+      const record = runtime.persistence.executions.findById(id, options);
+      const saved = checkpoints.findLatest(id, options);
+      assert.equal(record.status, 'failed');
+      assert.equal(saved.snapshot.status, 'failed');
+      assert.equal(saved.snapshot.steps.at(-1).status, 'failed');
+      assert.equal(saved.snapshot.steps.at(-1).result.rollback.rolledBack, !uncertain);
+      assert.equal(record.metadata.projectOutcome.kind, uncertain ? 'unknown' : 'rolled_back');
+      assert.equal(runtime.persistence.idempotency.findByKey(challenge.operationId, options).status,
+        uncertain ? 'running' : 'completed');
+      assert.equal((await runtime.resume(id, {}, null, persistencePrincipal)).resumed, false);
+      assert.equal(calls, 1);
+      return;
+    }
+    if (fault === 'none') {
+      assert.equal((await run).execution.status, 'completed');
+      assert.equal((await runtime.resume(id, {}, null, persistencePrincipal)).resumed, false);
+    } else {
+      await assert.rejects(run, error => error.confirmation === 'STATUS_UNCONFIRMED' && error.recoveryRequired);
+      assert.equal(injected, true);
+    }
+    const record = runtime.persistence.executions.findById(id, options);
+    const latest = checkpoints.findLatest(id, options);
+    assert.equal(calls, 1);
+    assert.equal(runtime.persistence.idempotency.findByKey(challenge.operationId, options).status, 'completed');
+    assert.equal(record.status, fault === 'none' ? 'completed' : 'running');
+    assert.equal(latest.snapshot.status, record.status);
+    assert.equal(latest.snapshot.steps.at(-1).status, fault === 'step_completed' ? 'running' : 'completed');
+  });
+}

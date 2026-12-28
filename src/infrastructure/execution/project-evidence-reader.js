@@ -3,7 +3,7 @@
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { openEvidence } = require('./project-evidence-files');
-const { inspect, summarize, agreesWithScope } = require('./project-evidence-documents');
+const { inspect, report, agreesWithScope } = require('./project-evidence-documents');
 
 const denied = Object.freeze({ kind: 'identity_denied' });
 const noIdentity = Object.freeze({ kind: 'identity_unavailable' });
@@ -86,7 +86,7 @@ async function readProjectEvidence({ directory, readContext, readDurableReservat
   } catch {
     result = unavailable;
   } finally {
-    if (!files.close() && result.kind === 'evidence_read') result = unavailable;
+    if (!files.close() && result.kind === 'evidence_report') result = unavailable;
   }
   return result;
 }
@@ -99,7 +99,7 @@ async function readPair(files, initial, readContext, readDurableReservation) {
   const intent = inspect('intent', files.read(base + '.intent.json', 2 * 1024 * 1024), scope);
   if (intent === null) return denied;
 
-  const candidate = summarize(receipt, intent);
+  const candidate = report(receipt, intent);
   const current = await authorize(readContext, readDurableReservation);
   if (current.kind) return current;
   if (current.stamp !== initial.stamp ||

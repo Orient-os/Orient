@@ -92,8 +92,13 @@ function spyWrites(t) {
 function snapshot(dir) {
   return fs.readdirSync(dir).sort().map(file => {
     const name = path.join(dir, file);
-    const { uid, mode, ino, ctimeNs } = fs.statSync(name, { bigint: true });
-    return [file, uid, mode, ino, ctimeNs, hash(fs.readFileSync(name))];
+    const fd = fs.openSync(name, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try {
+      const { uid, mode, ino, ctimeNs } = fs.fstatSync(fd, { bigint: true });
+      return [file, uid, mode, ino, ctimeNs, hash(fs.readFileSync(fd))];
+    } finally {
+      fs.closeSync(fd);
+    }
   });
 }
 
@@ -463,4 +468,24 @@ test('unknown storage root or platform guarantees cannot be replaced by a defaul
   assert.deepEqual(await f.read({ directory: 'relative' }), unavailable);
   assert.deepEqual(await f.read({ directory: undefined }), unavailable);
   assert.deepEqual(await f.read({ directory: '/' }), unavailable);
+});
+
+test('snapshot uses one descriptor per file and closes it on read error', linux, t => {
+  const { directory } = fixture(t);
+  const stat = t.mock.method(fs, 'fstatSync');
+  const read = t.mock.method(fs, 'readFileSync');
+  const close = t.mock.method(fs, 'closeSync');
+  assert.equal(snapshot(directory).length, 2);
+  const descriptors = mock => mock.mock.calls.map(call => call.arguments[0]);
+  const opened = descriptors(stat);
+  assert.equal(opened.length, 2);
+  assert.deepEqual(descriptors(read), opened);
+  assert.deepEqual(descriptors(close), opened);
+
+  const error = new Error('snapshot read failed');
+  read.mock.mockImplementationOnce(() => { throw error; });
+  assert.throws(() => snapshot(directory), error);
+  assert.equal(close.mock.callCount(), 3);
+  assert.deepEqual(descriptors(close), descriptors(stat));
+  t.mock.restoreAll();
 });

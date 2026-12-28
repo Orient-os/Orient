@@ -1,3 +1,4 @@
+const { assertExpected } = require('../project-decision');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -238,6 +239,7 @@ class IdempotencyRepository {
       const records = this.read();
       const record = records[key];
       if (!record || !this.tenantMatches(record, tenantId)) return null;
+      assertExpected(record, tenantOptions?.expected);
       if (record.status === 'completed') {
         if (JSON.stringify(record.result) !== JSON.stringify(result ?? null)) {
           const error = new Error('Idempotency record is already completed with a different result');
@@ -268,6 +270,7 @@ class IdempotencyRepository {
       const records = this.read();
       const record = records[key];
       if (!record || !this.tenantMatches(record, tenantId)) return null;
+      assertExpected(record, tenantOptions?.expected);
       if (record.status === 'failed') return record;
       if (record.status === 'completed') {
         const error = new Error('Completed idempotency record cannot be failed');

@@ -1,3 +1,4 @@
+const { assertExpected, checkLocalDecision, validateCheckpoint, requireMatch } = require('../project-decision');
 const crypto = require('crypto');
 
 const TERMINAL_EXECUTION_STATUSES = ['completed', 'failed', 'cancelled'];
@@ -422,9 +423,10 @@ class SqliteIdempotencyRepository {
     }
     return { created: true, key, record: actual };
   }
-  transitionTerminal(key, status, value, { tenantId = null } = {}) {
+  transitionTerminal(key, status, value, { tenantId = null, expected = null } = {}) {
     const record = this.findByKey(key, { tenantId });
     if (!record) return null;
+    assertExpected(record, expected);
     if (record.status !== 'running') return record;
 
     const completedAt = new Date().toISOString();
@@ -447,10 +449,15 @@ class SqliteIdempotencyRepository {
     // A single conditional UPDATE is the terminal compare-and-set. SQLite serializes
     // writers, and the status predicate prevents a late competing terminal writer
     // from replacing the first committed result.
-    this.db.run(
+    if (expected) {
+      tenantClause += ' AND payload = ?';
+      params.push(JSON.stringify(expected));
+    }
+    const updated = this.db.run(
       "UPDATE idempotency SET payload = ?, status = ?, updated_at = ? WHERE key = ? AND status = 'running'" + tenantClause,
       params
     );
+    if (expected) requireMatch(Number(updated.changes) === 1);
     return this.findByKey(key, { tenantId });
   }
   complete(key, result, options = {}) {
@@ -659,6 +666,7 @@ class SqlitePersistence {
     let eventsResult;
     let checkpointResult;
     this.db.transaction(() => {
+      if (options.projectDecision) checkLocalDecision(this, execution, options);
       executionResult = executionMode === 'insert'
         ? this.executions.insert(execution, options)
         : this.executions.update(execution.executionId, execution, options);
@@ -675,6 +683,10 @@ class SqlitePersistence {
         ...options,
         withinTransaction: true
       });
+      if (options.projectDecision) {
+        validateCheckpoint({ snapshot: executionResult, events: eventsResult, checkpoint: checkpointResult },
+          execution, options.projectDecision, options.projectTerminal);
+      }
     });
 
     return {

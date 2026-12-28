@@ -15,6 +15,13 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
 
   async function sendProjectFailure(res, error, executionId, persistencePrincipal) {
     if (!(error instanceof AppError)) return false;
+    if (error.confirmation === 'STATUS_UNCONFIRMED') {
+      res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff', 'X-ORIENT-API-Version': 'v1' });
+      res.end(JSON.stringify({ ok: false, code: 'PROJECT_EXECUTION_STATUS_UNCONFIRMED',
+        message: 'The project outcome could not be confirmed. Do not retry.', retryable: false }));
+      return true;
+    }
     const reconciledUnknown = ['IDEMPOTENCY_RECONCILIATION_CONFLICT', 'IDEMPOTENCY_OPERATION_UNKNOWN'].includes(error.code) &&
       error.projectOutcome?.kind === 'unknown';
     const responseCode = reconciledUnknown ? 'PROJECT_EXECUTION_OUTCOME_UNKNOWN' : error.code;

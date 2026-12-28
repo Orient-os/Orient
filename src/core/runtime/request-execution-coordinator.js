@@ -1,3 +1,4 @@
+const { completeProjectRequest } = require('../execution/project-confirmation');
 'use strict';
 
 const crypto = require('crypto');
@@ -269,8 +270,11 @@ class RequestExecutionCoordinator {
           data: { ...(event.data || {}) }
         }))
       };
-      context.complete();
-      const persistedExecution = await this.persistenceCoordinator.persistExecution(context, 'update', persistencePrincipal);
+      const committedProject = await completeProjectRequest(context, this.persistenceCoordinator, persistencePrincipal);
+      if (committedProject) context = committedProject;
+      else context.complete();
+      const persistedExecution = committedProject?.snapshot() ||
+        await this.persistenceCoordinator.persistExecution(context, 'update', persistencePrincipal);
 
       // Some lightweight runtimes intentionally omit an execution repository.
       // Enforce divergence checks whenever durable state is available; absence
@@ -296,7 +300,7 @@ class RequestExecutionCoordinator {
         });
       }
 
-      await this.persistenceCoordinator.persistEvents(context, persistencePrincipal);
+      if (!committedProject) await this.persistenceCoordinator.persistEvents(context, persistencePrincipal);
 
       const result = loopResult.result;
       return {
@@ -769,8 +773,11 @@ class RequestExecutionCoordinator {
           data: { ...(event.data || {}) }
         }))
       };
-      context.complete();
-      const persistedExecution = await this.persistenceCoordinator.persistExecution(context, 'update', persistencePrincipal);
+      const committedProject = await completeProjectRequest(context, this.persistenceCoordinator, persistencePrincipal);
+      if (committedProject) context = committedProject;
+      else context.complete();
+      const persistedExecution = committedProject?.snapshot() ||
+        await this.persistenceCoordinator.persistExecution(context, 'update', persistencePrincipal);
 
       // A concurrent durable cancellation must remain authoritative on resume,
       // exactly as it does on first execution. Never report success when the
@@ -795,8 +802,10 @@ class RequestExecutionCoordinator {
         });
       }
 
-      await this.persistenceCoordinator.persistEvents(context, persistencePrincipal);
-      await this.persistenceCoordinator.checkpoint(context, 'update', 'execution_completed', persistencePrincipal);
+      if (!committedProject) {
+        await this.persistenceCoordinator.persistEvents(context, persistencePrincipal);
+        await this.persistenceCoordinator.checkpoint(context, 'update', 'execution_completed', persistencePrincipal);
+      }
       if (resumeLease?.leaseId && typeof this.persistence.checkpoints.releaseResumeLease === 'function') {
         await this.persistence.checkpoints.releaseResumeLease(executionId, resumeLease.leaseId, { tenantId: this.tenantId, ...(persistencePrincipal ? { persistencePrincipal } : {}) });
       }
@@ -812,6 +821,7 @@ class RequestExecutionCoordinator {
     } catch (error) {
       // Preserve the last durable checkpoint if the lease was lost or the
       // result of the approval transaction cannot be confirmed.
+      if (error?.confirmation === 'STATUS_UNCONFIRMED') throw error;
       if (error?.recoveryRequired ||
           error?.code === 'CHECKPOINT_RESUME_LEASE_RENEWAL_UNSUPPORTED' ||
           error?.code === 'CHECKPOINT_RESUME_LEASE_LOST' ||

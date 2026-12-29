@@ -4,6 +4,7 @@
 const { createHash } = require('node:crypto');
 const { isDeepStrictEqual: equal } = require('node:util');
 const { createReviewState, readReviewState } = require('./execution-review-contract');
+const ResultReferenceResolver = require('./result-reference-resolver');
 const review = 'needs_review';
 const text = value => typeof value === 'string' && value.length > 0 && value.length <= 200 && value.trim() === value;
 
@@ -48,6 +49,18 @@ function validate(snapshot, terminal) {
     text(target.attemptId) && text(target.projectReservationId) && !target.projectDecision &&
     target.result === null && target.error === null && input && Array.isArray(input.proposals) &&
     input.proposals.length > 0 && input.proposals.length <= 10);
+  // Reconstruct the planned input independently, including after result is cleared.
+  const priorSteps = steps.slice(0, -1).filter(item =>
+    item.planRevision === planRevision && item.status === 'completed' && item.step < step);
+  const previous = steps.at(-2);
+  let planned;
+  try {
+    planned = new ResultReferenceResolver().resolve(plan.steps[step - 1].input, {
+      previousResult: priorSteps.includes(previous) && previous.step === step - 1 ? previous.result : undefined,
+      stepResults: priorSteps
+    });
+  } catch { check(false); }
+  check(equal(planned, input));
   // completeStep retains the preceding tool's output until the next step
   // completes. Accept only the exact proposal consumed by this operation.
   if (snapshot.result !== null) {

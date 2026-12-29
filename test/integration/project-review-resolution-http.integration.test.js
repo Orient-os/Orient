@@ -13,10 +13,10 @@ const AgentService = require('../../src/application/agent/agent.service');
 const createRoutes = require('../../src/interfaces/http/routes/agent.routes');
 const createServer = require('../../src/interfaces/http/server');
 
-const { randomUUID } = require('node:crypto');
+const { randomUUID, createHash } = require('node:crypto');
 const { createPersistencePrincipal } = require('../../src/core/security/persistence-principal');
 const evidence = require('../../src/infrastructure/execution/project-evidence-reader');
-const { createProjectResolution } = require('../../src/infrastructure/execution/project-review-resolution');
+const { createProjectResolution, createSQLiteReviewResolution } = require('../../src/infrastructure/execution/project-review-resolution');
 
 async function exercise(t, mode) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-review-http-'));
@@ -28,13 +28,18 @@ async function exercise(t, mode) {
   });
   fs.mkdirSync(path.join(root, 'project'));
   const id = 'confirm-resolution';
+  const directory = path.join(root, 'evidence');
+  const reason = mode === 'conflict' ? 'reconciliation_conflict' : 'outcome_unknown';
   const first = await open(root, 'sqlite');
   try {
-    await scenario(first.db, 'resolution', { answer: null, reason: 'outcome_unknown' });
+    await scenario(first.db, 'resolution', {
+      reason, answer: mode === 'conflict' ? { status: 'conflict', reason: 'operation_receipt_identity_conflict' } : null
+    });
   } finally { await first.close(); }
 
   app = await open(root, 'sqlite');
   const calls = [];
+  let changedReview;
   const { ownerAuth, cookie, csrfToken } = await testOwnerSession();
   app.runtime.ownerSessionAuthorizer = value => ownerAuth.isActiveSession(value);
   app.runtime.requestExecutionCoordinator.ownerSessionAuthorizer = app.runtime.ownerSessionAuthorizer;
@@ -67,8 +72,18 @@ async function exercise(t, mode) {
     Object.assign(row, scope, { revision: 2, phase: 'dispatched', completedAt: null, result: null, error: null,
       owner: { attemptId: binding.attempt.attemptId, executorId: 'fixture', authority: 1, mode: 'execution' } });
     db.run('UPDATE idempotency SET payload=? WHERE key=?', [JSON.stringify(row), scope.operationId]);
-    // Windows cannot inspect Linux after-images. Only the evidence report is simulated.
-    t.mock.method(evidence, 'inspectForResolution', async () => ({
+    if (mode === 'real') {
+      const Store = require('../../src/infrastructure/execution/project-operation-receipt-store');
+      const store = new Store({ directory });
+      const { tenantId, operationId, workspaceId, changeSetHash } = scope;
+      const identity = { tenantId, operationId, workspaceId, changeSetHash };
+      const [change] = binding.plan.input.proposals;
+      store.beginIntent({ ...identity, changes: [{ action: change.action, path: change.path,
+        beforeExists: false, beforeMode: null, beforeType: 'absent', beforeContent: null,
+        beforeContentSha256: null, afterContentSha256: createHash('sha256').update(change.content).digest('hex') }] });
+      store.write({ ...identity, requireIntentJournal: true, result: { status: 'verified',
+        verification: { status: 'passed', failed: 0 }, changeSet: { changes: [change] } } });
+    } else t.mock.method(evidence, 'inspectForResolution', async () => ({
       kind: 'evidence_report', relation: 'matched', workspace: 'after',
       receipt: { state: 'present', version: 1, legacy: false, record: 'verified', count: 1 },
       intent: { state: 'present', version: 3, legacy: false, record: 'pending', count: 1 }
@@ -76,8 +91,12 @@ async function exercise(t, mode) {
   }
   // Construct the real check separately for every authenticated request.
   function check(principal, review) {
-    return createProjectResolution({ db, principal, directory: root, review,
-      isActive: review ? sessionId => ownerAuth.isActiveSession(sessionId) : undefined,
+    if (review) return createSQLiteReviewResolution({
+      adapter: app.db, principal, review, directory, workspaceRoot: path.join(root, 'project'),
+      isActive: sessionId => ownerAuth.isActiveSession(sessionId),
+      storeId: generation.storeId, epoch: generation.epoch, readGeneration: () => ({ ...generation })
+    });
+    return createProjectResolution({ db, principal, directory,
       storeId: generation.storeId, epoch: generation.epoch, readGeneration: () => ({ ...generation }),
       readContext: () => context(principal) });
   }
@@ -87,6 +106,35 @@ async function exercise(t, mode) {
     const resolve = async () => {
       calls.push({ executionId, scope: { persistencePrincipal: principal, tenantId: principal.tenantId } });
       if (mode === 'unresolved') return { kind: 'unresolved', retryable: false };
+      if (mode === 'epoch') generation.epoch = randomUUID();
+      if (mode === 'corrupt') db.run('UPDATE checkpoints SET snapshot_sha256=? WHERE execution_id=?', ['bad', id]);
+      if (mode === 'different') {
+        const snapshot = structuredClone(review);
+        snapshot.requestId = 'changed';
+        db.run('UPDATE checkpoints SET snapshot=?,snapshot_sha256=? WHERE execution_id=?',
+          [JSON.stringify(snapshot), app.db.checkpoints.digest(snapshot), id]);
+      }
+      if (mode === 'lost-checkpoint') db.run('DELETE FROM checkpoints WHERE execution_id=?', [id]);
+      if (mode === 'changed') {
+        const snapshot = structuredClone(review);
+        snapshot.requestId = 'consistent-but-new';
+        const payload = JSON.stringify(snapshot);
+        db.run('UPDATE executions SET payload=? WHERE execution_id=?', [payload, id]);
+        db.run('UPDATE checkpoints SET snapshot=?, snapshot_sha256=? WHERE execution_id=?',
+          [payload, app.db.checkpoints.digest(snapshot), id]);
+        const store = require('../../src/infrastructure/persistence/project-review-v2');
+        const { confirmReview } = require('../../src/core/execution/project-review-v2');
+        changedReview = confirmReview(store.read(app.db, id, options));
+      }
+      if (mode === 'lost-at-commit' || mode === 'reservation-at-commit') {
+        const transaction = db.transaction.bind(db);
+        t.mock.method(db, 'transaction', fn => {
+          if (mode === 'reservation-at-commit') {
+            db.run('DELETE FROM idempotency WHERE key=?', [review.steps.at(-1).operationId]);
+          } else db.run('DELETE FROM checkpoints WHERE execution_id=?', [id]);
+          return transaction(fn);
+        }, { times: 1 });
+      }
       return bound();
     };
     resolve.read = bound.read;
@@ -126,6 +174,34 @@ async function exercise(t, mode) {
   assert.equal(calls.length, 0);
   assert.deepEqual(await state(), before);
   assert.equal(before.resolutions.length, 0);
+  if (mode === 'real') {
+    const pending = await post({});
+    assert.equal(pending.status, 200);
+    assert.equal((await pending.json()).resolution.kind, 'unresolved');
+    assert.deepEqual(await state(), before);
+    fs.writeFileSync(path.join(root, 'project', 'test.txt'), 'sample', { mode: 0o600 });
+    const reply = await post({});
+    assert.equal(reply.status, 200);
+    const result = await reply.json();
+    assert.equal(result.task.status, 'needs_review');
+    assert.equal(result.resolution.kind, 'verified');
+    assert.equal(rows().length, 1);
+    assert.deepEqual(await state(), { ...before, resolutions: structuredClone(rows()) });
+    return;
+  }
+  if (['lost-checkpoint', 'lost-at-commit', 'corrupt', 'different', 'epoch', 'changed', 'reservation-at-commit'].includes(mode)) {
+    const reply = await post({});
+    assert.equal(reply.status, 503);
+    const body = await reply.json();
+    assert.equal(body.code, 'PROJECT_EXECUTION_STATUS_UNCONFIRMED');
+    assert.equal(body.retryable, false);
+    assert.equal(evidence.inspectForResolution.mock.callCount(), mode.endsWith('-at-commit') ? 1 : 0);
+    assert.equal(rows().length, 0);
+    if (mode === 'changed') assert.equal(changedReview.requestId, 'consistent-but-new');
+    if (mode === 'reservation-at-commit') assert.deepEqual(await state(), { ...before, reservation: null });
+    if (mode.startsWith('lost-')) assert.deepEqual(await state(), { ...before, checkpoint: null });
+    return;
+  }
   if (mode === 'readback') {
     const outcome = await check(options.persistencePrincipal)();
     assert.equal(outcome.kind, 'verified');
@@ -142,7 +218,7 @@ async function exercise(t, mode) {
     const detail = await get();
     assert.equal(detail.status, 200);
     assert.deepEqual((await detail.json()).task, {
-      id, status: 'needs_review', review: { reason: 'outcome_unknown', retryable: false }, resolution: outcome
+      id, status: 'needs_review', review: { reason, retryable: false }, resolution: outcome
     });
     assert.equal(calls.length, 0);
     assert.equal(evidence.inspectForResolution.mock.callCount(), 1);
@@ -206,7 +282,7 @@ async function exercise(t, mode) {
   assert.equal(persistencePrincipal.role, 'owner');
   assert.equal(persistencePrincipal.userId, before.execution.userId);
   assert.deepEqual(body, {
-    ok: true, task: { id, status: 'needs_review', review: { reason: 'outcome_unknown', retryable: false } },
+    ok: true, task: { id, status: 'needs_review', review: { reason, retryable: false } },
     resolution: { kind: 'unresolved', retryable: false }
   });
 }
@@ -217,3 +293,12 @@ test('SQLite owner HTTP concurrent verified requests return one durable result',
 test('SQLite owner HTTP missing resolution table refuses without provisioning', t => exercise(t, 'missing'));
 test('SQLite direct control refuses missing table without provisioning', t => exercise(t, 'missing-control'));
 test('SQLite owner task reads verified time after reopen without replay or evidence inspection', t => exercise(t, 'readback'));
+
+test('SQLite owner check refuses checkpoint loss after route validation', t => exercise(t, 'lost-checkpoint'));
+test('SQLite owner check refuses checkpoint loss immediately before recording', t => exercise(t, 'lost-at-commit'));
+
+for (const mode of ['corrupt', 'different', 'epoch', 'changed', 'reservation-at-commit', 'conflict']) {
+  test('SQLite owner review after validation: ' + mode, t => exercise(t, mode));
+}
+test('SQLite owner HTTP requires real matching receipt, intent and workspace after reopen',
+  { skip: process.platform !== 'linux' }, t => exercise(t, 'real'));

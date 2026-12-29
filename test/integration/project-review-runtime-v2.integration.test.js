@@ -18,7 +18,7 @@ test('default composition exposes neither V2 routes, evidence resolution nor wri
   for (const file of fs.readdirSync(root, { recursive: true })) {
     if (!file.endsWith('.js') || ['project-reservation-writer.js', 'project-review-resolution.js'].includes(path.basename(file))) continue;
     assert.doesNotMatch(fs.readFileSync(path.join(root, file), 'utf8'),
-      /project-reservation-writer|createReservationWriter|project-review-resolution|createProjectResolution/, file);
+      /project-reservation-writer|createReservationWriter|project-review-resolution|createProjectResolution|createSQLiteReviewResolution/, file);
   }
 });
 

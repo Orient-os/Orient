@@ -11,9 +11,10 @@ const tool = 'project.execute_change';
 const tenantId = 'local';
 const principal = createPersistencePrincipal({ tenantId, userId: 'owner', role: 'owner', sessionId: 'fixture' });
 const options = { tenantId, persistencePrincipal: principal };
-const plan = { intent: tool, confidence: 1, steps: [{ step: 1, tool, input: { proposals: [{ action: 'create', path: 'test.txt', content: 'sample' }] } }] };
+const defaultPlan = { intent: tool, confidence: 1, steps: [{ step: 1, tool, input: { proposals: [{ action: 'create', path: 'test.txt', content: 'sample' }] } }] };
 
 async function scenario(adapter, mode, recovery) {
+  const plan = recovery?.plan ?? defaultPlan;
   const db = adapter.idempotency;
   const id = 'confirm-' + mode;
   const context = new ExecutionContext({ requestId: id, input: 'test', executionId: id, tenantId, userId: 'owner' });
@@ -24,7 +25,9 @@ async function scenario(adapter, mode, recovery) {
   context.transitionAgentTo('executing');
   const published = [];
   const coordinator = new Coordinator({
-      projectReviewStore: require('../../src/infrastructure/persistence/project-review-v2'), persistence: adapter, tenantId,
+    ...(recovery && !recovery.withoutReviewStore
+      ? { projectReviewStore: require('../../src/infrastructure/persistence/project-review-v2') } : {}),
+    persistence: adapter, tenantId,
     progressHub: { publish: packet => published.push(...packet.events) } });
   await coordinator.persistExecution(context, 'insert', principal);
   const calls = { dispatch: 0, fail: 0, complete: 0 };
@@ -168,15 +171,49 @@ async function scenario(adapter, mode, recovery) {
     const saved = await adapter.checkpoints.findLatest(id, options);
     const { answer, reason } = recovery;
     const restored = ExecutionContext.restore(structuredClone(saved.snapshot));
+    let reconciled = 0;
     const reconcileOperation = async () => {
+      reconciled++;
       if (answer instanceof Error) throw answer;
       return answer;
     };
+    const checkpoints = [];
     const runtime = { ...options, planRevision: 1, reconcileOperation,
       onCheckpoint: async ({ reason: label, candidate }) => {
+        checkpoints.push(label);
         if (mode === 'review_race') await db.complete(key, { status: 'other' }, options);
         return coordinator.checkpoint(candidate || restored, 'update', label, principal);
       } };
+    if (recovery.withoutReviewStore || recovery.forceV2) {
+      const before = await adapter.events.findByExecutionId(id, options);
+      assert.equal(row.status, 'running');
+      assert.equal(snapshot.status, 'running');
+      assert.equal(saved.snapshot.status, 'running');
+      if (recovery.withoutReviewStore) assert.equal(coordinator.projectReviewStore, null);
+      await assert.rejects(loop.run({ plan, context: restored, runtimeContext: runtime }), error => {
+        assert.equal(error.statusCode, 503);
+        assert.equal(error.code, 'STATUS_UNCONFIRMED');
+        assert.equal(error.confirmation, 'STATUS_UNCONFIRMED');
+        assert.equal(error.retryable, false);
+        assert.equal(error.recoveryRequired, true);
+        if (recovery.forceV2) assert.equal(error.cause?.code, 'PROJECT_REVIEW_UNCONFIRMED');
+        return true;
+      });
+      assert.equal(reconciled, 1);
+      assert.deepEqual(checkpoints, ['project_review']);
+      assert.deepEqual(calls, { dispatch: 1, fail: 0, complete: 1 });
+      assert.deepEqual(await adapter.executions.findById(id, options), snapshot);
+      assert.deepEqual(await adapter.checkpoints.findLatest(id, options), saved);
+      assert.deepEqual(await adapter.events.findByExecutionId(id, options), before);
+      const current = await db.findByKey(key, options);
+      assert.equal(restored.steps[0].projectReview, undefined);
+      assert.equal(restored.events.some(event => event.type === 'execution.step.failed'), false);
+      if (mode === 'review_race') {
+        assert.equal(current.status, 'completed');
+        assert.deepEqual(current.result, { status: 'other' });
+      } else assert.deepEqual(current, row);
+      return;
+    }
     await assert.rejects(loop.run({ plan, context: restored, runtimeContext: runtime }),
       { confirmation: mode === 'review_race' ? 'STATUS_UNCONFIRMED' : 'REVIEW_CONFIRMED', retryable: false });
     assert.equal(restored.events.some(event => event.type === 'execution.step.failed'), false);
@@ -207,14 +244,23 @@ async function scenario(adapter, mode, recovery) {
   if (mode === 'winner_failed') assert.equal(row.status, 'failed');
   if (mode === 'winner_completed') assert.deepEqual(row.result, { status: 'other' });
 }
-async function cases(t, adapter) {
+async function cases(t, adapter, { withoutReviewStore = false } = {}) {
   for (const [label, answer, reason] of [
     ['review_race', null, null],
     ['absent', null, 'outcome_unknown'],
     ['pending', { status: 'conflict', reason: 'operation_outcome_unknown' }, 'outcome_unknown'],
     ['mismatch', { status: 'conflict', reason: 'operation_receipt_identity_conflict' }, 'reconciliation_conflict'],
     ['unavailable', new Error('evidence unavailable'), 'outcome_unknown']
-  ]) await t.test(label, () => scenario(adapter, label, { answer, reason }));
+  ]) await t.test(withoutReviewStore ? label + ' without V2 returns 503' : label,
+    () => scenario(adapter, label, { answer, reason, withoutReviewStore }));
+  if (withoutReviewStore) {
+    // Match JSONB key order for this probe only. A mismatched operationId would
+    // fail validation before reaching the unsupported adapter branch.
+    const plan = structuredClone(defaultPlan);
+    plan.steps[0].input.proposals = [{ path: 'test.txt', action: 'create', content: 'sample' }];
+    await t.test('explicit V2 injection rejects an unsupported adapter', () =>
+      scenario(adapter, 'forced_v2', { answer: null, forceV2: true, plan }));
+  }
   if (adapter.aggregateJournalPath) await t.test('sync_failure', () => scenario(adapter, 'sync_failure'));
   for (const mode of ['ok', 'missing', 'fail_missing', 'reject', 'lost', 'late', 'winner_failed',
     'winner_completed', 'wrong_id', 'empty', 'start', 'aggregate_failure', 'replaced', 'empty_start', 'before_publish',

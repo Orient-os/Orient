@@ -135,7 +135,8 @@ async function open(root, mode) {
 
 // Stop in the real agent loop after the verified tool return, before the first
 // terminal storage write. No reservation or checkpoint is synthesized.
-async function cut(root, mode, request) {
+async function cut(root, mode, serializedRequest) {
+  const request = JSON.parse(serializedRequest);
   const worker = await open(root, mode);
   const repo = worker.db.idempotency;
   const complete = repo.complete.bind(repo);
@@ -158,8 +159,8 @@ async function cut(root, mode, request) {
 }
 
 if (require.main === module && process.argv[2] === 'cut') {
-  cut(process.argv[3], process.argv[4], JSON.parse(process.argv[5])).catch(error => {
-    console.error(error);
+  cut(process.argv[3], process.argv[4], process.argv[5]).catch(() => {
+    console.error('Cut worker failed.');
     process.exitCode = 2;
   });
 }

@@ -187,3 +187,13 @@ for (const mode of ['json', 'sqlite']) {
     assert.deepEqual(replies, [expected, expected, expected]);
   });
 }
+
+test('cut worker reports a fixed failure without exposing error details', t => {
+  for (const request of ['{}', 'invalid-request']) {
+    const result = spawnSync(process.execPath, [
+      require.resolve('../helpers/today-runtime'), 'cut', project(t), 'invalid-mode', request
+    ], { encoding: 'utf8', timeout: 30000, env: { ...process.env, NODE_NO_WARNINGS: '1' } });
+    assert.equal(result.status, 2);
+    assert.equal(result.stderr.trim(), 'Cut worker failed.');
+  }
+});

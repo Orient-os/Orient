@@ -1,4 +1,5 @@
 'use strict';
+const copyAnswerApp = require('../helpers/copy-answer-app');
 const test=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),net=require('node:net');
 const {once}=require('node:events'),{execFileSync}=require('node:child_process');
@@ -178,8 +179,7 @@ async function exercise(){
 for(const engine of ['json','sqlite'])for(const flag of ['0','1'])test('actual app v3 turn admission '+engine+' flag='+flag,{timeout:90000,skip:process.platform!=='linux'},async()=>{
  const source=path.resolve(__dirname,'../..'),root=fs.mkdtempSync(path.join(os.tmpdir(),'orient-2c-turn-'));
  try{
-  const project=path.join(root,'project');fs.cpSync(source,project,{recursive:true,filter(file){const top=path.relative(source,file).split(path.sep)[0];return !['.git','node_modules','data','.orient-data','coverage','artifacts'].includes(top)&&!top.startsWith('.env');}});
-  if(fs.existsSync(path.join(source,'node_modules')))fs.symlinkSync(path.join(source,'node_modules'),path.join(project,'node_modules'),'junction');
+  const project=path.join(root,'project');copyAnswerApp(source, project);
   const probe=net.createServer();probe.listen(0,'127.0.0.1');await once(probe,'listening');const port=probe.address().port;await new Promise(r=>probe.close(r));
   execFileSync(process.execPath,['-e','('+exercise.toString()+')().catch(e=>{console.error(e);process.exit(1);});'],{cwd:project,timeout:80000,maxBuffer:2*1024*1024,env:{...process.env,NODE_ENV:'test',ORIENT_TEST_COMPOSITION:'1',
    ORIENT_OWNER_BOOTSTRAP_PASSWORD:'fixture-bootstrap-owner-8Z!',ORIENT_OWNER_EMAIL:'turn-fixture@orient.invalid',ORIENT_DATA_DIR:path.join(project,'.orient-data'),ORIENT_ACTION_AUDIT_DIRECTORY:path.join(root,'audit'),

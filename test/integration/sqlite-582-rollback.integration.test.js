@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const {createHash} = require('node:crypto');
 const {execFileSync} = require('node:child_process');
@@ -22,9 +23,18 @@ function run(moduleName, file, seed=false) {
     } finally { db.close(); }`;
   return JSON.parse(execFileSync(process.execPath,['--no-warnings','-e',script,moduleName,file,String(seed)],{stdio:'pipe'}));
 }
-test('upgrade on open, refuse downgrade, restore complete cold v2 copy', t=>{
-  const dir=fs.mkdtempSync(path.resolve('trial-'));
+function rollbackWorkspace(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-rollback-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const source = fs.realpathSync(path.resolve(__dirname, '../..'));
+  const relative = path.relative(source, fs.realpathSync(dir));
+  assert.ok(path.isAbsolute(relative) || relative.startsWith('..' + path.sep),
+    'rollback workspace must be outside the source tree');
+  return dir;
+}
+
+test('upgrade on open, refuse downgrade, restore complete cold v2 copy', t=>{
+  const dir = rollbackWorkspace(t);
   const live=path.join(dir,'live.db'), backup=path.join(dir,'before.db'), restored=path.join(dir,'restored.db');
   const digest=file=>createHash('sha256').update(fs.readFileSync(file)).digest('hex');
   const copy=(from,to)=>{fs.copyFileSync(from,to,fs.constants.COPYFILE_EXCL);assert.equal(digest(from),digest(to));};
@@ -48,8 +58,7 @@ test('upgrade on open, refuse downgrade, restore complete cold v2 copy', t=>{
 });
 
 test('interrupted migration rolls back the lease column and keeps v2 readable', t=>{
-  const dir=fs.mkdtempSync(path.resolve('trial-'));
-  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const dir = rollbackWorkspace(t);
   const file=path.join(dir,'migration.db');
   const before=run(old,file,true);
   const DB=require(old);
@@ -68,8 +77,7 @@ test('interrupted migration rolls back the lease column and keeps v2 readable', 
 });
 
 test('worker dies after ALTER and before v3 marker, then original schema reopens', t=>{
-  const dir=fs.mkdtempSync(path.resolve('trial-'));
-  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const dir = rollbackWorkspace(t);
   const file=path.join(dir,'worker.db');
   const before=run(old,file,true);
   const worker = require('node:child_process').spawnSync(process.execPath,['--no-warnings','-e',`

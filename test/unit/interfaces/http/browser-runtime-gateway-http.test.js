@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const OwnerIdentityService = require('../../../../src/core/security/owner-identity-service');
 const OwnerIdentityRuntimeAdapter = require('../../../../src/core/security/owner-identity-runtime-adapter');
@@ -44,8 +45,12 @@ async function fixture(t, options = {}) {
   let websiteHandler;
   let ownerPassword = OWNER_PASSWORD;
   if (options.persistedOwner) {
-    const dataDir = fs.mkdtempSync(path.join(__dirname, '.orient-pairing-owner-'));
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-pairing-owner-'));
     t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const source = fs.realpathSync(path.resolve(__dirname, '../../../..'));
+    const relative = path.relative(source, fs.realpathSync(dataDir));
+    assert.ok(path.isAbsolute(relative) || relative.startsWith('..' + path.sep),
+      'pairing workspace must be outside the source tree');
     const identity = new FixtureOwnerIdentity({
       stateFile: path.join(dataDir, 'owner.json'),
       bootstrapPassword: OWNER_PASSWORD,

@@ -101,6 +101,7 @@ class OrientRuntime {
     approvalDecisionAuthorizer = null,
     ownerSessionAuthorizer = null,
     projectReviewStore = null,
+    projectReviewFactory = null,
     deferPersistenceStartup = false,
     persistenceCapabilities = null,
     credentialVault = null
@@ -288,6 +289,7 @@ class OrientRuntime {
     });
 
     this.projectReviewStore = projectReviewStore;
+    this.projectReviewFactory = projectReviewFactory;
     this.agentExecutionCoordinator = new AgentExecutionCoordinator({
       agentOrchestrator: this.agentOrchestrator,
       agentLoop: this.agentLoop,

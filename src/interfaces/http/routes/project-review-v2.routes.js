@@ -11,7 +11,7 @@ function send(res, status, body) {
 
 // Internal factory only. read must be a fresh, scoped, consistent aggregate
 // lookup. Neither the submitted body nor the write result establishes durability.
-module.exports = function createReviewRoutes({ read, resolve }) {
+module.exports = function createReviewRoutes({ read, resolve, readResolution }) {
   async function project(res, id, principal, action) {
     const reject = (status, code) => send(res, status, { ok: false, code, retryable: false,
       ...(status === 503 ? { message: code === 'PROJECT_REVIEW_STORE_NOT_PROVISIONED'
@@ -33,11 +33,29 @@ module.exports = function createReviewRoutes({ read, resolve }) {
     }
     const { reason } = saved.steps.at(-1).projectReview;
     const task = { id, status: saved.status, review: { reason, retryable: false } };
-    if (action === 'task') return send(res, 200, { ok: true, task });
+    const scope = { persistencePrincipal: principal, tenantId: principal.tenantId };
+    async function recorded() {
+      const result = await readResolution(id, scope, saved);
+      if (result === null) return null;
+      if (result?.kind !== 'verified' || result.retryable !== false ||
+          typeof result.checkedAt !== 'string' || new Date(result.checkedAt).toISOString() !== result.checkedAt) {
+        throw new Error('Invalid resolution');
+      }
+      return { kind: 'verified', checkedAt: result.checkedAt, retryable: false };
+    }
+    if (action === 'task') {
+      if (reason === 'outcome_unknown' && typeof readResolution === 'function') {
+        try {
+          const result = await recorded();
+          if (result) task.resolution = result;
+        } catch { return reject(503, 'PROJECT_EXECUTION_STATUS_UNCONFIRMED'); }
+      }
+      return send(res, 200, { ok: true, task });
+    }
     if (action === 'resolve') {
       if (typeof resolve !== 'function') return reject(503, 'PROJECT_REVIEW_STORE_NOT_PROVISIONED');
       try {
-        const outcome = await resolve(id, { persistencePrincipal: principal, tenantId: principal.tenantId });
+        const outcome = await resolve(id, scope, saved);
         if (outcome?.kind === 'denied') return reject(404, 'EXECUTION_NOT_FOUND');
         if (outcome?.kind === 'store_not_provisioned') return reject(503, 'PROJECT_REVIEW_STORE_NOT_PROVISIONED');
         if (outcome?.kind === 'unresolved' && outcome.retryable === false) {
@@ -46,6 +64,12 @@ module.exports = function createReviewRoutes({ read, resolve }) {
         if (reason === 'outcome_unknown' && outcome?.retryable === false &&
             ['verified', 'cancelled_before_effect'].includes(outcome.kind) &&
             typeof outcome.checkedAt === 'string' && new Date(outcome.checkedAt).toISOString() === outcome.checkedAt) {
+          if (typeof readResolution === 'function') {
+            const stored = await recorded();
+            if (!stored || stored.kind !== outcome.kind || stored.checkedAt !== outcome.checkedAt) {
+              return reject(503, 'PROJECT_EXECUTION_STATUS_UNCONFIRMED');
+            }
+          }
           return send(res, 200, { ok: true, task,
             resolution: { kind: outcome.kind, checkedAt: outcome.checkedAt, retryable: false } });
         }

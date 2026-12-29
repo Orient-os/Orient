@@ -54,6 +54,12 @@
   }
   function projectFailure(task) {
     if (task?.status === 'needs_review') {
+      const result = task.resolution;
+      if (task.review?.reason === 'outcome_unknown' && result?.kind === 'verified' &&
+          result.retryable === false && typeof result.checkedAt === 'string' &&
+          Number.isFinite(Date.parse(result.checkedAt)) && new Date(result.checkedAt).toISOString() === result.checkedAt) {
+        return 'الحالة الأصلية: النتيجة غير مؤكدة. نتيجة المراجعة: تم التحقق من التنفيذ بالأدلة. وقت التحقق: ' + result.checkedAt;
+      }
       return task.review?.reason === 'reconciliation_conflict'
         ? 'تعارض في أدلة التنفيذ. راجع الحالة قبل أي إجراء جديد.'
         : 'النتيجة غير مؤكدة. لن يعيد أورينت التنفيذ تلقائيًا. راجع النتيجة قبل تكرار الطلب.';

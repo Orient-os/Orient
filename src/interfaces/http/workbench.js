@@ -50,8 +50,19 @@
     const labels = { needs_review: 'النتيجة غير مؤكدة', queued: 'في الانتظار', pending: 'معلق', running: 'قيد التنفيذ', paused: 'متوقف مؤقتًا', awaiting_approval: 'ينتظر الموافقة', completed: 'مكتمل', failed: 'فشل', cancelled: 'أُلغي', rejected: 'مرفوض', unknown: 'غير معروف' };
     return labels[key] || String(value || 'غير معروف');
   };
+  function verifiedResolution(task) {
+    const result = task.resolution;
+    return task.status === 'needs_review' && task.review?.reason === 'outcome_unknown' &&
+      result?.kind === 'verified' && result.retryable === false && typeof result.checkedAt === 'string' &&
+      Number.isFinite(Date.parse(result.checkedAt)) && new Date(result.checkedAt).toISOString() === result.checkedAt
+      ? result : null;
+  }
   function projectFailure(task) {
     if (task?.status === 'needs_review') {
+      const result = verifiedResolution(task);
+      if (result) {
+        return 'الحالة الأصلية: النتيجة غير مؤكدة. نتيجة المراجعة: تم التحقق من التنفيذ بالأدلة. وقت التحقق: ' + result.checkedAt;
+      }
       return task.review?.reason === 'reconciliation_conflict'
         ? 'تعارض في أدلة التنفيذ. راجع الحالة قبل أي إجراء جديد.'
         : 'النتيجة غير مؤكدة. لن يعيد أورينت التنفيذ تلقائيًا. راجع النتيجة قبل تكرار الطلب.';
@@ -248,8 +259,14 @@
     root.replaceChildren();
     const grid = document.createElement('div');
     grid.className = 'detail-grid';
+    const resolution = verifiedResolution(task);
+    const statusFields = resolution ? [
+      ['الحالة الأصلية', statusLabel(task.status)],
+      ['نتيجة المراجعة', 'تم التحقق من التنفيذ بالأدلة'],
+      ['وقت التحقق', resolution.checkedAt]
+    ] : [['الحالة', taskLabel(task)]];
     const values = [
-      ['الحالة', taskLabel(task)],
+      ...statusFields,
       ['الخطوة الحالية', task.currentStep == null ? 'غير متاحة' : task.currentStep],
       ['الإلغاء مطلوب', task.cancellationRequested ? 'نعم' : 'لا'],
       ['وقت الإنشاء', safeDate(task.createdAt)],

@@ -797,6 +797,19 @@ class AgentService {
     return this.runtime.getExecutionApprovals(executionId, options);
   }
 
+  // Only trusted, request-scoped dependencies. No default evidence store.
+  get projectReviewActions() {
+    const { persistence, projectReviewFactory } = this.runtime;
+    if (typeof projectReviewFactory !== 'function' || persistence?.health?.().adapter !== 'sqlite') return {};
+    const bind = (id, scope, review) => projectReviewFactory({
+      id, principal: scope.persistencePrincipal, review
+    });
+    return {
+      resolve: (id, scope, review) => bind(id, scope, review)(),
+      readResolution: (id, scope, review) => bind(id, scope, review).read()
+    };
+  }
+
   get projectReviewReader() {
     const { projectReviewStore, persistence } = this.runtime;
     if (!projectReviewStore) return null;

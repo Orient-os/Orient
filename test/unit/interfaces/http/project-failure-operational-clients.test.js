@@ -37,7 +37,7 @@ test('operational HTML script fixture extraction is case-insensitive', () => {
     assert.equal(extractScript('<' + tag + '>fixture</' + tag + '>'), 'fixture');
   }
 });
-async function launch(filename, kind, storage = new Map()) {
+async function launch(filename, kind, storage = new Map(), resolution) {
   const nodes = new Map(), calls = [];
   const get = id=> { if(!nodes.has(id))nodes.set(id,new Element()); return nodes.get(id); };
   const uncertain = kind === 'unconfirmed';
@@ -62,7 +62,7 @@ async function launch(filename, kind, storage = new Map()) {
       if(url.startsWith('/executions?'))return response({executions:[item],total:1});
       if(url==='/executions/e1')return response(item);
       if(url.startsWith('/api/v1/tasks?'))return response({items:[task],page:{total:1}});
-      if(url==='/api/v1/tasks/e1')return response({task});
+      if(url==='/api/v1/tasks/e1')return response({task: { ...task, resolution }});
       if(url.includes('/events?'))return response({items:[]});
       return response({});
     }
@@ -152,4 +152,21 @@ test('dashboard and workbench visibly stop on a review instead of reporting succ
   assert.match(bench.get('submitMessage').textContent, /النتيجة غير مؤكدة/);
   assert.match(text(bench.get('taskList')), /النتيجة غير مؤكدة/);
   assert.equal(bench.calls.filter(c => c.method === 'POST').length, 1);
+});
+
+test('workbench detail separates the original review from a dated verification', async () => {
+  const checkedAt = '2026-12-29T10:11:12.000Z';
+  const h = await launch('workbench.js', 'review', new Map(), { kind: 'verified', checkedAt, retryable: false });
+  await h.get('taskList').children[0].dispatch('click');
+  await new Promise(resolve => setImmediate(resolve));
+  const detail = text(h.get('taskDetails'));
+  assert.match(detail, /النتيجة غير مؤكدة/);
+  assert.match(detail, /تم التحقق من التنفيذ بالأدلة/);
+  const fields = Object.fromEntries(h.get('taskDetails').querySelectorAll('.detail-cell')
+    .map(cell => cell.children.map(node => node.textContent)));
+  assert.equal(fields['الحالة الأصلية'], 'النتيجة غير مؤكدة');
+  assert.equal(fields['نتيجة المراجعة'], 'تم التحقق من التنفيذ بالأدلة');
+  assert.equal(fields['وقت التحقق'], checkedAt);
+  assert.equal(fields['الخطوة الحالية'], 'غير متاحة');
+  assert.equal(h.calls.filter(c => c.method === 'POST').length, 0);
 });

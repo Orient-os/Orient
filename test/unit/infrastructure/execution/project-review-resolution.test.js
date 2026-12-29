@@ -65,7 +65,8 @@ async function fixture(t, reason = 'outcome_unknown', provision = true) {
     const mock = t.mock.method(evidence, 'inspectForResolution', readEvidence);
     return createProjectResolution({ db: db(), ...binding })().finally(() => mock.mock.restore());
   }
-  return { check, db, row, put, context, principal, generation, root, reopen: async () => { await service.close(); service = open(); } };
+  const lookup = overrides => require(subject).createProjectResolution({ ...ports, db: db(), ...overrides }).read();
+  return { check, lookup, db, row, put, context, principal, generation, root, reopen: async () => { await service.close(); service = open(); } };
 }
 
 test('verified historical effect survives reopen without rewriting the held attempt or reservation', async t => {
@@ -242,3 +243,39 @@ test('a documented cancellation is checked against real absence of both records 
     assert.equal((await inspect()).kind, 'cancelled_before_effect');
     assert.deepEqual(fs.readdirSync(directory), []);
   });
+
+test('stored verification is scoped to the authenticated attempt and live session', async t => {
+  const f = await fixture(t);
+  const saved = await f.check();
+  assert.equal(saved.kind, 'verified');
+  const review = { ...f.context.execution, steps: [f.context.attempt] };
+  const bound = { review, isActive: () => true };
+  assert.deepEqual(await f.lookup(bound), saved);
+  assert.equal((await f.lookup({ ...bound, isActive: () => false })).kind, 'unconfirmed');
+  for (const patch of [{ attemptId: randomUUID() }, { projectReservationId: randomUUID() }, { operationId: '0'.repeat(64) }]) {
+    const different = { ...review, steps: [{ ...f.context.attempt, ...patch }] };
+    assert.equal((await f.lookup({ ...bound, review: different })).kind, 'denied');
+  }
+  assert.equal((await f.lookup({ ...bound, review: { ...review, executionId: 'other' } })).kind, 'denied');
+});
+
+test('expired authority during evidence inspection prevents recording a decision', async t => {
+  const f = await fixture(t);
+  let active = true;
+  const result = await f.check({
+    isActive: () => active,
+    readEvidence: async () => { active = false; return verified; }
+  });
+  assert.notEqual(result.kind, 'verified');
+  assert.deepEqual(f.db().query('SELECT * FROM project_review_resolutions'), []);
+});
+
+test('review-bound resolution requires a session checker at construction', () => {
+  const { createProjectResolution } = require(subject);
+  for (const isActive of [undefined, null, false, true, 'active', {}]) {
+    assert.throws(() => createProjectResolution({ review: {}, isActive }),
+      { name: 'TypeError', code: 'PROJECT_REVIEW_SESSION_CHECK_REQUIRED' });
+  }
+  assert.doesNotThrow(() => createProjectResolution({ review: {}, isActive: () => false }));
+  assert.doesNotThrow(() => createProjectResolution({}));
+});

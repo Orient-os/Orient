@@ -6,7 +6,7 @@ const { createRuntimeResponseV1, MAX_ASSISTANT_TEXT_CHARS } = require('../contra
 
 function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated = null } = {}) {
   const read = agentService?.projectReviewReader;
-  const review = read ? require('./project-review-v2.routes')({ read }) : null;
+  const review = read ? require('./project-review-v2.routes')({ ...agentService.projectReviewActions, read }) : null;
   function sendHold(req, res, error, id, principal) {
     if (!require('../../../core/execution/project-confirmation').isReviewHold(error)) return false;
     if (!review) throw require('../../../core/execution/project-confirmation').uncertain();

@@ -55,6 +55,19 @@ test('a completed proposal is intermediate input, never a terminal review result
   assert.deepEqual(held.steps[0], snapshot.steps[0]);
   assert.equal(held.result, null);
   assert.equal(held.steps[1].status, 'needs_review');
+  const changed = structuredClone(held);
+  changed.steps[0].result.proposals[0].content = 'other';
+  const { restoreReview } = require('../../../../src/core/execution/project-review-v2');
+  assert.throws(() => restoreReview(changed), { code: 'PROJECT_REVIEW_INVALID' });
+  const mixed = structuredClone(held);
+  mixed.metadata.planRevision = 2;
+  mixed.steps[1].planRevision = 2;
+  mixed.steps[1].operationId = createHash('sha256').update(JSON.stringify({
+    ...identity, planRevision: 2, input
+  })).digest('hex');
+  assert.throws(() => restoreReview(mixed), { code: 'PROJECT_REVIEW_INVALID' });
+  mixed.steps[0].planRevision = 2;
+  assert.deepEqual(restoreReview(mixed), mixed);
   snapshot.result = { status: 'verified' };
   assert.throws(() => finishReview(snapshot, 'outcome_unknown'));
 });
@@ -305,5 +318,38 @@ test('foreign reservation, unsupported marker, malformed history and partial rev
     change(pair);
     pair.checkpoint.snapshot = structuredClone(pair.execution);
     assert.equal((await resume(async () => pair)).status, 503);
+  }
+});
+
+test('review refuses plan input drift even when both stored plans agree', () => {
+  const { finishReview, restoreReview } = require('../../../../src/core/execution/project-review-v2');
+  const saved = structuredClone(finishReview(start(), 'outcome_unknown'));
+  for (const plan of [saved.plan, saved.agentState.currentPlan]) {
+    plan.steps[0].input.proposals[0].content = 'different';
+  }
+  assert.throws(() => restoreReview(saved), { code: 'PROJECT_REVIEW_INVALID' });
+});
+
+test('runtime restore excludes stale revisions from both reference forms', async () => {
+  const AgentLoop = require('../../../../src/core/execution/agent-loop');
+  const loop = new AgentLoop({ toolRegistry: {} });
+  const steps = [{ step: 1, tool: 'project.propose_changes' }, { step: 2, tool, input: '$previousResult' }];
+  const old = { ...steps[0], status: 'completed', planRevision: 1, result: { proposals: ['stale'] } };
+  const current = { ...old, planRevision: 2, result: { proposals: ['current'] } };
+  for (const history of [[old], [old, current]]) {
+    const context = { steps: history, record() {} };
+    const stepResults = [];
+    await loop.restoreLoopState({ steps, context, completedSteps: new Set(), stepResults, planRevision: 2 });
+    const resolve = input => loop.resolveStepInput({ step: { ...steps[1], input }, stepNumber: 2,
+      context, stepResults, lastResult: stepResults.at(-1)?.result ?? null });
+    if (history.length === 1) {
+      assert.deepEqual(stepResults, []);
+      assert.equal(resolve('$previousResult'), null);
+      assert.throws(() => resolve('$step.1.result'), { code: 'STEP_RESULT_NOT_AVAILABLE' });
+    } else {
+      assert.deepEqual(stepResults.map(s => s.planRevision), [2]);
+      assert.deepEqual(resolve('$previousResult'), current.result);
+      assert.deepEqual(resolve('$step.1.result'), current.result);
+    }
   }
 });

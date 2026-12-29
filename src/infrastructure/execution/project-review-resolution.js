@@ -7,6 +7,8 @@ const { createHash } = require('node:crypto');
 const { isDeepStrictEqual: equal } = require('node:util');
 const { assertPersistencePrincipal } = require('../../core/security/persistence-principal');
 const { readReviewState } = require('../../core/execution/execution-review-contract');
+const { confirmReview } = require('../../core/execution/project-review-v2');
+const reviewStore = require('../persistence/project-review-v2');
 const evidence = require('./project-evidence-reader');
 const { createReservationReader, belongsTo, readyEpoch } = require('./project-reservation-reader');
 const { reservationStamp } = require('./project-reservation-stamp');
@@ -97,7 +99,33 @@ function record(db, binding, epoch, expected, kind, isCurrent) {
   });
 }
 
-function createProjectResolution({ db, storeId, epoch, readGeneration, principal, readContext, directory, review, isActive }) {
+// Internal opt-in only. All storage and workspace dependencies come from the host.
+function createSQLiteReviewResolution({ adapter, review, principal, workspaceRoot, isActive,
+  directory, storeId, epoch, readGeneration }) {
+  if (!review || typeof isActive !== 'function' || adapter.health().adapter !== 'sqlite') {
+    throw new TypeError('Invalid SQLite review context');
+  }
+  const db = adapter.db;
+  const options = { tenantId: principal.tenantId, persistencePrincipal: principal };
+  function readContext() {
+    if (adapter.db !== db || isActive(principal.sessionId) !== true) throw new Error('Review unavailable');
+    const saved = confirmReview(reviewStore.read(adapter, review.executionId, options));
+    if (!equal(saved, review)) throw new Error('Review changed');
+    const attempt = saved.steps.at(-1);
+    const { executionId } = saved;
+    const { planRevision, step, tool, resolvedInput } = attempt;
+    return {
+      session: { ...principal, authorized: true },
+      execution: { ...saved, planRevision },
+      attempt: { ...attempt, executionId },
+      plan: { executionId, planRevision, step, tool, input: resolvedInput, workspaceRoot }
+    };
+  }
+  return createProjectResolution({ db, principal, review, isActive, directory, storeId,
+    epoch, readGeneration, readContext }, readContext);
+}
+
+function createProjectResolution({ db, storeId, epoch, readGeneration, principal, readContext, directory, review, isActive }, confirmAtCommit) {
   if (review !== undefined && typeof isActive !== 'function') {
     throw Object.assign(new TypeError('A bound review requires an active session check'), {
       code: 'PROJECT_REVIEW_SESSION_CHECK_REQUIRED'
@@ -145,7 +173,11 @@ function createProjectResolution({ db, storeId, epoch, readGeneration, principal
           !equal(initial, reservation(db, binding, epoch))) return denied;
       if (report?.kind === 'identity_denied') return denied;
       const kind = decide(initial.row, report, count);
-      return kind ? record(db, binding, epoch, initial, kind, isCurrent) : unresolved;
+      if (!kind) return unresolved;
+      return record(db, binding, epoch, initial, kind, () => {
+        if (confirmAtCommit) confirmAtCommit();
+        return isCurrent();
+      });
     } catch {
       return unavailable;
     }
@@ -175,4 +207,4 @@ function createProjectResolution({ db, storeId, epoch, readGeneration, principal
   return check;
 }
 
-module.exports = { createProjectResolution };
+module.exports = { createProjectResolution, createSQLiteReviewResolution };

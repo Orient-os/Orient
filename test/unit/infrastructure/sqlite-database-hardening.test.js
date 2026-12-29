@@ -121,7 +121,7 @@ test('rejects a database schema version newer than the running application', () 
   withDirectory(directory => {
     const filePath = path.join(directory, 'future.db');
     const raw = new DatabaseSync(filePath);
-    raw.exec("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL); INSERT INTO schema_migrations VALUES (3, 'future');");
+    raw.exec("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL); INSERT INTO schema_migrations VALUES (4, 'future');");
     raw.close();
     fs.chmodSync(filePath, 0o600);
     assert.throws(() => new SqliteDatabase(filePath),
@@ -138,7 +138,7 @@ test('two independent processes serialize first-time schema migration', async ()
   try {
     const filePath = path.join(directory, 'concurrent.db');
     const results = await Promise.all([runChild(filePath), runChild(filePath)]);
-    assert.deepEqual(results.sort(), ['2', '2']);
+    assert.deepEqual(results.sort(), ['3', '3']);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }

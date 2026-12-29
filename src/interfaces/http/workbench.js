@@ -44,13 +44,18 @@
       // Invalid or unavailable session storage must not break the workbench.
     }
   }
-  const terminal = new Set(['completed', 'failed', 'cancelled', 'rejected']);
+  const terminal = new Set(['completed', 'failed', 'cancelled', 'rejected', 'needs_review']);
   const statusLabel = value => {
     const key = String(value || 'unknown').toLowerCase();
-    const labels = { queued: 'في الانتظار', pending: 'معلق', running: 'قيد التنفيذ', paused: 'متوقف مؤقتًا', awaiting_approval: 'ينتظر الموافقة', completed: 'مكتمل', failed: 'فشل', cancelled: 'أُلغي', rejected: 'مرفوض', unknown: 'غير معروف' };
+    const labels = { needs_review: 'النتيجة غير مؤكدة', queued: 'في الانتظار', pending: 'معلق', running: 'قيد التنفيذ', paused: 'متوقف مؤقتًا', awaiting_approval: 'ينتظر الموافقة', completed: 'مكتمل', failed: 'فشل', cancelled: 'أُلغي', rejected: 'مرفوض', unknown: 'غير معروف' };
     return labels[key] || String(value || 'غير معروف');
   };
   function projectFailure(task) {
+    if (task?.status === 'needs_review') {
+      return task.review?.reason === 'reconciliation_conflict'
+        ? 'تعارض في أدلة التنفيذ. راجع الحالة قبل أي إجراء جديد.'
+        : 'النتيجة غير مؤكدة. لن يعيد أورينت التنفيذ تلقائيًا. راجع النتيجة قبل تكرار الطلب.';
+    }
     if (task?.status !== 'failed') return null;
     const outcome = task.projectOutcome;
     if (outcome?.kind === 'rolled_back') {
@@ -96,7 +101,10 @@
       const task = body.task;
       if (response.status === 409 && body.ok === false && body.retryable === false &&
           typeof task?.id === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(task.id) &&
-          ((body.code === 'PROJECT_EXECUTION_ROLLED_BACK' && task.projectOutcome?.kind === 'rolled_back') ||
+          ((task?.status === 'needs_review' && task.review?.retryable === false &&
+            ((body.code === 'PROJECT_EXECUTION_OUTCOME_UNKNOWN' && task.review.reason === 'outcome_unknown') ||
+             (body.code === 'PROJECT_EXECUTION_RECONCILIATION_CONFLICT' && task.review.reason === 'reconciliation_conflict'))) ||
+           (body.code === 'PROJECT_EXECUTION_ROLLED_BACK' && task.projectOutcome?.kind === 'rolled_back') ||
            (body.code === 'PROJECT_EXECUTION_OUTCOME_UNKNOWN' && task.projectOutcome?.kind === 'unknown')) && projectFailure(task)) {
         error.failedTask = task;
       }
@@ -376,7 +384,7 @@
         persistPendingTask();
         $('goal').value = '';
         message('submitMessage', projectFailure(error.failedTask), 'error');
-        setConnection(true, 'الخادم متصل · نتيجة المهمة مؤكدة');
+        setConnection(true, error.failedTask.status === 'needs_review' ? 'الخادم متصل · المراجعة مطلوبة' : 'الخادم متصل · نتيجة المهمة مؤكدة');
         button.disabled = false;
         await loadTasks();
         await selectTask(error.failedTask.id);
@@ -413,7 +421,7 @@
     persistPendingTask();
     state.selectedId = task.id;
     $('goal').value = '';
-    message('submitMessage', (result.replayed ? 'استجابة معاد تشغيلها لنفس الطلب. ' : 'استقبل الخادم المهمة. ') + 'المعرّف: ' + task.id + '\nالحالة الحالية: ' + taskLabel(task) + '. هذه ليست شهادة اكتمال.', task.status === 'failed' ? 'error' : 'success');
+    message('submitMessage', (result.replayed ? 'استجابة معاد تشغيلها لنفس الطلب. ' : 'استقبل الخادم المهمة. ') + 'المعرّف: ' + task.id + '\nالحالة الحالية: ' + taskLabel(task) + '. هذه ليست شهادة اكتمال.', ['failed', 'needs_review'].includes(task.status) ? 'error' : 'success');
     button.disabled = false;
     await loadTasks();
     await selectTask(task.id);

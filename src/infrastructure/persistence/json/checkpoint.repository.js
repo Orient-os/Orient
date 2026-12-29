@@ -157,6 +157,7 @@ class CheckpointRepository {
     return this.withLock(() => {
       const records = this.read();
       const previous = records[snapshot.executionId];
+      require('../project-review-v2').guard(previous?.snapshot, snapshot);
       if (previous) {
         assertRecordBelongsToPrincipal(previous.snapshot, principal, {
           paths: [['userId'], ['metadata', 'userId']],
@@ -206,6 +207,7 @@ class CheckpointRepository {
       const snapshotTenantId = snapshot.tenantId || snapshot.metadata?.tenantId || (tenantId === 'local' ? 'local' : null);
       if (tenantId && snapshotTenantId !== tenantId) return null;
 
+      if (snapshot.status === 'needs_review' || snapshot.reviewVersion !== undefined) return null;
       const now = Date.now();
       const existing = checkpoint.resumeLease || null;
       if (existing && Number(existing.expiresAtMs) > now) {

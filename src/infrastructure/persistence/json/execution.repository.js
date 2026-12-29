@@ -120,6 +120,7 @@ class ExecutionRepository {
       workspaceId: execution.workspaceId ?? execution.metadata?.workspaceId ?? null,
       parentExecutionId: execution.parentExecutionId || null,
       executionVersion: Number(execution.executionVersion || 1),
+      ...(Object.hasOwn(execution, 'reviewVersion') ? { reviewVersion: execution.reviewVersion, goal: execution.goal } : {}),
       status: execution.status || 'created',
       agentLifecycle: execution.agentLifecycle || 'created',
       startedAt: execution.startedAt || null,
@@ -340,6 +341,7 @@ class ExecutionRepository {
     const principal = assertPrincipalTenant(persistencePrincipal, tenantId);
     assertUserPersistencePrincipal(principal);
     assertRecordBelongsToPrincipal(execution, principal, { forWrite: true });
+    require('../project-review-v2').guard(null, execution);
     const normalized = this.normalize(execution);
     if (tenantId && normalized.metadata?.tenantId !== tenantId) {
       throw new Error('Execution tenant mismatch');
@@ -394,6 +396,7 @@ class ExecutionRepository {
       const current = this.normalize(executions[index]);
       assertRecordBelongsToPrincipal(current, principal, { forWrite: true });
       assertExecutionIdentityUnchanged(current, patch);
+      require('../project-review-v2').guard(current, patch);
       assertRecordBelongsToPrincipal({ ...current, ...patch }, principal, { forWrite: true });
 
       if (tenantId && current.metadata?.tenantId !== tenantId && !(tenantId === 'local' && !current.metadata?.tenantId)) return null;
@@ -447,7 +450,7 @@ class ExecutionRepository {
       assertRecordBelongsToPrincipal(current, principal, { forWrite: true });
       if (tenantId && current.metadata?.tenantId !== tenantId && !(tenantId === 'local' && !current.metadata?.tenantId)) return null;
 
-      if (['completed', 'failed', 'cancelled'].includes(current.status)) {
+      if (TERMINAL_EXECUTION_STATUSES.has(current.status) || current.status === 'needs_review') {
         return current;
       }
 

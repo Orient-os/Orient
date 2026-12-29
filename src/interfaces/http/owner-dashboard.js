@@ -36,6 +36,11 @@
 
 
   function projectFailure(task) {
+    if (task?.status === 'needs_review') {
+      return task.review?.reason === 'reconciliation_conflict'
+        ? 'تعارض في أدلة التنفيذ. راجع الحالة قبل أي إجراء جديد.'
+        : 'النتيجة غير مؤكدة. لن يعيد أورينت التنفيذ تلقائيًا. راجع النتيجة قبل تكرار الطلب.';
+    }
     if (task?.status !== 'failed') return null;
     const outcome = task.projectOutcome;
     if (outcome?.kind === 'rolled_back') {
@@ -50,7 +55,10 @@
   function typedProjectFailure(payload, status) {
     if (status !== 409 || payload.ok !== false || payload.retryable !== false) return null;
     const task = payload.task;
-    if ((payload.code === 'PROJECT_EXECUTION_ROLLED_BACK' && task?.projectOutcome?.kind === 'rolled_back') ||
+    if ((task?.status === 'needs_review' && task.review?.retryable === false &&
+         ((payload.code === 'PROJECT_EXECUTION_OUTCOME_UNKNOWN' && task.review.reason === 'outcome_unknown') ||
+          (payload.code === 'PROJECT_EXECUTION_RECONCILIATION_CONFLICT' && task.review.reason === 'reconciliation_conflict'))) ||
+        (payload.code === 'PROJECT_EXECUTION_ROLLED_BACK' && task?.projectOutcome?.kind === 'rolled_back') ||
         (payload.code === 'PROJECT_EXECUTION_OUTCOME_UNKNOWN' && task?.projectOutcome?.kind === 'unknown')) {
       const message = projectFailure(task);
       if (message && typeof task.id === 'string') return { id: task.id, message };
@@ -333,7 +341,7 @@
               approvalStatus.textContent = unconfirmedMessage;
               try {
                 const task = await request('/executions/' + encodeURIComponent(approval.executionId));
-                if (task.executionId === approval.executionId && ['failed', 'completed', 'cancelled'].includes(task.status)) {
+                if (task.executionId === approval.executionId && ['failed', 'completed', 'cancelled', 'needs_review'].includes(task.status)) {
                   approvalStatus.textContent = projectFailure(task) || ('حالة التنفيذ المؤكدة: ' + task.status + '؛ لا تكرّر الموافقة.');
                 }
               } catch (_) {}

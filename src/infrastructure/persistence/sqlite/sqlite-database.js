@@ -5,7 +5,7 @@ const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const ensurePrivateStorageDirectory = require('../../filesystem/private-storage-directory');
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const BUSY_TIMEOUT_MS = 5000;
 const SQLITE_BUSY = 5;
 const walRetryWait = new Int32Array(new SharedArrayBuffer(4));
@@ -469,6 +469,10 @@ class SqliteDatabase extends SecureSqliteDatabase {
         ].join(';\n'));
         this.run("INSERT INTO schema_migrations(version, applied_at) VALUES (2, datetime('now'))");
       }
+      if (currentVersion < 3) {
+        this.exec('ALTER TABLE checkpoints ADD COLUMN resume_lease TEXT');
+        this.run("INSERT INTO schema_migrations(version, applied_at) VALUES (3, datetime('now'))");
+      }
       this.verifySchema();
     });
   }
@@ -483,6 +487,9 @@ class SqliteDatabase extends SecureSqliteDatabase {
       if (!tables.has(table)) {
         throw storageError('SQLite schema is missing required table: ' + table, 'SQLITE_SCHEMA_INVALID');
       }
+    }
+    if (!this.query('PRAGMA table_info(checkpoints)').some(column => column.name === 'resume_lease')) {
+      throw storageError('SQLite checkpoints missing resume_lease', 'SQLITE_SCHEMA_INVALID');
     }
     const eventColumns = new Set(this.query('PRAGMA table_info(events)').map(column => column.name));
     for (const column of ['tenant_id', 'aggregate_id', 'sequence']) {

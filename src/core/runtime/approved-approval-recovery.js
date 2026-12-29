@@ -5,6 +5,7 @@ const {
   createPersistencePrincipal
 } = require('../security/persistence-principal');
 
+const { isReviewHold } = require('../execution/project-confirmation');
 const terminalStatuses = new Set(['completed', 'failed', 'cancelled']);
 
 function recoveryError(code) {
@@ -87,7 +88,7 @@ async function runApprovedApprovalResumes(runtime) {
 
   for (const [executionId, candidate] of candidates) {
     const { execution, workflow } = candidate;
-    if (isRecoveryBlocked(workflow) || isRecoveryBlocked(execution) ||
+    if (execution?.status === 'needs_review' || isRecoveryBlocked(workflow) || isRecoveryBlocked(execution) ||
         (execution?.cancellationRequested && !terminalStatuses.has(execution.status))) continue;
 
     let approvalId = candidate.approvalId;
@@ -137,6 +138,7 @@ async function runApprovedApprovalResumes(runtime) {
           workflowExecutionCoordinator, persistencePrincipal);
       }
     } catch (error) {
+      if (isReviewHold(error)) continue;
       if (!workflow && !approvalId) continue;
       if (['CHECKPOINT_RESUME_LEASE_UNAVAILABLE', 'CHECKPOINT_RESUME_LEASE_LOST'].includes(error?.code)) continue;
       await markRecoveryBlocked(runtime, candidate, executionId, approvalId, error, scope);

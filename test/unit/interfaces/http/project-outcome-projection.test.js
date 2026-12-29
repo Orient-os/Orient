@@ -134,3 +134,58 @@ test('personal task projection preserves exact minimal status fields and stale s
  assert.equal(stale.status,401);
  assert.deepEqual(stale.body,{code:'USER_AUTH_REQUIRED'});
 });
+
+for (const reason of ['outcome_unknown', 'reconciliation_conflict']) {
+  test('owner task detail exposes only bounded review for ' + reason, async () => {
+    const projectReview = { version: 1, status: 'needs_review', reason, retryable: false };
+    const record = { executionId: id, status: 'running', steps: [{
+      tool: 'project.execute_change', status: 'running', projectReservationId: 'SECRET', projectReview
+    }] };
+    const runtime = { tenantId: 'tenant', persistence: { executions: { findById: async () => record } } };
+    const routes = createRoutes({ getExecutionStatus: Runtime.prototype.getExecutionStatus.bind(runtime) });
+    for (const principal of [owner, ordinary, null]) {
+      const response = res();
+      await routes.task({}, response, id, principal);
+      assert.equal(response.status, 200);
+      assert.deepEqual(response.body.task.review, principal === owner ? { reason, retryable: false } : undefined);
+      assert.equal(response.body.task.projectOutcome, undefined);
+      assert.doesNotMatch(JSON.stringify(response.body), /SECRET/);
+    }
+  });
+}
+
+test('reopened project review stops resume before a lease, reconciliation or dispatch', async () => {
+  const ExecutionContext = require('../../../../src/core/execution/execution-context');
+  const Coordinator = require('../../../../src/core/runtime/request-execution-coordinator');
+  const context = new ExecutionContext({ executionId: id, requestId: 'request', input: 'project',
+    tenantId: 'tenant', userId: 'owner' });
+  context.start();
+  context.setPlan({ intent: 'project.execute_change', steps: [{ step: 1, tool: 'project.execute_change', input: {} }] });
+  context.steps.push({ step: 1, tool: 'project.execute_change', status: 'running',
+    projectReservationId: 'private', projectReview: { version: 1, status: 'needs_review',
+      reason: 'outcome_unknown', retryable: false } });
+  const saved = JSON.stringify(context.snapshot());
+  let leases = 0;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const coordinator = new Coordinator({
+      agentOrchestrator: {}, agentExecutionCoordinator: {}, recoveryCoordinator: {},
+      tenantId: 'tenant', quotaService: { assertTenant() {}, assertInputSize() {} },
+      persistence: {
+        executions: { findById: async () => JSON.parse(saved) },
+        checkpoints: {
+          findLatest: async () => ({ snapshot: JSON.parse(saved) }),
+          acquireResumeLease: async () => { leases++; throw Error('unexpected lease'); }
+        }
+      }
+    });
+    const routes = createRoutes({ resumeExecution: (executionId, options, session, persistencePrincipal) =>
+      coordinator.resume(executionId, { persistencePrincipal }) });
+    const response = res();
+    await routes.resume({}, response, id, {}, null, owner);
+    assert.equal(response.status, 503);
+    assert.equal(response.body.code, 'PROJECT_EXECUTION_STATUS_UNCONFIRMED');
+    assert.equal(response.body.retryable, false);
+    assert.equal(response.body.task, undefined);
+    assert.equal(leases, 0);
+  }
+});

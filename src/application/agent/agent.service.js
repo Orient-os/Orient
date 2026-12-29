@@ -797,6 +797,12 @@ class AgentService {
     return this.runtime.getExecutionApprovals(executionId, options);
   }
 
+  get projectReviewReader() {
+    const { projectReviewStore, persistence } = this.runtime;
+    if (!projectReviewStore) return null;
+    return (id, options) => projectReviewStore.read(persistence, id, options);
+  }
+
   resumeExecution(executionId, options = {}, ownerSessionContext = null, persistencePrincipal = null) {
     return this.runtime.resume(executionId, options, ownerSessionContext, persistencePrincipal);
   }

@@ -51,7 +51,7 @@ const SqliteDatabase = require('./sqlite-database');
 const { SqliteWorkflowRepository, SqliteWorkflowLeaseRepository } = require('./workflow.repository');
 const { SqliteMemoryRepository, SqliteMemoryAuditRepository } = require('./memory.repository');
 const { assertStepStartPrincipal, assertConsumableStepApproval } = require('../approval-step-start');
-const { assertPrincipalTenant, assertRecordBelongsToPrincipal } = require('../../../core/security/persistence-principal');
+const { assertPrincipalTenant, resolveRecordUserId, assertUserPersistencePrincipal, assertRecordBelongsToPrincipal } = require('../../../core/security/persistence-principal');
 const SqliteMemoryTransactionCoordinator = require('./memory-transaction-coordinator');
 
 class SqliteExecutionRepository {
@@ -147,6 +147,7 @@ class SqliteExecutionRepository {
   }
 
   insert(execution, { tenantId = null } = {}) {
+    require('../project-review-v2').guard(null, execution);
     const normalized = this.normalize(execution);
     if (tenantId && normalized.metadata?.tenantId !== tenantId) throw new Error('Execution tenant mismatch');
     const exists = this.findById(normalized.executionId, { tenantId });
@@ -159,6 +160,7 @@ class SqliteExecutionRepository {
     const current = this.findById(executionId, { tenantId });
     if (!current) return null;
     assertExecutionIdentityUnchanged(current, patch);
+    require('../project-review-v2').guard(current, patch);
 
     if (TERMINAL_EXECUTION_STATUSES.includes(current.status)) {
       const requested = this.normalize({ ...current, ...patch, id: current.id, executionId: current.executionId });
@@ -179,7 +181,7 @@ class SqliteExecutionRepository {
     params.push(...TERMINAL_EXECUTION_STATUSES, patch.status || '');
     const result = this.db.run(
       'UPDATE executions SET payload = ?, updated_at = ? WHERE execution_id = ?' + tenantClause +
-      " AND COALESCE(json_extract(payload, '$.status'), 'created') NOT IN (?, ?, ?)" +
+      " AND COALESCE(json_extract(payload, '$.status'), 'created') NOT IN (?, ?, ?, 'needs_review')" +
       " AND NOT (COALESCE(json_extract(payload, '$.cancellationRequested'), 0) = 1 AND ? IN ('completed', 'failed'))",
       params
     );
@@ -474,14 +476,30 @@ class SqliteIdempotencyRepository {
 class SqliteCheckpointRepository {
   constructor(db) { this.db = db; }
   digest(snapshot) { return crypto.createHash('sha256').update(JSON.stringify(snapshot)).digest('hex'); }
-  save(snapshot, { reason = 'step_completed', tenantId = null, withinTransaction = false } = {}) {
+  save(snapshot, options = {}) {
+    if (!options.withinTransaction) {
+      return this.db.transaction(() => this.#save(snapshot, options));
+    }
+    return this.#save(snapshot, options);
+  }
+  #save(snapshot, { reason = 'step_completed', tenantId = null, persistencePrincipal = null }) {
     if (!snapshot?.executionId) throw new TypeError('snapshot.executionId is required');
-    if (tenantId && snapshot.tenantId !== tenantId && snapshot.metadata?.tenantId !== tenantId) throw new Error('Checkpoint tenant mismatch');
-    const existingRows = this.db.query('SELECT snapshot FROM checkpoints WHERE execution_id = ? LIMIT 1', [snapshot.executionId]);
-    if (existingRows.length && tenantId) {
-      const existingSnapshot = JSON.parse(existingRows[0].snapshot);
-      const existingTenantId = existingSnapshot.tenantId || existingSnapshot.metadata?.tenantId || (tenantId === 'local' ? 'local' : null);
-      if (existingTenantId !== tenantId) throw new Error('Checkpoint tenant collision');
+    const tenant = snapshot.tenantId ?? snapshot.metadata?.tenantId ?? 'local';
+    if ((tenantId && tenant !== tenantId) || (snapshot.metadata?.tenantId && snapshot.metadata.tenantId !== tenant)) {
+      throw new Error('Checkpoint tenant mismatch');
+    }
+    if (persistencePrincipal) {
+      assertRecordBelongsToPrincipal(snapshot, assertPrincipalTenant(persistencePrincipal, tenant), { forWrite: true });
+    }
+    const existing = this.db.query('SELECT snapshot, snapshot_sha256 FROM checkpoints WHERE execution_id = ?', [snapshot.executionId])[0];
+    const current = existing ? JSON.parse(existing.snapshot) : null;
+    if (existing && (!current || current.executionId !== snapshot.executionId || existing.snapshot_sha256 !== this.digest(current))) {
+      throw Object.assign(new Error('Checkpoint integrity verification failed'), { code: 'CHECKPOINT_INTEGRITY_FAILED' });
+    }
+    require('../project-review-v2').guard(current, snapshot);
+    if (current) {
+      if ((current.tenantId ?? current.metadata?.tenantId ?? 'local') !== tenant) throw new Error('Checkpoint tenant collision');
+      if (resolveRecordUserId(current) !== resolveRecordUserId(snapshot)) throw new Error('Checkpoint user collision');
     }
     const checkpointId = crypto.randomUUID();
     const createdAt = new Date().toISOString();
@@ -499,26 +517,93 @@ class SqliteCheckpointRepository {
          reason=excluded.reason,
          created_at=excluded.created_at,
          snapshot=excluded.snapshot,
-         snapshot_sha256=excluded.snapshot_sha256`,
+         snapshot_sha256=excluded.snapshot_sha256
+         WHERE COALESCE(json_extract(checkpoints.snapshot, '$.status'), '') <> 'needs_review'`,
       params: [snapshot.executionId, snapshot.executionId, checkpointId, reason, createdAt, JSON.stringify(normalizedSnapshot), snapshotSha256]
     };
-    if (withinTransaction) this.db.run(statement.sql, statement.params);
-    else this.db.transaction([statement]);
-
-    const persisted = this.findLatest(snapshot.executionId, { verify: false, tenantId });
-    return persisted;
+    if (this.db.run(statement.sql, statement.params).changes !== 1) {
+      throw terminalConflict('needs_review', snapshot.status);
+    }
+    return this.findLatest(snapshot.executionId, { verify: false, tenantId });
   }
-  findLatest(executionId, { verify = true, tenantId = null } = {}) {
+  acquireResumeLease(id, options) {
+    return this.#changeLease(id, 'acquire', null, options);
+  }
+  renewResumeLease(id, token, options) {
+    return this.#changeLease(id, 'renew', token, options);
+  }
+  releaseResumeLease(id, token, options) {
+    return this.#changeLease(id, 'release', token, options);
+  }
+
+  #changeLease(id, action, token, { tenantId, persistencePrincipal, leaseDurationMs = 30000 } = {}) {
+    const principal = assertUserPersistencePrincipal(assertPrincipalTenant(persistencePrincipal, tenantId));
+    const release = action === 'release';
+    const miss = release ? false : null;
+    if (!id || (action !== 'acquire' && !token)) return miss;
+    if (!release && (!Number.isSafeInteger(leaseDurationMs) || leaseDurationMs <= 0 ||
+        leaseDurationMs > 8640000000000000 - Date.now())) throw new TypeError('Invalid lease duration');
+
+    // BEGIN IMMEDIATE serializes the scoped read, expiry check and replacement
+    // across connections. Checkpoint upserts preserve this separate column.
+    return this.db.transaction(() => {
+      const record = this.findLatest(id, { tenantId: principal.tenantId });
+      if (!record) return miss;
+      const { snapshot } = record;
+      assertRecordBelongsToPrincipal(snapshot, principal, { forWrite: true });
+      if (!release && (snapshot.status === 'needs_review' || snapshot.reviewVersion !== undefined)) return miss;
+      const current = this.#lease(id);
+      const now = Date.now();
+      if (action === 'acquire') {
+        if (current && current.expiresAtMs > now) {
+          throw Object.assign(new Error('Execution resume lease is already held'),
+            { code: 'CHECKPOINT_RESUME_LEASE_HELD' });
+        }
+      } else if (!current || current.leaseId !== token || current.expiresAtMs <= now) return miss;
+      const stamp = new Date(now).toISOString();
+      const next = release ? null : {
+        ...(action === 'acquire' ? { leaseId: crypto.randomUUID(), acquiredAt: stamp } :
+          { ...current, renewedAt: stamp }),
+        expiresAtMs: now + leaseDurationMs,
+        expiresAt: new Date(now + leaseDurationMs).toISOString()
+      };
+      const changed = this.db.run('UPDATE checkpoints SET resume_lease = ? WHERE execution_id = ?',
+        [release ? null : JSON.stringify(next), id]);
+      if (changed.changes !== 1) throw new Error('Checkpoint lease update failed');
+      return release || next;
+    });
+  }
+
+  #lease(id) {
+    const raw = this.db.query('SELECT resume_lease FROM checkpoints WHERE execution_id = ?', [id])[0].resume_lease;
+    return this.#parseLease(raw);
+  }
+  #parseLease(raw) {
+    if (raw === null) return null;
+    const lease = JSON.parse(raw);
+    if (!Number.isSafeInteger(lease?.expiresAtMs) || typeof lease.leaseId !== 'string' || !lease.leaseId ||
+        new Date(lease.expiresAtMs).toISOString() !== lease.expiresAt) {
+      throw Object.assign(new Error('Invalid checkpoint lease'), { code: 'CHECKPOINT_INTEGRITY_FAILED' });
+    }
+    return lease;
+  }
+  findLatest(executionId, { verify = true, tenantId = null, persistencePrincipal = null } = {}) {
+    const principal = persistencePrincipal ? assertPrincipalTenant(persistencePrincipal, tenantId) : null;
+    tenantId ??= principal?.tenantId;
     const rows = this.db.query('SELECT * FROM checkpoints WHERE execution_id = ? LIMIT 1', [executionId]);
     if (!rows.length) return null;
     const row=rows[0], snapshot=JSON.parse(row.snapshot);
+    if (snapshot.executionId !== executionId || (snapshot.tenantId && snapshot.metadata?.tenantId &&
+        snapshot.tenantId !== snapshot.metadata.tenantId)) return null;
+    if (principal && !assertRecordBelongsToPrincipal(snapshot, principal)) return null;
     if (tenantId && snapshot.tenantId && snapshot.tenantId !== tenantId) return null;
     if (tenantId && !snapshot.tenantId && snapshot.metadata?.tenantId && snapshot.metadata.tenantId !== tenantId) return null;
     if (tenantId && !snapshot.tenantId && !snapshot.metadata?.tenantId && tenantId !== 'local') return null;
     if (verify && row.snapshot_sha256 !== this.digest(snapshot)) {
       const error=new Error(`Checkpoint integrity verification failed: ${executionId}`); error.code='CHECKPOINT_INTEGRITY_FAILED'; throw error;
     }
-    return { checkpointId:row.checkpoint_id, executionId:row.execution_id, sequence:Number(row.sequence), reason:row.reason, createdAt:row.created_at, snapshot, snapshotSha256:row.snapshot_sha256 };
+    const lease = principal && row.resume_lease !== null ? this.#parseLease(row.resume_lease) : null;
+    return { ...(lease ? { resumeLease: lease } : {}), checkpointId:row.checkpoint_id, executionId:row.execution_id, sequence:Number(row.sequence), reason:row.reason, createdAt:row.created_at, snapshot, snapshotSha256:row.snapshot_sha256 };
   }
   delete(executionId, { tenantId = null } = {}) { const found=this.findLatest(executionId,{verify:false, tenantId}); if(!found)return false; this.db.run('DELETE FROM checkpoints WHERE execution_id = ?', [executionId]); return true; }
   clear() { this.db.run('DELETE FROM checkpoints;'); }

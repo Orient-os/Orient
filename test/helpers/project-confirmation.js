@@ -11,9 +11,9 @@ const tool = 'project.execute_change';
 const tenantId = 'local';
 const principal = createPersistencePrincipal({ tenantId, userId: 'owner', role: 'owner', sessionId: 'fixture' });
 const options = { tenantId, persistencePrincipal: principal };
-const plan = { intent: tool, confidence: 1, steps: [{ step: 1, tool, input: {} }] };
+const plan = { intent: tool, confidence: 1, steps: [{ step: 1, tool, input: { proposals: [{ action: 'create', path: 'test.txt', content: 'sample' }] } }] };
 
-async function scenario(adapter, mode) {
+async function scenario(adapter, mode, recovery) {
   const db = adapter.idempotency;
   const id = 'confirm-' + mode;
   const context = new ExecutionContext({ requestId: id, input: 'test', executionId: id, tenantId, userId: 'owner' });
@@ -23,7 +23,8 @@ async function scenario(adapter, mode) {
   context.transitionAgentTo('validating');
   context.transitionAgentTo('executing');
   const published = [];
-  const coordinator = new Coordinator({ persistence: adapter, tenantId,
+  const coordinator = new Coordinator({
+      projectReviewStore: require('../../src/infrastructure/persistence/project-review-v2'), persistence: adapter, tenantId,
     progressHub: { publish: packet => published.push(...packet.events) } });
   await coordinator.persistExecution(context, 'insert', principal);
   const calls = { dispatch: 0, fail: 0, complete: 0 };
@@ -54,7 +55,7 @@ async function scenario(adapter, mode) {
     delete: (...args) => db.delete(...args),
     complete: (...args) => {
       calls.complete++;
-      if (mode === 'reject') throw Error('write error');
+      if (mode === 'reject' || recovery) throw Error('write error');
       const result = db.complete(...args);
       if (mode === 'lost') {
         const lost = () => { throw Error('lost reply'); };
@@ -161,14 +162,62 @@ async function scenario(adapter, mode) {
     assert.equal(durable.filter(e => e.type === 'execution.step.completed').length, 1);
   }
   if (['start', 'reject', 'tool_error', 'unknown'].includes(mode)) assert.equal(row.status, 'running');
+  // Component recovery only. This exercises AgentLoop, not the adapter's
+  // approval resume / lease capability.
+  if (recovery) {
+    const saved = await adapter.checkpoints.findLatest(id, options);
+    const { answer, reason } = recovery;
+    const restored = ExecutionContext.restore(structuredClone(saved.snapshot));
+    const reconcileOperation = async () => {
+      if (answer instanceof Error) throw answer;
+      return answer;
+    };
+    const runtime = { ...options, planRevision: 1, reconcileOperation,
+      onCheckpoint: async ({ reason: label, candidate }) => {
+        if (mode === 'review_race') await db.complete(key, { status: 'other' }, options);
+        return coordinator.checkpoint(candidate || restored, 'update', label, principal);
+      } };
+    await assert.rejects(loop.run({ plan, context: restored, runtimeContext: runtime }),
+      { confirmation: mode === 'review_race' ? 'STATUS_UNCONFIRMED' : 'REVIEW_CONFIRMED', retryable: false });
+    assert.equal(restored.events.some(event => event.type === 'execution.step.failed'), false);
+    if (mode === 'review_race') {
+      assert.equal((await db.findByKey(key, options)).status, 'completed');
+      assert.deepEqual(await adapter.checkpoints.findLatest(id, options), saved);
+      assert.equal(restored.steps[0].projectReview, undefined);
+      return;
+    }
+    assert.deepEqual(await db.findByKey(key, options), row);
+    const after = await adapter.checkpoints.findLatest(id, options);
+    const execution = await adapter.executions.findById(id, options);
+    assert.equal(execution.status, 'needs_review');
+    assert.equal(execution.steps[0].projectReview.reason, reason);
+    assert.deepEqual(after.snapshot.steps, execution.steps);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      assert.throws(() => ExecutionContext.restore(after.snapshot), { code: 'EXECUTION_RESTORE_STATUS_UNSUPPORTED' });
+      const context = require('../../src/core/execution/project-review-v2').restoreReview(after.snapshot);
+      await assert.rejects(loop.run({ plan, context, runtimeContext: {
+        ...options, planRevision: 1, reconcileOperation: () => assert.fail('review must block recovery'),
+        onCheckpoint: () => assert.fail('unexpected checkpoint')
+      } }), { confirmation: 'REVIEW_REQUIRED', retryable: false });
+    }
+    assert.deepEqual(await adapter.checkpoints.findLatest(id, options), after);
+    assert.deepEqual(calls, { dispatch: 1, fail: 0, complete: 1 });
+  }
   if (['late', 'lost', 'empty', 'wrong_id'].includes(mode)) assert.equal(row.status, 'completed');
   if (mode === 'winner_failed') assert.equal(row.status, 'failed');
   if (mode === 'winner_completed') assert.deepEqual(row.result, { status: 'other' });
 }
 async function cases(t, adapter) {
+  for (const [label, answer, reason] of [
+    ['review_race', null, null],
+    ['absent', null, 'outcome_unknown'],
+    ['pending', { status: 'conflict', reason: 'operation_outcome_unknown' }, 'outcome_unknown'],
+    ['mismatch', { status: 'conflict', reason: 'operation_receipt_identity_conflict' }, 'reconciliation_conflict'],
+    ['unavailable', new Error('evidence unavailable'), 'outcome_unknown']
+  ]) await t.test(label, () => scenario(adapter, label, { answer, reason }));
   if (adapter.aggregateJournalPath) await t.test('sync_failure', () => scenario(adapter, 'sync_failure'));
   for (const mode of ['ok', 'missing', 'fail_missing', 'reject', 'lost', 'late', 'winner_failed',
     'winner_completed', 'wrong_id', 'empty', 'start', 'aggregate_failure', 'replaced', 'empty_start', 'before_publish',
     'unknown', 'tool_error', 'lost_aggregate', 'terminal', 'stale_checkpoint']) await t.test(mode, () => scenario(adapter, mode));
 }
-module.exports = { cases, options };
+module.exports = { cases, options, scenario };

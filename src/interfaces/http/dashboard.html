@@ -117,6 +117,11 @@ body{background:radial-gradient(ellipse at 82% 6%,#183d493022,transparent 42%),r
   function isBlocked(approvalId, executionId) { readUnconfirmed(); return unconfirmedApprovals.has(approvalId) || [...unconfirmedApprovals.values()].includes(executionId); }
 
  function projectFailure(task) {
+  if (task?.status === 'needs_review') {
+    return task.review?.reason === 'reconciliation_conflict'
+      ? 'تعارض في أدلة التنفيذ. راجع الحالة قبل أي إجراء جديد.'
+      : 'النتيجة غير مؤكدة. لن يعيد أورينت التنفيذ تلقائيًا. راجع النتيجة قبل تكرار الطلب.';
+  }
   if (task?.status !== 'failed') return null;
   const outcome = task.projectOutcome;
   if (outcome?.kind === 'rolled_back') {
@@ -131,7 +136,10 @@ body{background:radial-gradient(ellipse at 82% 6%,#183d493022,transparent 42%),r
   if (status !== 409 || payload?.ok !== false || payload.retryable !== false) return null;
   const task = payload.task;
   if (!task || typeof task.id !== 'string' || !task.id || (executionId !== null && task.id !== executionId)) return null;
-  if ((payload.code === 'PROJECT_EXECUTION_ROLLED_BACK' && task.projectOutcome?.kind === 'rolled_back') ||
+  if ((task?.status === 'needs_review' && task.review?.retryable === false &&
+       ((payload.code === 'PROJECT_EXECUTION_OUTCOME_UNKNOWN' && task.review.reason === 'outcome_unknown') ||
+        (payload.code === 'PROJECT_EXECUTION_RECONCILIATION_CONFLICT' && task.review.reason === 'reconciliation_conflict'))) ||
+      (payload.code === 'PROJECT_EXECUTION_ROLLED_BACK' && task.projectOutcome?.kind === 'rolled_back') ||
       (payload.code === 'PROJECT_EXECUTION_OUTCOME_UNKNOWN' && task.projectOutcome?.kind === 'unknown')) return projectFailure(task);
   return null;
  }
@@ -357,7 +365,7 @@ body{background:radial-gradient(ellipse at 82% 6%,#183d493022,transparent 42%),r
      startExecutionStream();
     });
     content.append(title, detail, select);
-    const terminal = ['completed', 'failed', 'cancelled'].includes(String(item.status || '').toLowerCase());
+    const terminal = ['completed', 'failed', 'cancelled', 'needs_review'].includes(String(item.status || '').toLowerCase());
     if (!terminal && !item.cancellationRequested && item.executionId && !isBlocked(null, item.executionId)) {
      const cancel = document.createElement('button');
      cancel.className = 'btn secondary'; cancel.type = 'button'; cancel.textContent = 'طلب إلغاء التنفيذ';
@@ -425,7 +433,7 @@ body{background:radial-gradient(ellipse at 82% 6%,#183d493022,transparent 42%),r
         const statusResponse = await fetch('/executions/' + encodeURIComponent(item.executionId), {cache:'no-store',headers:{Accept:'application/json'}});
         if (statusResponse.ok) {
          const task = JSON.parse(await statusResponse.text());
-         if (task.executionId === item.executionId && ['failed', 'completed', 'cancelled'].includes(task.status)) {
+         if (task.executionId === item.executionId && ['failed', 'completed', 'cancelled', 'needs_review'].includes(task.status)) {
           state.textContent = projectFailure(task) || ('حالة التنفيذ المؤكدة: ' + task.status + '؛ لا تكرّر الموافقة.');
          }
         }

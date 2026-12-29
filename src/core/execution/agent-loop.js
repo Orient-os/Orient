@@ -1,4 +1,4 @@
-const { uncertain, requireMatch, checkStart, checkReservation, finishProject } = require('./project-confirmation');
+const { assertNoProjectReview, holdProject, uncertain, requireMatch, checkStart, checkReservation, finishProject } = require('./project-confirmation');
 const crypto = require('crypto');
 const { performance } = require('perf_hooks');
 
@@ -118,6 +118,7 @@ class AgentLoop {
       );
     }
 
+    assertNoProjectReview(context);
     const planRevision =
       Number(runtimeContext.planRevision || 1);
 
@@ -660,7 +661,10 @@ class AgentLoop {
           if (expected.id) checkStart(context, context, expected);
         } else {
           context.startStep({ step: stepNumber, tool: step.tool, planRevision, operationId, resolvedInput });
-          if (expected?.id) context.steps.at(-1).projectReservationId = expected.id;
+          if (expected?.id) {
+            context.steps.at(-1).projectReservationId = expected.id;
+            context.steps.at(-1).attemptId = crypto.randomUUID();
+          }
         }
         context.record('idempotency.checked', {
           step: stepNumber,
@@ -844,31 +848,40 @@ class AgentLoop {
           const toolDefinitionForRecovery =
             this.toolRegistry.get(step.tool);
 
-          if (typeof runtimeContext.reconcileOperation === 'function') {
-            reconciliation = await runtimeContext.reconcileOperation({
-              operationId,
-              tenantId: operationTenantId,
-              executionId: context.executionId,
-              step: stepNumber,
-              planRevision,
-              tool: step.tool,
-              input: resolvedInput,
-              record: existing
-            });
-          } else if (typeof toolDefinitionForRecovery?.reconcile === 'function') {
-            reconciliation = await toolDefinitionForRecovery.reconcile(
-              resolvedInput,
-              {
+          const durableProject = project && recoveringPersistedOperation && expected.id;
+          try {
+            if (typeof runtimeContext.reconcileOperation === 'function') {
+              reconciliation = await runtimeContext.reconcileOperation({
                 operationId,
                 tenantId: operationTenantId,
                 executionId: context.executionId,
                 step: stepNumber,
                 planRevision,
                 tool: step.tool,
-                record: existing,
-                context
-              }
-            );
+                input: resolvedInput,
+                record: existing
+              });
+            } else if (typeof toolDefinitionForRecovery?.reconcile === 'function') {
+              reconciliation = await toolDefinitionForRecovery.reconcile(
+                resolvedInput,
+                {
+                  operationId,
+                  tenantId: operationTenantId,
+                  executionId: context.executionId,
+                  step: stepNumber,
+                  planRevision,
+                  tool: step.tool,
+                  record: existing,
+                  context
+                }
+              );
+            }
+          } catch (error) {
+            if (!durableProject) throw error;
+            await holdProject(context, runtimeContext, expected, null);
+          }
+          if (durableProject && reconciliation?.status !== 'completed') {
+            await holdProject(context, runtimeContext, expected, reconciliation);
           }
 
           if (reconciliation?.status === 'conflict') {

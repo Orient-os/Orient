@@ -103,7 +103,7 @@ test('optional legacy WAL disappearing after lstat does not prevent a real reope
       db = new SqliteDatabase(filePath);
       assert.equal(crossed, true);
       assert.equal(db.query('SELECT id FROM marker')[0].id, 1);
-      assert.equal(db.query('SELECT MAX(version) AS version FROM schema_migrations')[0].version, 2);
+      assert.equal(db.query('SELECT MAX(version) AS version FROM schema_migrations')[0].version, 3);
     } finally {
       mock.mock.restore();
       db?.close();
@@ -138,7 +138,7 @@ test('an observed optional WAL inode with zero links is rechecked after actual c
     try {
       db = new SqliteDatabase(filePath);
       assert.equal(crossed, true);
-      assert.equal(db.query('SELECT MAX(version) AS version FROM schema_migrations')[0].version, 2);
+      assert.equal(db.query('SELECT MAX(version) AS version FROM schema_migrations')[0].version, 3);
     } finally {
       mock.mock.restore();
       db?.close();
@@ -423,7 +423,7 @@ test('Linux rechecks a closing WAL after the parent directory read observes unli
         db = new SqliteDatabase(filePath);
         assert.equal(staleLookups, 1);
         assert.equal(directoryRead, true);
-        assert.equal(db.query('SELECT MAX(version) AS version FROM schema_migrations')[0].version, 2);
+        assert.equal(db.query('SELECT MAX(version) AS version FROM schema_migrations')[0].version, 3);
         assert.equal(db.query('PRAGMA integrity_check')[0].integrity_check, 'ok');
       } finally {
         openMock.mock.restore();

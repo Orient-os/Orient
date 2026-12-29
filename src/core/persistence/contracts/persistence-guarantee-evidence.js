@@ -193,6 +193,12 @@ const CAPABILITY_EVIDENCE = Object.freeze({
     })
   }),
   sqlite: Object.freeze({
+    'execution.resumeLease': Object.freeze({
+      'execution.resume.tenant-lease-exclusion': Object.freeze([Object.freeze({
+        file: 'test/unit/infrastructure/sqlite-resume-lease.test.js',
+        testName: 'SQLite resume lease excludes other connections and fences expired tokens'
+      })])
+    }),
     'approval.durable': Object.freeze({
       'approval.decision.atomicity': Object.freeze([Object.freeze({
         file: 'test/unit/infrastructure/sqlite-persistence.test.js',

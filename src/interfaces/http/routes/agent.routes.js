@@ -1,10 +1,17 @@
 const { resolvePersistenceRequestScope } = require('../../../core/security/persistence-principal');
 const AppError = require('../../../core/errors/AppError');
 const logger = require('../../../core/logging/logger');
-const { ownerProjectOutcome, projectOutcomeFields } = require('../../../core/runtime/project-outcome-projection');
+const { ownerProjectOutcome, projectOutcomeFields, projectReviewFields } = require('../../../core/runtime/project-outcome-projection');
 const { createRuntimeResponseV1, MAX_ASSISTANT_TEXT_CHARS } = require('../contracts/runtime-response.v1');
 
 function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated = null } = {}) {
+  const read = agentService?.projectReviewReader;
+  const review = read ? require('./project-review-v2.routes')({ read }) : null;
+  function sendHold(req, res, error, id, principal) {
+    if (!require('../../../core/execution/project-confirmation').isReviewHold(error)) return false;
+    if (!review) throw require('../../../core/execution/project-confirmation').uncertain();
+    return review.resume(req, res, id, principal);
+  }
   const ownerChatStreamConnections = new Map();
   let ownerChatStreamConnectionCount = 0;
 
@@ -56,6 +63,7 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
   }
 
   return {
+    ...(review ? { review } : {}),
     async createTask(req, res, body, ownerSessionContext = null, persistencePrincipal = null) {
       let payload;
       try {
@@ -127,6 +135,7 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
       const tasks = (result.executions || []).map(execution => personal ? ({
         id: execution.executionId, status: execution.status, updatedAt: execution.updatedAt
       }) : ({
+        ...projectReviewFields(execution.review, execution.status, persistencePrincipal, true),
         ...projectOutcomeFields(execution.projectOutcome, execution.status, persistencePrincipal),
         id: execution.executionId,
         status: execution.status,
@@ -135,17 +144,18 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
         updatedAt: execution.updatedAt || null,
         completedAt: execution.completedAt || null,
         cancellationRequested: Boolean(execution.cancellationRequested),
-        version: 1
+        version: execution.status === 'needs_review' ? 2 : 1
       }));
+      const apiVersion = tasks.some(task => task.version === 2) ? 'v2' : 'v1';
 
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
         'X-Content-Type-Options': 'nosniff',
         'Cache-Control': 'no-store',
-        'X-ORIENT-API-Version': 'v1'
+        'X-ORIENT-API-Version': apiVersion
       });
       res.end(JSON.stringify({
-        apiVersion: 'v1',
+        apiVersion,
         items: tasks,
         page: { limit: result.limit, offset: result.offset, total: result.total }
       }));
@@ -162,9 +172,11 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
         }
         throw error;
       }
+      if (review && result.status === 'needs_review') return review.task(req, res, executionId, persistencePrincipal);
       // Deliberately omit tenant identifiers and raw execution results from the
       // cross-device task summary. Detailed output requires a separately governed API.
       const task = {
+        ...projectReviewFields(result.review, result.status, persistencePrincipal, true),
         ...projectOutcomeFields(result.projectOutcome, result.status, persistencePrincipal),
         ...(persistencePrincipal && result.projectAudit === true ? {
           projectAudit: true,
@@ -191,6 +203,7 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
 
     async taskResponse(req, res, executionId, persistencePrincipal = null) {
       const result = await agentService.getExecutionStatus(executionId, persistencePrincipal ? { persistencePrincipal } : {});
+      if (review && result.status === 'needs_review') return review.task(req, res, executionId, persistencePrincipal);
       const events = await agentService.getExecutionEvents(executionId, { limit: 100, ...(persistencePrincipal ? { persistencePrincipal } : {}) });
       const approvals = typeof agentService.getExecutionApprovals === 'function'
         ? await agentService.getExecutionApprovals(executionId, persistencePrincipal ? { persistencePrincipal } : {})
@@ -351,6 +364,17 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
           return;
         }
 
+        if (review && initialStatus.status === 'needs_review') {
+          res.writeHead(200, {
+            'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff', 'X-ORIENT-API-Version': 'v2'
+          });
+          writeEvent('status', { status: initialStatus.status,
+            ...projectReviewFields(initialStatus.review, initialStatus.status, persistencePrincipal, true) });
+          finishStream();
+          return;
+        }
+
         const ownerCount = ownerChatStreamConnections.get(ownerKey) || 0;
         if (ownerCount >= 5 || ownerChatStreamConnectionCount >= 50) {
           sendJson(429, 'OWNER_CHAT_STREAM_LIMIT_REACHED');
@@ -474,6 +498,12 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
             finishStream();
             return;
           }
+          if (review && status.status === 'needs_review') {
+            writeEvent('status', { status: status.status,
+              ...projectReviewFields(status.review, status.status, persistencePrincipal, true) });
+            finishStream();
+            return;
+          }
           if (status.status === 'completed') {
             if (pollTimer) {
               clearInterval(pollTimer);
@@ -501,7 +531,7 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
           }
         };
 
-        if (initialStatus.status === 'completed' ||
+        if (initialStatus.status === 'needs_review' || initialStatus.status === 'completed' ||
             initialStatus.status === 'failed' ||
             initialStatus.status === 'cancelled') {
           await handleStatus(initialStatus);
@@ -862,6 +892,8 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
       try {
         result = await agentService.resumeExecution(executionId, options || {}, ownerSessionContext, persistencePrincipal);
       } catch (error) {
+        const held = sendHold(req, res, error, executionId, persistencePrincipal);
+        if (held) return held;
         if (await sendProjectFailure(res, error, executionId, persistencePrincipal)) return;
         throw error;
       }
@@ -891,7 +923,14 @@ function createAgentRoutes(agentService, { onFinalAnswer = null, onTaskCreated =
         }
       }
 
-      const result = await agentService.cancelExecution(executionId, { ...(options || {}), ...(persistencePrincipal ? { persistencePrincipal } : {}) });
+      let result;
+      try {
+        result = await agentService.cancelExecution(executionId, { ...(options || {}), ...(persistencePrincipal ? { persistencePrincipal } : {}) });
+      } catch (error) {
+        const held = sendHold(req, res, error, executionId, persistencePrincipal);
+        if (held) return held;
+        throw error;
+      }
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
         'X-Content-Type-Options': 'nosniff',

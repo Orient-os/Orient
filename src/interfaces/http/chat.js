@@ -4,8 +4,8 @@
   const $ = id => document.getElementById(id);
   const state = { csrfToken: null, files: [], sending: false, tasks: new Set(), profilePreferences: '', activeStream: null };
   const allowedExtensions = new Set(['txt','md','json','csv','log','js','ts','tsx','jsx','html','css','xml','yaml','yml','toml','py','kt','sh','sql','diff','patch']);
-  const terminal = new Set(['completed','failed','cancelled','rejected']);
-  const labels = { queued:'في الانتظار', pending:'معلق', running:'قيد التنفيذ', paused:'متوقف مؤقتًا', awaiting_approval:'ينتظر الموافقة', completed:'اكتمل التنفيذ', failed:'فشل التنفيذ', cancelled:'أُلغي التنفيذ', rejected:'رُفض التنفيذ' };
+  const terminal = new Set(['completed','failed','cancelled','rejected', 'needs_review']);
+  const labels = { needs_review: 'النتيجة غير مؤكدة', queued:'في الانتظار', pending:'معلق', running:'قيد التنفيذ', paused:'متوقف مؤقتًا', awaiting_approval:'ينتظر الموافقة', completed:'اكتمل التنفيذ', failed:'فشل التنفيذ', cancelled:'أُلغي التنفيذ', rejected:'رُفض التنفيذ' };
 
   function setConnection(ok, text) {
     $('connection').textContent = text;
@@ -53,6 +53,11 @@
     setStatus(unconfirmedMessage, true);
   }
   function projectFailure(task) {
+    if (task?.status === 'needs_review') {
+      return task.review?.reason === 'reconciliation_conflict'
+        ? 'تعارض في أدلة التنفيذ. راجع الحالة قبل أي إجراء جديد.'
+        : 'النتيجة غير مؤكدة. لن يعيد أورينت التنفيذ تلقائيًا. راجع النتيجة قبل تكرار الطلب.';
+    }
     if (task?.status !== 'failed') return null;
     const outcome = task.projectOutcome;
     if (outcome?.kind === 'rolled_back') {
@@ -71,7 +76,10 @@
     const task = payload.task;
     if (status === 409 && payload.ok === false && payload.retryable === false &&
         typeof task?.id === 'string' && task.id.length > 0 && task.id.length <= 200 &&
-        ((payload.code === 'PROJECT_EXECUTION_ROLLED_BACK' && task.projectOutcome?.kind === 'rolled_back') ||
+        ((task?.status === 'needs_review' && task.review?.retryable === false &&
+          ((payload.code === 'PROJECT_EXECUTION_OUTCOME_UNKNOWN' && task.review.reason === 'outcome_unknown') ||
+           (payload.code === 'PROJECT_EXECUTION_RECONCILIATION_CONFLICT' && task.review.reason === 'reconciliation_conflict'))) ||
+         (payload.code === 'PROJECT_EXECUTION_ROLLED_BACK' && task.projectOutcome?.kind === 'rolled_back') ||
          (payload.code === 'PROJECT_EXECUTION_OUTCOME_UNKNOWN' && task.projectOutcome?.kind === 'unknown'))) {
       error.projectFailure = projectFailure(task);
       error.taskId = task.id;
@@ -412,7 +420,12 @@
     source.addEventListener('status', event => {
       if (!current()) return;
       const payload = payloadFrom(event);
-      if (!payload || !['failed', 'cancelled'].includes(payload.status)) return;
+      if (!payload || !['failed', 'cancelled', 'needs_review'].includes(payload.status)) return;
+      if (payload.status === 'needs_review') {
+        streamState.finalReceived = true;
+        clearDeltas();
+        liveAnswer.textContent = projectFailure(payload);
+      }
       stream.terminalFrame = true;
       streamState.allowResponseFallback = false;
       stateLine.textContent = 'حالة Runtime: ' + (labels[payload.status] || payload.status);

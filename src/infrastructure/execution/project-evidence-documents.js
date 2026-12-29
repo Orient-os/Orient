@@ -153,10 +153,13 @@ function matches(applied, changes, restored) {
   });
 }
 
-function report(received, journal) {
+function report(received, journal, approved) {
   let relation = 'not_comparable';
   if (received.changes && !received.slot.legacy && journal.changes) {
-    relation = matches(received.changes, journal.changes, received.restored) ? 'matched' : 'mismatched';
+    const bound = approved === undefined || (matches(approved, journal.changes) &&
+      approved.every((item, i) => !Object.hasOwn(item, 'expectedContentSha256') ||
+        item.expectedContentSha256 === journal.changes[i].beforeContentSha256));
+    relation = bound && matches(received.changes, journal.changes, received.restored) ? 'matched' : 'mismatched';
   }
   return Object.freeze({ kind: 'evidence_report', receipt: Object.freeze(received.slot),
     intent: Object.freeze(journal.slot), relation });

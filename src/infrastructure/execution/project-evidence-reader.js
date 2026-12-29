@@ -59,8 +59,10 @@ function bind(context) {
 async function authorize(readContext, readDurableReservation) {
   if (typeof readContext !== 'function' || typeof readDurableReservation !== 'function') return noIdentity;
   try {
-    const scope = bind(await readContext());
+    const context = await readContext();
+    const scope = bind(context);
     if (!scope) return denied;
+    const approved = structuredClone(context.plan.input.proposals);
     const { tenantId, operationId } = scope;
     // Only a pre-existing durable lookup is admissible. Its stamp identifies
     // this reservation revision. Null means missing. Technical failures throw.
@@ -68,7 +70,7 @@ async function authorize(readContext, readDurableReservation) {
     if (!row || row.key !== operationId || !validStamp(row.stamp) || !agreesWithScope(row, scope) ||
         ['tenantId', 'operationId', 'executionId', 'planRevision', 'step', 'tool']
           .some(field => row[field] !== scope[field])) return denied;
-    return { scope, stamp: row.stamp };
+    return { scope, stamp: row.stamp, approved, root: context.plan.workspaceRoot };
   } catch {
     return noIdentity;
   }
@@ -76,14 +78,14 @@ async function authorize(readContext, readDurableReservation) {
 
 // No production wiring. Both ports must be bound by the trusted service,
 // never passed through from a tool invocation or an HTTP request.
-async function readProjectEvidence({ directory, readContext, readDurableReservation } = {}) {
+async function inspectEvidence({ directory, readContext, readDurableReservation } = {}, resolution = false) {
   const initial = await authorize(readContext, readDurableReservation);
   if (initial.kind) return initial;
   const files = openEvidence();
   let result = unavailable;
   try {
     files.pin(directory);
-    result = await readPair(files, initial, readContext, readDurableReservation);
+    result = await readPair(files, initial, readContext, readDurableReservation, resolution);
   } catch {
     result = unavailable;
   } finally {
@@ -92,7 +94,7 @@ async function readProjectEvidence({ directory, readContext, readDurableReservat
   return result;
 }
 
-async function readPair(files, initial, readContext, readDurableReservation) {
+async function readPair(files, initial, readContext, readDurableReservation, resolution) {
   const { scope } = initial;
   const base = sha(scope.tenantId + '\0' + scope.operationId) + '.json';
   const receipt = inspect('receipt', files.read(base, 1024 * 1024), scope);
@@ -100,14 +102,20 @@ async function readPair(files, initial, readContext, readDurableReservation) {
   const intent = inspect('intent', files.read(base + '.intent.json', 2 * 1024 * 1024), scope);
   if (intent === null) return denied;
 
-  const candidate = report(receipt, intent);
+  const candidate = report(receipt, intent, resolution ? initial.approved : undefined);
+  const inspectWorkspace = resolution && candidate.relation === 'matched' &&
+    candidate.receipt.record === 'verified' && candidate.intent.version === 3;
+  const matches = () => require('./project-workspace-recovery').matchesWorkspace(initial.root, intent.changes);
+  const after = inspectWorkspace && matches();
   const current = await authorize(readContext, readDurableReservation);
   if (current.kind) return current;
   if (current.stamp !== initial.stamp ||
       Object.keys(scope).some(key => scope[key] !== current.scope[key])) return denied;
+  const confirmed = after && matches();
   files.verify();
-  return candidate;
+  return confirmed ? Object.freeze({ ...candidate, workspace: 'after' }) : candidate;
 }
 
-module.exports = readProjectEvidence;
+module.exports = ports => inspectEvidence(ports);
+module.exports.inspectForResolution = ports => inspectEvidence(ports, true);
 module.exports.bindProjectScope = bind;

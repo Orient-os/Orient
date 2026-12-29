@@ -2,7 +2,8 @@ const { proofFor, validateCheckpoint, uncertain } = require('../execution/projec
 const { CAPABILITY_STATUS } = require('../persistence/contracts/persistence-capability.constants');
 
 class ExecutionPersistenceCoordinator {
-  constructor({ persistence = null, tenantId = 'local', persistedEventOffsets = null, progressHub = null, persistenceCapabilities = null } = {}) {
+  constructor({ projectReviewStore = null, persistence = null, tenantId = 'local', persistedEventOffsets = null, progressHub = null, persistenceCapabilities = null } = {}) {
+    this.projectReviewStore = projectReviewStore;
     this.persistence = persistence;
     this.tenantId = tenantId || 'local';
     this.persistedEventOffsets = persistedEventOffsets || new WeakMap();
@@ -72,6 +73,18 @@ class ExecutionPersistenceCoordinator {
     }
 
     const proof = proofFor(context);
+    if (proof?.reviewReason) {
+      if (!this.projectReviewStore) throw uncertain();
+      const options = { tenantId: this.tenantId, persistencePrincipal };
+      const latest = await this.persistence.checkpoints.findLatest(context.executionId, options);
+      const start = latest?.snapshot;
+      const target = start?.steps?.at(-1);
+      if (!target || target.projectReservationId !== proof.row.id ||
+          target.operationId !== proof.row.operationId || !target.attemptId ||
+          target.attemptId !== context.steps.at(-1)?.attemptId) throw uncertain();
+      return this.projectReviewStore.commit(
+        this.persistence, start, proof.reviewReason, options);
+    }
     const specialized = proof && typeof this.persistence?.commitProjectDecision === 'function';
     if (!specialized && !this.usesAtomicCommit()) {
       if (proof) throw uncertain();

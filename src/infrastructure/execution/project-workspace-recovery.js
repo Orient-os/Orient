@@ -65,7 +65,7 @@ function openParent(root, relativePath) {
   }
 }
 
-function readAt(parent, relativePath) {
+function readAt(parent, relativePath, inspectOnly = false) {
   const target = parent.path + '/' + parent.basename;
   let fd;
   try {
@@ -102,6 +102,12 @@ function readAt(parent, relativePath) {
         total !== after.size) {
       fail('Recovery target changed while its contents were being read: ' + relativePath,
         'PROJECT_WORKSPACE_LOCK_RECOVERY_CONFLICT');
+    }
+    if (inspectOnly) {
+      if (before.ctimeMs !== after.ctimeMs || before.mtimeMs !== after.mtimeMs || after.nlink !== 1) {
+        throw new Error('Unstable workspace file');
+      }
+      return { exists: true, hash: digest(buffer.subarray(0, total)), mode: after.mode & 0o777 };
     }
     let content;
     try {
@@ -353,4 +359,18 @@ class ProjectWorkspaceRecovery {
   }
 }
 
+// No restoration, lock creation or writes during an owner evidence check.
+function matchesWorkspace(root, changes) {
+  if (process.platform !== 'linux' || fs.realpathSync.native(root) !== root) return false;
+  return changes.every(change => {
+    const parent = openParent(root, change.path);
+    try {
+      return sameAfter(readAt(parent, change.path, true), change);
+    } finally {
+      fs.closeSync(parent.fd);
+    }
+  });
+}
+
 module.exports = ProjectWorkspaceRecovery;
+module.exports.matchesWorkspace = matchesWorkspace;

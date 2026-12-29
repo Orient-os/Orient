@@ -41,7 +41,10 @@ async function launch(filename, kind, storage = new Map()) {
   const nodes = new Map(), calls = [];
   const get = id=> { if(!nodes.has(id))nodes.set(id,new Element()); return nodes.get(id); };
   const uncertain = kind === 'unconfirmed';
-  const payload = uncertain ? {ok:false,code:'PROJECT_EXECUTION_STATUS_UNCONFIRMED',retryable:false,message:'RAW_PRIVATE'} : fixture(kind);
+  const payload = uncertain ? {ok:false,code:'PROJECT_EXECUTION_STATUS_UNCONFIRMED',retryable:false,message:'RAW_PRIVATE'} : kind === 'review'
+    ? { ok: false, code: 'PROJECT_EXECUTION_OUTCOME_UNKNOWN', retryable: false, message: 'PRIVATE',
+      task: { id: 'e1', status: 'needs_review', review: { reason: 'outcome_unknown', retryable: false } } }
+    : fixture(kind);
   const task = uncertain ? {id:'e1',status:'running'} : payload.task;
   const item = {...task,executionId:'e1'};
   const source = fs.readFileSync(path.join(root,filename),'utf8');
@@ -133,4 +136,20 @@ test('workbench unconfirmed status retains existing key/goal and blocks submit a
  assert.equal(reload.get('submitTask').disabled,true);
  await reload.get('taskForm').dispatch('submit');
  assert.equal(reload.calls.filter(c=>c.method==='POST').length,0);
+});
+
+test('dashboard and workbench visibly stop on a review instead of reporting success', async () => {
+  const dash = await launch('dashboard.html', 'review');
+  await dash.get('refreshPendingApprovals').dispatch('click');
+  const approve = flatten(dash.get('pendingApprovals')).find(el => el.tag === 'button');
+  await approve.dispatch('click');
+  assert.match(dash.get('pendingApprovalsState').textContent, /النتيجة غير مؤكدة/);
+  assert.equal(approve.disabled, true);
+  assert.match(text(dash.get('executionHistory')), /النتيجة غير مؤكدة/);
+  const bench = await launch('workbench.js', 'review');
+  bench.get('goal').value = 'test';
+  await bench.get('taskForm').dispatch('submit');
+  assert.match(bench.get('submitMessage').textContent, /النتيجة غير مؤكدة/);
+  assert.match(text(bench.get('taskList')), /النتيجة غير مؤكدة/);
+  assert.equal(bench.calls.filter(c => c.method === 'POST').length, 1);
 });

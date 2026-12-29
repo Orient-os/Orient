@@ -21,6 +21,50 @@ function uncertain(cause) {
     retryable: false });
 }
 
+// Historical V1 holds stay blocked. Only fresh V2 readback can confirm a terminal review.
+const held = new WeakSet();
+const isReviewHold = error => held.has(error);
+
+function reviewHold(confirmation = 'REVIEW_REQUIRED') {
+  const error = Object.assign(new AppError('Project review required', 409, 'PROJECT_REVIEW_REQUIRED'),
+    { recoveryRequired: true, retryable: false, confirmation });
+  held.add(error);
+  return error;
+}
+
+function reviewStep(snapshot) {
+  if (!Array.isArray(snapshot?.steps)) return undefined;
+  return snapshot.steps.find(step => step?.tool === PROJECT_TOOL &&
+    step.status === 'running' && Object.hasOwn(step, 'projectReview'));
+}
+
+function assertNoProjectReview(snapshot) {
+  if (snapshot?.reviewVersion !== undefined || snapshot?.status === 'needs_review') throw reviewHold();
+  if (reviewStep(snapshot)) throw uncertain();
+}
+
+async function holdProject(context, runtime, row, reconciliation) {
+  const conflict = reconciliation?.status === 'conflict' && [
+    'operation_intent_identity_conflict', 'operation_receipt_identity_conflict',
+    'rolled_back_workspace_state_conflict'
+  ].includes(reconciliation.reason);
+  const reason = conflict ? 'reconciliation_conflict' : 'outcome_unknown';
+  const candidate = stage(context);
+  try {
+    checkStart(candidate, context, row);
+    pending.set(candidate, { live: context, row, reviewReason: reason });
+    const receipt = await runtime.onCheckpoint({ reason: 'project_review', step: row.step,
+      planRevision: row.planRevision, candidate });
+    requireMatch(receipt?.status === 'needs_review' &&
+      receipt.steps.at(-1).projectReview?.reason === reason);
+  } catch (error) {
+    throw uncertain(error);
+  } finally {
+    pending.delete(candidate);
+  }
+  throw reviewHold('REVIEW_CONFIRMED');
+}
+
 function requireMatch(ok) {
   if (!ok) throw uncertain({ code: conflictCode });
 }
@@ -167,4 +211,4 @@ async function finishProject(loop, live, runtime, row, source, plan, step, resul
   return evaluation;
 }
 
-module.exports = { completeProjectRequest, assertExpected, checkStart, uncertain, requireMatch, checkReservation, validateTransition, finishProject, proofFor, validateCheckpoint };
+module.exports = { assertNoProjectReview, isReviewHold, reviewStep, holdProject, completeProjectRequest, assertExpected, checkStart, uncertain, requireMatch, checkReservation, validateTransition, finishProject, proofFor, validateCheckpoint };

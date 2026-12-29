@@ -1,4 +1,19 @@
-const { projectOutcomeFields } = require('./project-outcome-projection');
+const { reviewStep, uncertain } = require('../execution/project-confirmation');
+
+function confirmedReview(runtime, execution, persistencePrincipal) {
+  if (execution.status !== 'needs_review' && execution.reviewVersion === undefined) {
+    return projectReviewFields(reviewStep(execution)?.projectReview, execution.status, persistencePrincipal);
+  }
+  try {
+    const pair = runtime.projectReviewStore.read(runtime.persistence, execution.executionId,
+      { tenantId: runtime.tenantId, persistencePrincipal });
+    const saved = require('../execution/project-review-v2').confirmReview(pair);
+    if (execution.status !== saved.status) throw uncertain();
+    return projectReviewFields(saved.steps.at(-1).projectReview, saved.status, persistencePrincipal);
+  } catch (error) { throw uncertain(error); }
+}
+
+const { projectReviewFields, projectOutcomeFields } = require('./project-outcome-projection');
 const version = require('../version');
 const AppError = require('../errors/AppError');
 const PersistenceCapabilityError = require('../persistence/contracts/persistence-capability-errors');
@@ -85,6 +100,7 @@ class OrientRuntime {
     capabilityGovernance = null,
     approvalDecisionAuthorizer = null,
     ownerSessionAuthorizer = null,
+    projectReviewStore = null,
     deferPersistenceStartup = false,
     persistenceCapabilities = null,
     credentialVault = null
@@ -101,6 +117,11 @@ class OrientRuntime {
       );
     }
 
+    if (projectReviewStore !== null &&
+        (typeof projectReviewStore.read !== 'function' || typeof projectReviewStore.commit !== 'function')) {
+      throw Object.assign(new TypeError('Project review requires both read and commit'),
+        { code: 'PROJECT_REVIEW_STORE_INCOMPLETE' });
+    }
     assertConcretePersistenceContract(persistence, persistenceCapabilities, 'runtime-construction');
     if (credentialVault !== null) this.#credentialVault = assertCredentialVault(credentialVault);
 
@@ -179,6 +200,7 @@ class OrientRuntime {
 
     this.progressHub = new ExecutionProgressHub();
     this.persistenceCoordinator = new ExecutionPersistenceCoordinator({
+      projectReviewStore,
       persistence,
       tenantId: this.tenantId,
       persistedEventOffsets: new WeakMap(),
@@ -265,6 +287,7 @@ class OrientRuntime {
       })
     });
 
+    this.projectReviewStore = projectReviewStore;
     this.agentExecutionCoordinator = new AgentExecutionCoordinator({
       agentOrchestrator: this.agentOrchestrator,
       agentLoop: this.agentLoop,
@@ -525,11 +548,11 @@ class OrientRuntime {
 
   async resume(executionId, options = {}, ownerSessionContext = null, persistencePrincipal = null) {
     this.assertReady('resume');
-    this.requirePersistenceCapability('execution.resumeLease');
     if (persistencePrincipal) {
       const execution = await this.persistence?.executions?.findById?.(executionId, {
         tenantId: this.tenantId, persistencePrincipal
       });
+      require('../execution/project-confirmation').assertNoProjectReview(execution);
       const workflow = await this.workflowExecutionCoordinator.findApprovalBlockedWorkflow(executionId, persistencePrincipal);
       if (isRecoveryBlocked(execution) || isRecoveryBlocked(workflow)) {
         throw Object.assign(new Error('Execution is durably blocked from approval recovery'), {
@@ -537,6 +560,7 @@ class OrientRuntime {
         });
       }
     }
+    this.requirePersistenceCapability('execution.resumeLease');
     try {
       const result = await this.requestExecutionCoordinator.resume(executionId, {
         ...options,
@@ -593,6 +617,12 @@ class OrientRuntime {
 
   async cancelExecution(executionId, { reason = 'Execution cancellation requested', persistencePrincipal = null } = {}) {
     this.assertReady('cancelExecution');
+    if (persistencePrincipal && executionId) {
+      const current = await this.persistence?.executions?.findById?.(executionId, {
+        tenantId: this.tenantId, persistencePrincipal
+      });
+      require('../execution/project-confirmation').assertNoProjectReview(current);
+    }
     this.requirePersistenceCapability('execution.cancellation');
     if (!this.persistence?.executions?.requestCancellation) {
       throw Object.assign(new Error('Durable execution cancellation storage is required'), {
@@ -707,6 +737,7 @@ class OrientRuntime {
       limit: boundedLimit,
       offset: boundedOffset,
       executions: page.map(execution => ({
+        ...confirmedReview(this, execution, persistencePrincipal),
         ...projectOutcomeFields(execution.metadata?.projectOutcome, execution.status, persistencePrincipal),
         executionId: execution.executionId,
         requestId: execution.requestId,
@@ -839,6 +870,7 @@ class OrientRuntime {
       ? projectAuditProjection(execution) : null;
     return {
       ...(auditProjection || {}),
+      ...confirmedReview(this, execution, persistencePrincipal),
       ...projectOutcomeFields(execution.metadata?.projectOutcome, execution.status, persistencePrincipal),
       executionId: execution.executionId,
       requestId: execution.requestId,

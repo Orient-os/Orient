@@ -5,7 +5,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { DatabaseSync } = require('node:sqlite');
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const BUSY_TIMEOUT_MS = 5000;
 const REQUIRED_TABLES = Object.freeze([
   'schema_migrations', 'memories', 'memory_audit', 'executions', 'events',
@@ -139,16 +139,18 @@ function verifySqliteSchema(db) {
   } catch (error) {
     fail('BACKUP_SQLITE_SCHEMA_INVALID', 'The SQLite schema migration ledger could not be read', error);
   }
-  if (version !== SCHEMA_VERSION) {
+  if (version !== 2 && version !== SCHEMA_VERSION) {
     fail('BACKUP_SQLITE_SCHEMA_INVALID',
-      'The SQLite schema version is ' + version + '; backup and restore require version ' + SCHEMA_VERSION);
+      'The SQLite schema version is ' + version + '; backup and restore require version 2 or ' + SCHEMA_VERSION);
   }
   for (const table of REQUIRED_TABLES) {
     if (!tables.has(table)) {
       fail('BACKUP_SQLITE_SCHEMA_INVALID', 'The SQLite schema is missing required table: ' + table);
     }
   }
-  for (const [table, requiredColumns] of Object.entries(REQUIRED_TABLE_COLUMNS)) {
+  const required = version === 2 ? REQUIRED_TABLE_COLUMNS :
+    { ...REQUIRED_TABLE_COLUMNS, checkpoints: ['resume_lease'] };
+  for (const [table, requiredColumns] of Object.entries(required)) {
     let columns;
     try {
       columns = new Set(db.prepare('PRAGMA table_info(' + table + ')').all().map(column => column.name));

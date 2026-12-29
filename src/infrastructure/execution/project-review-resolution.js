@@ -1,0 +1,134 @@
+'use strict';
+
+// Internal SQLite implementation. No route, tool, automatic startup or writer registration.
+// readContext is a trusted, session-bound lookup of an immutable V2 attempt,
+// its verified plan and canonical workspace. No request payload supplies proof.
+const { createHash } = require('node:crypto');
+const { isDeepStrictEqual: equal } = require('node:util');
+const { assertPersistencePrincipal } = require('../../core/security/persistence-principal');
+const { readReviewState } = require('../../core/execution/execution-review-contract');
+const evidence = require('./project-evidence-reader');
+const { createReservationReader, belongsTo, readyEpoch } = require('./project-reservation-reader');
+const { reservationStamp } = require('./project-reservation-stamp');
+const { parseRecord } = require('./project-reservation-values');
+const { identifier } = require('./project-reservation-owner');
+
+const denied = Object.freeze({ kind: 'denied', retryable: false });
+const unresolved = Object.freeze({ kind: 'unresolved', retryable: false });
+const notProvisioned = Object.freeze({ kind: 'store_not_provisioned', retryable: false });
+const unavailable = Object.freeze({ kind: 'unconfirmed', retryable: false });
+const digest = fields => createHash('sha256').update(JSON.stringify(fields)).digest('hex');
+const terminal = 'needs_review';
+
+function owned(context, principal) {
+  const scope = evidence.bindProjectScope(context);
+  if (!scope || principal.role !== 'owner' || scope.userId !== principal.userId ||
+      scope.tenantId !== principal.tenantId || context.session.sessionId !== principal.sessionId) return null;
+  const { execution, attempt, plan } = context;
+  if (!execution.goal || execution.goal.executionId !== scope.executionId ||
+      execution.goal.userId !== scope.userId || execution.goal.tenantId !== scope.tenantId) return null;
+  for (const source of [execution, execution.goal, attempt, plan]) {
+    for (const key of ['tenantId', 'userId', 'executionId']) {
+      if (source.metadata && Object.hasOwn(source.metadata, key) && source.metadata[key] !== scope[key]) return null;
+    }
+  }
+  if ([execution.status, execution.goal?.status, execution.agentLifecycle, attempt.status]
+    .some(value => value !== terminal)) return null;
+  const { reason } = readReviewState(attempt.projectReview);
+  if (!identifier(attempt.attemptId)) return null;
+  return { scope, reason, id: attempt.projectReservationId, attemptId: attempt.attemptId };
+}
+
+function reservation(db, binding, epoch) {
+  const { scope, id } = binding;
+  const [raw] = db.query('SELECT status,payload FROM idempotency WHERE key=?', [scope.operationId]);
+  if (!raw || Buffer.byteLength(raw.payload) > 1024 * 1024) return null;
+  const row = parseRecord(raw.payload);
+  if (row.owner?.attemptId !== binding.attemptId || row.owner.mode !== 'execution' ||
+      row.owner.authority !== 1 || !identifier(row.owner.executorId) ||
+      typeof row.startedAt !== 'string' || !Number.isFinite(Date.parse(row.startedAt)) ||
+      new Date(row.startedAt).toISOString() !== row.startedAt) return null;
+  if (!belongsTo(row, scope) || row.id !== id || raw.status !== row.status ||
+      !Object.hasOwn(row, 'revision') || !Object.keys(scope).every(k => row[k] === scope[k])) return null;
+  const stamp = reservationStamp(epoch, row.id, row.revision);
+  return { row, stamp };
+}
+
+function decide(row, report, count) {
+  if (report?.kind !== 'evidence_report' || row.error !== null || row.result !== null) return null;
+  const { receipt, intent, relation } = report;
+  if (row.status === 'running' && row.phase === 'dispatched' && row.revision === 2 &&
+      row.completedAt === null && !Object.hasOwn(row, 'disposition') &&
+      relation === 'matched' && report.workspace === 'after' &&
+      receipt?.state === 'present' && receipt.version === 1 && receipt.legacy === false &&
+      receipt.record === 'verified' && receipt.count === count &&
+      intent?.state === 'present' && intent.version === 3 && intent.legacy === false &&
+      intent.record === 'pending' && intent.count === count) return 'verified';
+  // Revision 2 is the direct reserved -> cancelled transition. Later failure,
+  // rollback, missing files and a restored before-image do not prove absence.
+  if (row.status === 'failed' && row.phase === 'terminal' && row.revision === 2 &&
+      row.disposition === 'cancelled_before_effect' && typeof row.completedAt === 'string' &&
+      Date.parse(row.completedAt) >= Date.parse(row.startedAt) && new Date(row.completedAt).toISOString() === row.completedAt &&
+      relation === 'not_comparable' && receipt?.state === 'absent' && intent?.state === 'absent') {
+    return 'cancelled_before_effect';
+  }
+  return null;
+}
+
+function record(db, binding, epoch, expected, kind, isCurrent) {
+  return db.transaction(() => {
+    if (!isCurrent() || !equal(reservation(db, binding, epoch), expected)) return denied;
+    // Offline provisioning only. This check neither migrates an existing
+    // installation nor interprets a missing table as a lost commit.
+    const tables = db.query("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='project_review_resolutions'");
+    if (!tables.length) return notProvisioned;
+    const attempt = digest([epoch, binding.scope, binding.id, binding.attemptId]);
+    const proof = digest([expected.stamp, kind, binding.reason]);
+    db.run(`INSERT INTO main.project_review_resolutions(attempt,proof,kind,checked_at)
+      VALUES(?,?,?,?) ON CONFLICT(attempt) DO NOTHING`, [attempt, proof, kind, new Date().toISOString()]);
+    const [saved] = db.query('SELECT proof,kind,checked_at FROM main.project_review_resolutions WHERE attempt=?', [attempt]);
+    if (saved?.proof !== proof || saved.kind !== kind ||
+        new Date(saved.checked_at).toISOString() !== saved.checked_at) return unavailable;
+    return Object.freeze({ kind, checkedAt: saved.checked_at, retryable: false });
+  });
+}
+
+function createProjectResolution({ db, storeId, epoch, readGeneration, principal, readContext, directory }) {
+  // A synchronous control read is mandatory inside BEGIN IMMEDIATE. A replaced
+  // handle must never be treated as a new store for an old attempt.
+  const isCurrent = () => readyEpoch(readGeneration(), storeId) === epoch;
+  return async function check() {
+    try { assertPersistencePrincipal(principal); } catch { return denied; }
+    try {
+      if (!isCurrent() || db.connection.isTransaction !== false) return unavailable;
+      const context = await readContext();
+      const proposals = context?.plan?.input?.proposals;
+      if (!Array.isArray(proposals) || !proposals.length || proposals.length > 10) return unresolved;
+      const binding = owned(context, principal);
+      if (!binding) return denied;
+      if (binding.reason !== 'outcome_unknown') return unresolved;
+      const count = proposals.length;
+      const initial = reservation(db, binding, epoch);
+      if (!initial) return denied;
+      const readDurableReservation = createReservationReader({
+        scope: binding.scope, principal, storeId,
+        readGeneration,
+        currentSource: () => ({ kind: 'sqlite', db, storeId, epoch })
+      });
+      const readOwned = async () => {
+        const current = await readContext();
+        return equal(binding, owned(current, principal)) ? current : null;
+      };
+      const report = await evidence.inspectForResolution({ directory, readContext: readOwned, readDurableReservation });
+      if (!equal(binding, owned(await readContext(), principal)) || db.connection.isTransaction !== false ||
+          !equal(initial, reservation(db, binding, epoch))) return denied;
+      if (report?.kind === 'identity_denied') return denied;
+      const kind = decide(initial.row, report, count);
+      return kind ? record(db, binding, epoch, initial, kind, isCurrent) : unresolved;
+    } catch {
+      return unavailable;
+    }
+  };
+}
+
+module.exports = { createProjectResolution };

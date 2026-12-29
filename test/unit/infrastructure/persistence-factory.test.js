@@ -91,10 +91,10 @@ test('SQLite rejects an unsupported optional capability before opening a databas
         persistenceProfile: 'local',
         databaseFile: filePath,
         agentDataDirectory: directory,
-        enabledPersistenceCapabilities: ['execution.resumeLease']
+        enabledPersistenceCapabilities: ['worker.fencing']
       }),
       error => error.code === 'PERSISTENCE_CAPABILITY_MISSING' &&
-        error.capability === 'execution.resumeLease' &&
+        error.capability === 'worker.fencing' &&
         error.phase === 'preflight'
     );
     assert.equal(fs.existsSync(filePath), false);

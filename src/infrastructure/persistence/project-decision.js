@@ -1,7 +1,7 @@
 'use strict';
 
 const { assertStepStartPrincipal } = require('./approval-step-start');
-const { assertExpected, checkStart, requireMatch, validateCheckpoint, uncertain } =
+const { assertNoProjectReview, assertExpected, checkStart, requireMatch, validateCheckpoint, uncertain } =
   require('../../core/execution/project-confirmation');
 
 // Run under the same locks as the writes. An approval start may exist only
@@ -13,6 +13,8 @@ function checkDecision(execution, options, current, checkpoint, reservation, eve
   assertStepStartPrincipal(current, options);
   assertStepStartPrincipal(checkpoint, options);
   assertExpected(reservation, row);
+  assertNoProjectReview(current);
+  assertNoProjectReview(checkpoint);
   if (options.projectTerminal) {
     const decision = execution.steps.find(s => s.operationId === row.key);
     const validate = snapshot => {

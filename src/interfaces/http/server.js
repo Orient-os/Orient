@@ -1102,6 +1102,29 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
           return;
         }
 
+        const reviewPath = requestUrl.pathname.match(/^\/owner\/executions\/([A-Za-z0-9_-]{1,200})\/review(\/resolve)?$/);
+        if (reviewPath && agentRoutes?.review) {
+          const action = reviewPath[2] ? 'resolve' : 'task';
+          if (req.method !== (reviewPath[2] ? 'POST' : 'GET')) {
+            sendJson(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED' });
+            return;
+          }
+          if (reviewPath[2]) {
+            if (!isSameOrigin(req) || !ownerAuth.verifyCsrf(ownerSession, req.headers['x-orient-csrf'])) {
+              authenticationOutcome = 'csrf_rejected';
+              sendJson(res, 403, { ok: false, code: 'OWNER_CSRF_REJECTED' });
+              return;
+            }
+            const input = (await readBody(req, 8192)).trim();
+            if (input && input !== '{}') {
+              sendJson(res, 400, { ok: false, code: 'REVIEW_INPUT_NOT_ALLOWED' });
+              return;
+            }
+          }
+          await agentRoutes.review[action](req, res, reviewPath[1], ownerPersistencePrincipal);
+          return;
+        }
+
         const ownerResumeMatch = requestUrl.pathname.match(/^\/owner\/executions\/([A-Za-z0-9_-]{1,200})\/resume$/);
         if (req.method === 'POST' && ownerResumeMatch) {
           if (!isSameOrigin(req) || !ownerAuth.verifyCsrf(ownerSession, req.headers['x-orient-csrf'])) {
@@ -1468,6 +1491,12 @@ function createServer({ memoryRoutes, agentRoutes, accessAudit = null, actionAud
           code: 'TASK_GOAL_UNSUPPORTED',
           message: 'No available tool can handle this task with the current settings. Try “audit this project” for a read-only project check.'
         }, { 'X-ORIENT-API-Version': 'v1' });
+        return;
+      }
+
+      if (agentRoutes?.review && error instanceof AppError && error.confirmation === 'STATUS_UNCONFIRMED') {
+        sendJson(res, 503, { ok: false, code: 'PROJECT_EXECUTION_STATUS_UNCONFIRMED', retryable: false,
+          message: 'The project outcome could not be confirmed. Do not retry.' }, { 'X-ORIENT-API-Version': 'v2' });
         return;
       }
 

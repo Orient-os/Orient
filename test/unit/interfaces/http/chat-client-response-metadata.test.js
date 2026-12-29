@@ -515,3 +515,22 @@ test('chat unconfirmed status blocks another POST after response and reload with
  assert.equal(reload.elements.get('send').disabled,true);
  assert.equal(reload.calls.filter(call=>call.url==='/owner/chat/history').length,1);
 });
+
+test('chat shows a bounded review message without a stream or automatic retry', async () => {
+  const post = await makeHarness({ postFailure: { ok: false, code: 'PROJECT_EXECUTION_RECONCILIATION_CONFLICT',
+    message: 'PRIVATE', retryable: false, task: { id: 'task-one', status: 'needs_review',
+      review: { reason: 'reconciliation_conflict', retryable: false } } } });
+  assert.match(post.bubble.querySelector('.content').textContent, /تعارض/);
+  assert.doesNotMatch(post.bubble.querySelector('.content').textContent, /PRIVATE/);
+  assert.equal(post.calls.filter(c => c.method === 'POST').length, 1);
+  assert.equal(post.eventSources.length, 0);
+});
+
+test('review status frame ends the stream and replaces speculative output in Arabic', async () => {
+  const h = await makeHarness();
+  stream(h).emit('delta', { text: 'partial' });
+  stream(h).emit('status', { status: 'needs_review' });
+  assert.equal(stream(h).closeCalls, 1);
+  assert.match(h.bubble.querySelector('.task-state').textContent, /النتيجة غير مؤكدة/);
+  assert.doesNotMatch(liveAnswer(h)?.textContent || '', /partial|needs_review/);
+});

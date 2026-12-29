@@ -62,7 +62,10 @@ const MANIFESTS = Object.freeze({
         'approvals.findByExecution', 'approvals.findPending', 'approvals.save',
         'approvals.findById', 'approvals.consume', 'approvals.recordDecision'
       ]),
-      'execution.resumeLease': capability(UNSUPPORTED),
+      'execution.resumeLease': capability(SUPPORTED, ['execution.resume.tenant-lease-exclusion'], [
+        'checkpoints.acquireResumeLease', 'checkpoints.renewResumeLease',
+        'checkpoints.releaseResumeLease'
+      ]),
       'worker.fencing': capability(UNSUPPORTED),
       'workflow.durable': capability(SUPPORTED, ['workflow.state.durability'], [
         'workflows.save', 'workflows.findById', 'workflows.findAll',

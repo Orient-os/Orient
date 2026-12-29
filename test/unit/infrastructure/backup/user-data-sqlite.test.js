@@ -356,7 +356,7 @@ test('SQLite restore rejects missing, incompatible, unsafe, and non-empty target
 
   const incompatible = createTargetFixture(t, 'incompatible');
   const badDb = new DatabaseSync(incompatible.databaseFile);
-  badDb.exec('DELETE FROM schema_migrations WHERE version = 2;');
+  badDb.exec('DELETE FROM schema_migrations WHERE version >= 2;');
   badDb.close();
   fs.chmodSync(incompatible.databaseFile, 0o600);
   assert.throws(() => restoreArchive({
@@ -430,7 +430,7 @@ test('SQLite restore populates only memory tables and owner files with durable r
   assert.deepEqual(fs.readFileSync(target.chatPath), source.chatBytes);
 
   const snapshot = readSqliteSnapshot(target.databaseFile);
-  assert.equal(snapshot.schemaVersion, 2);
+  assert.equal(snapshot.schemaVersion, 3);
   assert.deepEqual(snapshot.memories.map(row => row.memory_id), ['memory-1', 'memory-2']);
   assert.deepEqual(snapshot.memories.map(row => row.tenant_id), [TENANT, TENANT]);
   assert.deepEqual(snapshot.memories.map(row => row.scope), ['personal', 'personal']);

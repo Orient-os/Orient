@@ -722,6 +722,14 @@ class ExecutionContext {
       throw new TypeError('snapshot.input is required');
     }
 
+    // Reject a partially written V2 record before it can become runnable in V1.
+    if (Object.hasOwn(snapshot, 'reviewVersion') || snapshot.agentLifecycle === 'needs_review' ||
+        snapshot.agentState?.lifecycle === 'needs_review' ||
+        (Array.isArray(snapshot.steps) && snapshot.steps.some(step => step?.status === 'needs_review'))) {
+      throw Object.assign(new TypeError('Review snapshot requires a compatible reader'), {
+        code: 'EXECUTION_RESTORE_STATUS_UNSUPPORTED'
+      });
+    }
     const restoredStatus = restoreKnownStatus(snapshot.status, EXECUTION_STATUS);
     const restoredGoalStatus = restoreKnownStatus(snapshot.goal?.status, Goal.STATUS);
 

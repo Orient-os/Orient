@@ -27,4 +27,18 @@ function projectOutcomeFields(outcome, status, persistencePrincipal) {
   return projected ? { projectOutcome: projected } : {};
 }
 
-module.exports = { sanitizeProjectOutcome, ownerProjectOutcome, projectOutcomeFields };
+function projectReviewFields(review, status, principal, projected = false) {
+  if (!review || !['running', 'needs_review'].includes(status)) return {};
+  try {
+    if (assertPersistencePrincipal(principal).role !== 'owner') return {};
+    const { readReviewState } = require('../execution/execution-review-contract');
+    const { reason, retryable } = readReviewState(projected
+      ? { version: 1, status: 'needs_review', reason: review.reason, retryable: review.retryable }
+      : review);
+    return { review: { reason, retryable } };
+  } catch {
+    return {};
+  }
+}
+
+module.exports = { projectReviewFields, sanitizeProjectOutcome, ownerProjectOutcome, projectOutcomeFields };

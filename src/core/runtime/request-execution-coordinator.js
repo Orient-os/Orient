@@ -1,4 +1,4 @@
-const { completeProjectRequest } = require('../execution/project-confirmation');
+const { assertNoProjectReview, completeProjectRequest } = require('../execution/project-confirmation');
 'use strict';
 
 const crypto = require('crypto');
@@ -487,6 +487,24 @@ class RequestExecutionCoordinator {
     };
   }
 
+  async matchesStartedProject(context, approvalId, persistencePrincipal) {
+    if (!this.persistenceCoordinator?.projectReviewStore || persistencePrincipal?.role !== 'owner') return false;
+    const step = context.steps?.at(-1);
+    if (step?.tool !== 'project.execute_change' || step.status !== 'running' || !step.attemptId ||
+        !step.projectReservationId || step.step !== context.currentStep ||
+        context.plan?.steps?.[step.step - 1]?.tool !== step.tool) return false;
+    const scope = { tenantId: this.tenantId, persistencePrincipal };
+    const spent = await this.persistence.approvals.findById(approvalId, scope);
+    if (spent?.used !== true || spent.decision?.status !== 'approved' || spent.approvalId !== approvalId ||
+        spent.executionId !== context.executionId || spent.metadata?.operationId !== step.operationId ||
+        spent.tool !== step.tool || spent.step !== step.step || spent.planRevision !== step.planRevision) return false;
+    const row = await this.persistence.idempotency.findByKey(step.operationId, scope);
+    return row?.id === step.projectReservationId && row.status === 'running' &&
+      row.executionId === context.executionId && row.key === step.operationId &&
+      row.tenantId === this.tenantId && row.operationId === step.operationId && !row.completedAt &&
+      row.tool === step.tool && row.step === step.step && row.planRevision === step.planRevision;
+  }
+
   async resume(executionId, { approval = null, approvals = {}, ownerSessionContext = null, persistencePrincipal = null } = {}) {
     await this.assertOwnerSessionContext(ownerSessionContext);
     if (!this.persistence?.checkpoints?.findLatest) {
@@ -505,6 +523,7 @@ class RequestExecutionCoordinator {
       });
     }
 
+    assertNoProjectReview(checkpoint.snapshot);
     let context = ExecutionContext.restore(checkpoint.snapshot);
     if (persistencePrincipal && context.userId !== persistencePrincipal.ownerId) {
       throw Object.assign(new Error('Checkpoint owner does not match the authenticated persistence principal'), {
@@ -568,6 +587,8 @@ class RequestExecutionCoordinator {
       };
     }
 
+    assertNoProjectReview(durableExecution);
+    assertNoProjectReview(context);
     if (context.isActive()) context.resume();
 
     if (!context.isActive()) {
@@ -640,7 +661,9 @@ class RequestExecutionCoordinator {
           tenantId: this.tenantId,
           ...(persistencePrincipal ? { persistencePrincipal } : {})
         }) || null;
-        if (!durableApproval) {
+        // HTTP requires the original approval ID. A spent decision can only
+        // identify the already-started operation. Never forward it as authority.
+        if (!durableApproval && !(await this.matchesStartedProject(context, approval.approvalId, persistencePrincipal))) {
           throw Object.assign(new Error('A durable approved decision for this exact execution is required'), {
             code: 'APPROVAL_NOT_APPROVED'
           });

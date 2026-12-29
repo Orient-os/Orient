@@ -7,6 +7,6 @@ test('PostgreSQL project outcome confirmation', async t => {
   const ctx = await createPostgresTestContext({ prefix: 'confirmation' });
   try {
     await ctx.persistence.initialize();
-    await cases(t, ctx.persistence);
+    await cases(t, ctx.persistence, { withoutReviewStore: true });
   } finally { await ctx.close(); }
 });

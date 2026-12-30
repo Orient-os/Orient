@@ -305,6 +305,26 @@ test('confirmed review GET is read only, missing store has a separate response',
   assert.equal(unavailable.body.task, undefined);
 });
 
+test('owner review HTTP never reports cancellation for a running reservation', async () => {
+  const pair = aggregate('outcome_unknown');
+  const before = structuredClone(pair);
+  const cancellation = { kind: 'cancelled_before_effect', checkedAt: new Date().toISOString(), retryable: false };
+  const createRoutes = require('../../../../src/interfaces/http/routes/project-review-v2.routes');
+  for (const readResolution of [undefined, async () => cancellation]) {
+    const routes = createRoutes({ read: async () => pair, resolve: async () => cancellation, readResolution });
+    for (const action of readResolution ? ['task', 'resolve'] : ['resolve']) {
+      const res = response();
+      await routes[action]({}, res, 'ex', owner);
+      assert.equal(res.status, 503);
+      assert.equal(res.body.code, 'PROJECT_EXECUTION_STATUS_UNCONFIRMED');
+      assert.equal(res.body.retryable, false);
+      assert.equal(res.body.task, undefined);
+      assert.equal(res.body.resolution, undefined);
+    }
+  }
+  assert.deepEqual(pair, before);
+});
+
 test('foreign reservation, unsupported marker, malformed history and partial review never confirm', async () => {
   for (const change of [
     pair => { pair.reservation.userId = 'foreign'; },

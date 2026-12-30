@@ -62,7 +62,7 @@ module.exports = function createReviewRoutes({ read, resolve, readResolution }) 
           return send(res, 200, { ok: true, task, resolution: { kind: 'unresolved', retryable: false } });
         }
         if (reason === 'outcome_unknown' && outcome?.retryable === false &&
-            ['verified', 'cancelled_before_effect'].includes(outcome.kind) &&
+            outcome.kind === 'verified' &&
             typeof outcome.checkedAt === 'string' && new Date(outcome.checkedAt).toISOString() === outcome.checkedAt) {
           if (typeof readResolution === 'function') {
             const stored = await recorded();

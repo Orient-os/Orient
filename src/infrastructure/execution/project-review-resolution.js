@@ -7,7 +7,7 @@ const { createHash } = require('node:crypto');
 const { isDeepStrictEqual: equal } = require('node:util');
 const { assertPersistencePrincipal } = require('../../core/security/persistence-principal');
 const { readReviewState } = require('../../core/execution/execution-review-contract');
-const { confirmReview } = require('../../core/execution/project-review-v2');
+const { confirmReview, confirmHistoricalReview } = require('../../core/execution/project-review-v2');
 const reviewStore = require('../persistence/project-review-v2');
 const evidence = require('./project-evidence-reader');
 const { createReservationReader, belongsTo, readyEpoch } = require('./project-reservation-reader');
@@ -56,22 +56,31 @@ function reservation(db, binding, epoch) {
   return { row, stamp };
 }
 
-function decide(row, report, count) {
-  if (report?.kind !== 'evidence_report' || row.error !== null || row.result !== null) return null;
+function supportsResolution(row, kind, checkedAt) {
+  if (row.revision !== 2 || row.error !== null || row.result !== null) return false;
+  if (kind === 'verified') {
+    return row.status === 'running' && row.phase === 'dispatched' &&
+      row.completedAt === null && !Object.hasOwn(row, 'disposition');
+  }
+  // Only the direct reserved -> cancelled transition can prove absence.
+  if (typeof row.completedAt !== 'string') return false;
+  const completed = Date.parse(row.completedAt);
+  const checked = Date.parse(checkedAt);
+  return kind === 'cancelled_before_effect' && row.status === 'failed' && row.phase === 'terminal' &&
+    row.disposition === kind && checked <= Date.now() &&
+    completed >= Date.parse(row.startedAt) && completed <= checked &&
+    new Date(completed).toISOString() === row.completedAt;
+}
+
+function evidenceKind(report, count) {
+  if (report?.kind !== 'evidence_report') return null;
   const { receipt, intent, relation } = report;
-  if (row.status === 'running' && row.phase === 'dispatched' && row.revision === 2 &&
-      row.completedAt === null && !Object.hasOwn(row, 'disposition') &&
-      relation === 'matched' && report.workspace === 'after' &&
+  if (relation === 'matched' && report.workspace === 'after' &&
       receipt?.state === 'present' && receipt.version === 1 && receipt.legacy === false &&
       receipt.record === 'verified' && receipt.count === count &&
       intent?.state === 'present' && intent.version === 3 && intent.legacy === false &&
       intent.record === 'pending' && intent.count === count) return 'verified';
-  // Revision 2 is the direct reserved -> cancelled transition. Later failure,
-  // rollback, missing files and a restored before-image do not prove absence.
-  if (row.status === 'failed' && row.phase === 'terminal' && row.revision === 2 &&
-      row.disposition === 'cancelled_before_effect' && typeof row.completedAt === 'string' &&
-      Date.parse(row.completedAt) >= Date.parse(row.startedAt) && new Date(row.completedAt).toISOString() === row.completedAt &&
-      relation === 'not_comparable' && receipt?.state === 'absent' && intent?.state === 'absent') {
+  if (relation === 'not_comparable' && receipt?.state === 'absent' && intent?.state === 'absent') {
     return 'cancelled_before_effect';
   }
   return null;
@@ -81,7 +90,7 @@ function attemptKey(epoch, binding) {
   return digest([epoch, binding.scope, binding.id, binding.attemptId]);
 }
 
-function record(db, binding, epoch, expected, kind, isCurrent) {
+function record(db, binding, epoch, expected, kind, checkedAt, isCurrent) {
   return db.transaction(() => {
     if (!isCurrent() || !equal(reservation(db, binding, epoch), expected)) return denied;
     // Offline provisioning only. This check neither migrates an existing
@@ -91,9 +100,9 @@ function record(db, binding, epoch, expected, kind, isCurrent) {
     const attempt = attemptKey(epoch, binding);
     const proof = digest([expected.stamp, kind, binding.reason]);
     db.run(`INSERT INTO main.project_review_resolutions(attempt,proof,kind,checked_at)
-      VALUES(?,?,?,?) ON CONFLICT(attempt) DO NOTHING`, [attempt, proof, kind, new Date().toISOString()]);
+      VALUES(?,?,?,?) ON CONFLICT(attempt) DO NOTHING`, [attempt, proof, kind, checkedAt]);
     const [saved] = db.query('SELECT proof,kind,checked_at FROM main.project_review_resolutions WHERE attempt=?', [attempt]);
-    if (saved?.proof !== proof || saved.kind !== kind ||
+    if (saved?.proof !== proof || saved.kind !== kind || !supportsResolution(expected.row, kind, saved.checked_at) ||
         new Date(saved.checked_at).toISOString() !== saved.checked_at) return unavailable;
     return Object.freeze({ kind, checkedAt: saved.checked_at, retryable: false });
   });
@@ -107,9 +116,10 @@ function createSQLiteReviewResolution({ adapter, review, principal, workspaceRoo
   }
   const db = adapter.db;
   const options = { tenantId: principal.tenantId, persistencePrincipal: principal };
-  function readContext() {
+  function readContext(historical = false) {
     if (adapter.db !== db || isActive(principal.sessionId) !== true) throw new Error('Review unavailable');
-    const saved = confirmReview(reviewStore.read(adapter, review.executionId, options));
+    const confirm = historical === true ? confirmHistoricalReview : confirmReview;
+    const saved = confirm(reviewStore.read(adapter, review.executionId, options));
     if (!equal(saved, review)) throw new Error('Review changed');
     const attempt = saved.steps.at(-1);
     const { executionId } = saved;
@@ -172,9 +182,10 @@ function createProjectResolution({ db, storeId, epoch, readGeneration, principal
       if (!equal(binding, bind(await readContext())) || db.connection.isTransaction !== false ||
           !equal(initial, reservation(db, binding, epoch))) return denied;
       if (report?.kind === 'identity_denied') return denied;
-      const kind = decide(initial.row, report, count);
-      if (!kind) return unresolved;
-      return record(db, binding, epoch, initial, kind, () => {
+      const kind = evidenceKind(report, count);
+      const checkedAt = new Date().toISOString();
+      if (!kind || !supportsResolution(initial.row, kind, checkedAt)) return unresolved;
+      return record(db, binding, epoch, initial, kind, checkedAt, () => {
         if (confirmAtCommit) confirmAtCommit();
         return isCurrent();
       });
@@ -188,7 +199,7 @@ function createProjectResolution({ db, storeId, epoch, readGeneration, principal
     try {
       assertPersistencePrincipal(principal);
       if (!isCurrent() || db.connection.isTransaction !== false) return unavailable;
-      const binding = bind(await readContext());
+      const binding = bind(await readContext(true));
       if (!binding || !isCurrent() || db.connection.isTransaction !== false) return denied;
       if (binding.reason !== 'outcome_unknown') return null;
       if (!db.query("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='project_review_resolutions'").length) return null;
@@ -196,12 +207,10 @@ function createProjectResolution({ db, storeId, epoch, readGeneration, principal
         [attemptKey(epoch, binding)]);
       if (!saved) return null;
       const current = reservation(db, binding, epoch);
-      if (!current || current.row.status !== 'running' || current.row.phase !== 'dispatched' ||
-          current.row.revision !== 2 || current.row.completedAt !== null ||
-          current.row.result !== null || current.row.error !== null || Object.hasOwn(current.row, 'disposition') ||
-          saved.kind !== 'verified' || saved.proof !== digest([current.stamp, saved.kind, binding.reason]) ||
+      if (!current || !supportsResolution(current.row, saved.kind, saved.checked_at) ||
+          saved.proof !== digest([current.stamp, saved.kind, binding.reason]) ||
           new Date(saved.checked_at).toISOString() !== saved.checked_at || !isCurrent()) return unavailable;
-      return Object.freeze({ kind: 'verified', checkedAt: saved.checked_at, retryable: false });
+      return Object.freeze({ kind: saved.kind, checkedAt: saved.checked_at, retryable: false });
     } catch { return unavailable; }
   };
   return check;

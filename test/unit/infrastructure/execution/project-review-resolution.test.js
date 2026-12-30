@@ -240,7 +240,10 @@ test('a documented cancellation is checked against real absence of both records 
     Object.assign(f.row, { phase: 'terminal', status: 'failed', disposition: 'cancelled_before_effect',
       completedAt: new Date().toISOString() });
     f.put();
-    assert.equal((await inspect()).kind, 'cancelled_before_effect');
+    const saved = await inspect();
+    assert.equal(saved.kind, 'cancelled_before_effect');
+    await f.reopen();
+    assert.deepEqual(await f.lookup(), saved);
     assert.deepEqual(fs.readdirSync(directory), []);
   });
 
@@ -278,4 +281,105 @@ test('review-bound resolution requires a session checker at construction', () =>
   }
   assert.doesNotThrow(() => createProjectResolution({ review: {}, isActive: () => false }));
   assert.doesNotThrow(() => createProjectResolution({}));
+});
+
+async function cancelledFixture(t) {
+  const f = await fixture(t);
+  Object.assign(f.row, { phase: 'terminal', status: 'failed', disposition: 'cancelled_before_effect',
+    completedAt: new Date().toISOString() });
+  f.put();
+  const readEvidence = async () => ({
+    kind: 'evidence_report', receipt: absent, intent: absent, relation: 'not_comparable'
+  });
+  return { f, readEvidence };
+}
+
+test('historical cancellation survives reopen without inspection, replay or changes', async t => {
+  const { f, readEvidence } = await cancelledFixture(t);
+  assert.equal(await f.lookup(), null);
+  const saved = await f.check({ readEvidence });
+  assert.equal(saved.kind, 'cancelled_before_effect');
+  assert.equal(saved.retryable, false);
+  const context = structuredClone(f.context);
+  const rows = () => [f.db().query('SELECT * FROM idempotency'),
+    f.db().query('SELECT * FROM project_review_resolutions')];
+  const before = rows();
+  await f.reopen();
+  const spy = t.mock.method(evidence, 'inspectForResolution', () => assert.fail('unexpected inspection'));
+  const bound = { review: { ...f.context.execution, steps: [f.context.attempt] }, isActive: () => true };
+  assert.deepEqual(await f.lookup(), saved);
+  assert.deepEqual(await f.lookup(bound), saved);
+  assert.equal((await f.lookup({ ...bound, isActive: () => false })).kind, 'unconfirmed');
+  assert.equal(spy.mock.callCount(), 0);
+  assert.deepEqual(rows(), before);
+  assert.deepEqual(f.context, context);
+});
+
+test('historical cancellation requires the original direct cancellation and proof', async t => {
+  const { f, readEvidence } = await cancelledFixture(t);
+  const saved = await f.check({ readEvidence });
+  const original = structuredClone(f.row);
+  for (const patch of [
+    { status: 'running' }, { phase: 'dispatched' }, { revision: 3 }, { disposition: 'rolled_back' },
+    { error: {} }, { result: {} }, { completedAt: null }, { completedAt: '1970-01-01T00:00:00.000Z' },
+    { completedAt: '2999-01-01T00:00:00.000Z' }, { owner: { ...original.owner, attemptId: randomUUID() } }
+  ]) {
+    Object.assign(f.row, original, patch);
+    f.put();
+    assert.equal((await f.lookup()).kind, 'unconfirmed');
+  }
+  Object.assign(f.row, original);
+  delete f.row.disposition;
+  f.put();
+  assert.equal((await f.lookup()).kind, 'unconfirmed');
+  Object.assign(f.row, original);
+  f.put();
+  assert.deepEqual(await f.lookup(), saved);
+  f.db().run('UPDATE project_review_resolutions SET proof=?', ['0'.repeat(64)]);
+  assert.equal((await f.lookup()).kind, 'unconfirmed');
+});
+
+test('a future completion cannot establish a cancellation at check time', async t => {
+  const { f, readEvidence } = await cancelledFixture(t);
+  f.row.completedAt = '2999-01-01T00:00:00.000Z';
+  f.put();
+  assert.deepEqual(await f.check({ readEvidence }), unresolved);
+  assert.equal(f.db().query('SELECT * FROM project_review_resolutions').length, 0);
+});
+
+test('historical cancellation cannot predate completion or come from the future', async t => {
+  const { f, readEvidence } = await cancelledFixture(t);
+  const saved = await f.check({ readEvidence });
+  assert.equal(saved.kind, 'cancelled_before_effect');
+  for (const time of ['1970-01-01T00:00:00.000Z', '2999-01-01T00:00:00.000Z']) {
+    f.db().run('UPDATE project_review_resolutions SET checked_at=?', [time]);
+    assert.equal((await f.lookup()).kind, 'unconfirmed');
+    assert.equal((await f.check({ readEvidence })).kind, 'unconfirmed');
+    assert.equal(f.db().query('SELECT checked_at FROM project_review_resolutions')[0].checked_at, time);
+  }
+});
+
+test('missing evidence alone never opens a recording transaction', async t => {
+  const f = await fixture(t);
+  const transaction = t.mock.method(f.db(), 'transaction');
+  assert.deepEqual(await f.check({ readEvidence: async () => ({
+    kind: 'evidence_report', receipt: absent, intent: absent, relation: 'not_comparable'
+  }) }), unresolved);
+  assert.equal(transaction.mock.callCount(), 0);
+});
+
+test('a valid proof for one resolution cannot be read against the other reservation shape', async t => {
+  const { f, readEvidence } = await cancelledFixture(t);
+  assert.equal((await f.check({ readEvidence })).kind, 'cancelled_before_effect');
+  Object.assign(f.row, { status: 'running', phase: 'dispatched', completedAt: null });
+  delete f.row.disposition;
+  f.put();
+  assert.equal((await f.lookup()).kind, 'unconfirmed');
+
+  const other = await fixture(t);
+  assert.equal((await other.check()).kind, 'verified');
+  Object.assign(other.row, { status: 'failed', phase: 'terminal',
+    disposition: 'cancelled_before_effect', completedAt: other.row.startedAt });
+  other.put();
+  assert.equal((await other.lookup()).kind, 'unconfirmed');
 });

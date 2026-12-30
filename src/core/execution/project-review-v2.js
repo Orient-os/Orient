@@ -107,13 +107,20 @@ function finishReview(start, reason) {
   return restoreReview(candidate);
 }
 
-function confirmReview({ execution, checkpoint, reservation }) {
+const isUntouched = reservation => reservation?.status === 'running' && !reservation.completedAt;
+const isCancelledBeforeEffect = reservation => reservation?.status === 'failed' &&
+  reservation.phase === 'terminal' && reservation.revision === 2 &&
+  reservation.disposition === 'cancelled_before_effect' && typeof reservation.completedAt === 'string' &&
+  Number.isFinite(Date.parse(reservation.completedAt)) &&
+  new Date(reservation.completedAt).toISOString() === reservation.completedAt;
+
+function confirm({ execution, checkpoint, reservation }, accepts) {
   const { id, updatedAt, ...payload } = execution;
   check(id === undefined || id === payload.executionId);
   const saved = restoreReview(payload);
   check(equal(saved, checkpoint?.snapshot));
   const step = saved.steps.at(-1);
-  check(reservation?.status === 'running' && !reservation.completedAt &&
+  check(accepts(reservation) &&
     reservation.id === step.projectReservationId && reservation.key === step.operationId &&
     reservation.executionId === saved.executionId && reservation.tenantId === saved.tenantId &&
     ['step', 'planRevision', 'operationId', 'tool'].every(key => step[key] === reservation[key]));
@@ -130,4 +137,9 @@ function confirmReview({ execution, checkpoint, reservation }) {
   return saved;
 }
 
-module.exports = { finishReview, restoreReview, confirmReview };
+// Historical admission is read-only. It must be followed by confirmation of a
+// matching durable resolution; it never establishes a new hold or authority.
+const confirmReview = pair => confirm(pair, isUntouched);
+const confirmHistoricalReview = pair => confirm(pair, row => isUntouched(row) || isCancelledBeforeEffect(row));
+
+module.exports = { finishReview, restoreReview, confirmReview, confirmHistoricalReview };

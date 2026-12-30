@@ -1,7 +1,7 @@
 'use strict';
 
 const { assertPersistencePrincipal } = require('../../../core/security/persistence-principal');
-const { confirmReview } = require('../../../core/execution/project-review-v2');
+const { confirmReview, confirmHistoricalReview } = require('../../../core/execution/project-review-v2');
 
 function send(res, status, body) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store',
@@ -22,12 +22,15 @@ module.exports = function createReviewRoutes({ read, resolve, readResolution }) 
       return reject(403, 'OWNER_REQUIRED');
     }
     let saved;
+    let historicalCancellation = false;
     try {
       const pair = await read(id, { tenantId: principal.tenantId, persistencePrincipal: principal });
       const execution = pair?.execution;
       if (execution && (execution.userId !== principal.userId || execution.tenantId !== principal.tenantId ||
           execution.executionId !== id)) return reject(404, 'EXECUTION_NOT_FOUND');
-      saved = confirmReview(pair);
+      historicalCancellation = action !== 'resume' && pair?.reservation?.status === 'failed' &&
+        typeof readResolution === 'function';
+      saved = historicalCancellation ? confirmHistoricalReview(pair) : confirmReview(pair);
     } catch {
       return reject(503, 'PROJECT_EXECUTION_STATUS_UNCONFIRMED');
     }
@@ -35,13 +38,25 @@ module.exports = function createReviewRoutes({ read, resolve, readResolution }) 
     const task = { id, status: saved.status, review: { reason, retryable: false } };
     const scope = { persistencePrincipal: principal, tenantId: principal.tenantId };
     async function recorded() {
+      const expected = historicalCancellation ? 'cancelled_before_effect' : 'verified';
       const result = await readResolution(id, scope, saved);
       if (result === null) return null;
-      if (result?.kind !== 'verified' || result.retryable !== false ||
+      if (result?.kind !== expected || result.retryable !== false ||
           typeof result.checkedAt !== 'string' || new Date(result.checkedAt).toISOString() !== result.checkedAt) {
         throw new Error('Invalid resolution');
       }
-      return { kind: 'verified', checkedAt: result.checkedAt, retryable: false };
+      return { kind: expected, checkedAt: result.checkedAt, retryable: false };
+    }
+    // A historical cancellation is never a request to resolve again. Its
+    // saved result must be present and valid for either view.
+    if (historicalCancellation) {
+      if (reason !== 'outcome_unknown') return reject(503, 'PROJECT_EXECUTION_STATUS_UNCONFIRMED');
+      try {
+        const result = await recorded();
+        if (!result) return reject(503, 'PROJECT_EXECUTION_STATUS_UNCONFIRMED');
+        if (action === 'task') return send(res, 200, { ok: true, task: { ...task, resolution: result } });
+        return send(res, 200, { ok: true, task, resolution: result });
+      } catch { return reject(503, 'PROJECT_EXECUTION_STATUS_UNCONFIRMED'); }
     }
     if (action === 'task') {
       if (reason === 'outcome_unknown' && typeof readResolution === 'function') {

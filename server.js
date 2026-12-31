@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { URL } = require('node:url');
+const { assertLocalHttpHost } = require('./src/core/config/local-bind-policy');
 const isSameOrigin = require('./src/interfaces/http/same-origin');
 const recordAuthenticationActivity = require('./src/interfaces/http/record-authentication-activity');
 
@@ -617,6 +618,7 @@ function createOwnerServer(options = {}) {
 }
 
 if (require.main === module) {
+  const host = assertLocalHttpHost(process.env.ORIENT_HOST || '127.0.0.1');
   // Standalone website startup shares the same barrier as Runtime and backup.
   const config = require('./src/core/config');
   const { resolveOwnerDataRoot } = require('./src/core/config/owner-data-root');
@@ -634,7 +636,6 @@ if (require.main === module) {
       process.exitCode = 1;
     }
   });
-  const host = process.env.ORIENT_HOST || '127.0.0.1';
   const port = Number(process.env.PORT || 8080);
   server.listen(port, host, () => {
     console.log('ORIENT website + owner authentication running at http://' + host + ':' + port);

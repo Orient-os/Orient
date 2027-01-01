@@ -66,7 +66,34 @@ function inspectJournalFile(filePath, expectedStat = null) {
 
 function rejectOrphanJournalTemps(agentDataDirectory) {
   const prefix = '.restore-journal.';
-  const names = fs.readdirSync(agentDataDirectory);
+  // Distinguish a fresh, absent directory from an existing path whose
+  // enumeration fails (including a dangling link or a disappearing directory).
+  let absentBeforeRead = false;
+  try { fs.lstatSync(agentDataDirectory); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    absentBeforeRead = true;
+  }
+  let names;
+  try { names = fs.readdirSync(agentDataDirectory); }
+  catch (error) {
+    if (error.code !== 'ENOENT' || !absentBeforeRead) throw error;
+    // Confirm the missing path leads to a real existing directory, not a
+    // dangling link in the path. Do not create a directory or recover/delete.
+    let current = agentDataDirectory;
+    while (true) {
+      let stat;
+      try { stat = fs.lstatSync(current); }
+      catch (cause) { if (cause.code !== 'ENOENT') throw cause; }
+      if (stat) {
+        if (current !== agentDataDirectory && stat.isDirectory() && !stat.isSymbolicLink()) return 0;
+        throw error;
+      }
+      const parent = path.dirname(current);
+      if (parent === current) throw error;
+      current = parent;
+    }
+  }
   for (const name of names) {
     if (!name.startsWith(prefix)) continue;
     const filePath = path.join(agentDataDirectory, name);

@@ -5,6 +5,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { assertRestorePlatformSupported } = require('./restore-platform-guard');
 const { assertDataRootLayout } = require('./data-export-service');
+const { readRecoveryDirectoryNames } = require('./recovery-directory-scan');
 
 const ORPHAN_PREFIX = '.restore-journal.';
 const ORPHAN_PATTERN = /^\.restore-journal\.([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.(\d+)\.tmp$/i;
@@ -101,14 +102,7 @@ function inspectOrphanRestoreTemps(agentDataDirectory) {
     fail('BACKUP_DATA_ROOT_INVALID', 'The agent data directory must be an absolute path');
   }
   const directory = path.resolve(agentDataDirectory);
-  let names;
-  try { names = fs.readdirSync(directory); }
-  catch (error) {
-    if (error.code === 'ENOENT') {
-      return { present: false, recoverable: false, count: 0, candidates: [] };
-    }
-    throw error;
-  }
+  const names = readRecoveryDirectoryNames(directory);
   const candidates = names
     .filter(name => name.startsWith(ORPHAN_PREFIX))
     .sort()

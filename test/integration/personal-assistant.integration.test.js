@@ -472,7 +472,7 @@ async function actual() {
       await page.getByText('تعذّر الاستئناف', { exact: true }).first().waitFor();
       await page.getByText('بانتظار الموافقة', { exact: true }).waitFor();
       await page.getByText('تمت الموافقة، بانتظار الاستئناف', { exact: true }).waitFor();
-      assert.equal(await page.locator('.task-status').count(), 5);
+      assert.equal(await page.locator('.task-status').count(), 6);
       assert.equal(await page.locator('[data-do="next"]').count(), 0);
       await check();
       await snap('tasks');

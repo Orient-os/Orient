@@ -21,13 +21,15 @@ const TOOL_IDEMPOTENCY = new Set([
 
 class ToolRegistry {
   #actionAudit;
+  #tools;
+  #executionAuthorizer;
 
   constructor({ actionAudit = null } = {}) {
     this.#actionAudit = actionAudit;
-    this.tools = new Map();
+    this.#tools = new Map();
     this.authorizationRequired = false;
     this.sealed = false;
-    this.executionAuthorizer = createToolExecutionAuthorizer();
+    this.#executionAuthorizer = createToolExecutionAuthorizer();
   }
 
   requireAuthorization() {
@@ -48,7 +50,7 @@ class ToolRegistry {
       throw new TypeError('Invalid tool');
     }
 
-    if (this.tools.has(tool.name)) {
+    if (this.#tools.has(tool.name)) {
       throw new AppError(
         `الأداة "${tool.name}" مسجلة بالفعل`,
         409,
@@ -89,7 +91,7 @@ class ToolRegistry {
         : null
     });
 
-    this.tools.set(tool.name, registeredTool);
+    this.#tools.set(tool.name, registeredTool);
     return registeredTool;
   }
 
@@ -99,15 +101,15 @@ class ToolRegistry {
   }
 
   get(name) {
-    return this.tools.get(name) || null;
+    return this.#tools.get(name) || null;
   }
 
   has(name) {
-    return this.tools.has(name);
+    return this.#tools.has(name);
   }
 
   list() {
-    return Array.from(this.tools.values()).map((tool) => ({
+    return Array.from(this.#tools.values()).map((tool) => ({
       name: tool.name,
       description: tool.description,
       capabilities: Array.isArray(tool.capabilities)
@@ -166,7 +168,7 @@ class ToolRegistry {
       await this.recordDenied(tool.name, context.step);
       throw error;
     }
-    const authorization = this.authorizationRequired ? this.executionAuthorizer.decisionFor(context) : null;
+    const authorization = this.authorizationRequired ? this.#executionAuthorizer.decisionFor(context) : null;
     const risky = effects !== 'read_only' || [tool.risk, authorization?.risk].some(risk =>
       ['high', 'critical'].includes(risk)) || authorization?.requiresApproval === true;
     const identity = {
@@ -191,7 +193,7 @@ class ToolRegistry {
   }
 
   assertExecutionAuthorized(name, context = {}) {
-    if (this.authorizationRequired && !this.executionAuthorizer.isAuthorized(context, {
+    if (this.authorizationRequired && !this.#executionAuthorizer.isAuthorized(context, {
       tool: name,
       agentId: context.agentId,
       executionId: context.executionId,
@@ -207,7 +209,7 @@ class ToolRegistry {
   }
 
   authorizeExecutionContext(context, decision, binding = {}) {
-    return this.executionAuthorizer.authorizeContext(context, decision, binding);
+    return this.#executionAuthorizer.authorizeContext(context, decision, binding);
   }
 }
 

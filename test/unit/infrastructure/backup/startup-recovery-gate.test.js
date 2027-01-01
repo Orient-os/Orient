@@ -38,6 +38,75 @@ function run(state, persistenceMode = 'json') {
   });
 }
 
+for (const persistenceMode of ['json', 'sqlite']) {
+  test('missing data/agent on fresh startup is clear without creating files (' + persistenceMode + ')', t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orient-startup-missing-agent-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const repoRoot = path.join(root, 'repo');
+    const ownerDataRoot = path.join(repoRoot, '.orient-data');
+    const dataDirectory = path.join(repoRoot, 'data');
+    const agentDataDirectory = path.join(dataDirectory, 'agent');
+    fs.mkdirSync(ownerDataRoot, { recursive: true });
+    const config = { persistenceMode, dataFile: path.join(dataDirectory, 'memories.json'), agentDataDirectory };
+    const state = { repoRoot, ownerDataRoot, config };
+    assert.equal(fs.existsSync(dataDirectory), false);
+    assert.deepEqual(run(state, persistenceMode), { recovered: false, journal: null });
+    assert.equal(fs.existsSync(dataDirectory), false);
+    assert.deepEqual(fs.readdirSync(repoRoot), ['.orient-data']);
+    assert.deepEqual(fs.readdirSync(ownerDataRoot), []);
+    fs.mkdirSync(dataDirectory);
+    const unrelated = path.join(dataDirectory, 'sentinel.txt');
+    fs.writeFileSync(unrelated, 'keep');
+    assert.deepEqual(run(state, persistenceMode), { recovered: false, journal: null });
+    assert.equal(fs.existsSync(agentDataDirectory), false);
+    assert.deepEqual(fs.readdirSync(dataDirectory), ['sentinel.txt']);
+    assert.equal(fs.readFileSync(unrelated, 'utf8'), 'keep');
+  });
+}
+
+test('startup does not treat an existing directory enumeration failure as absence', t => {
+  const state = setup(t);
+  const original = fs.readdirSync;
+  const error = Object.assign(new Error('synthetic enumeration failure'), { code: 'ENOENT' });
+  t.mock.method(fs, 'readdirSync', function (target, ...args) {
+    if (target === state.agentDataDirectory) throw error;
+    return original.call(this, target, ...args);
+  });
+  assert.throws(() => run(state), e => e === error);
+  assert.equal(fs.existsSync(state.agentDataDirectory), true);
+});
+
+test('startup preserves dangling agent directory and parent links rather than treating them as missing', t => {
+  const state = setup(t);
+  fs.rmdirSync(state.agentDataDirectory);
+  const danglingTarget = path.join(state.root, 'target');
+  fs.mkdirSync(danglingTarget);
+  const symlinkType = process.platform === 'win32' ? 'junction' : 'dir';
+  fs.symlinkSync(danglingTarget, state.agentDataDirectory, symlinkType);
+  fs.rmdirSync(danglingTarget);
+  assert.throws(() => run(state), { code: 'ENOENT' });
+  assert.equal(fs.lstatSync(state.agentDataDirectory).isSymbolicLink(), true);
+  fs.rmSync(state.agentDataDirectory, { force: true });
+  const dataDirectory = path.dirname(state.agentDataDirectory);
+  fs.rmdirSync(dataDirectory);
+  fs.mkdirSync(danglingTarget);
+  fs.symlinkSync(danglingTarget, dataDirectory, symlinkType);
+  fs.rmdirSync(danglingTarget);
+  assert.throws(() => run(state), { code: 'ENOENT' });
+  assert.equal(fs.lstatSync(dataDirectory).isSymbolicLink(), true);
+});
+
+test('startup does not suppress non-ENOENT enumeration errors', t => {
+  const state = setup(t);
+  const original = fs.readdirSync;
+  const error = Object.assign(new Error('synthetic denied enumeration'), { code: 'EACCES' });
+  t.mock.method(fs, 'readdirSync', function (target, ...args) {
+    if (target === state.agentDataDirectory) throw error;
+    return original.call(this, target, ...args);
+  });
+  assert.throws(() => run(state), e => e === error);
+});
+
 test('blocks both journals in one snapshot before changing either', t => {
   const state = setup(t);
   fs.writeFileSync(state.restoreJournal, '{corrupt restore journal', { mode: 0o600 });

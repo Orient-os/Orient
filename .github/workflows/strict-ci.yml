@@ -383,6 +383,44 @@ jobs:
             --test-reporter=tap --test-reporter-destination=stdout \
             --test-reporter=./scripts/ci/report-node-test-failures.js --test-reporter-destination=stderr
 
+  personal-assistant-browser:
+    name: Personal Assistant (Chromium)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          check-latest: true
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Install pinned browser-test runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --no-save --package-lock=false --ignore-scripts --no-audit --no-fund playwright@1.55.0
+          npx playwright install --with-deps chromium
+
+      - name: Test personal assistant with Chromium
+        env:
+          ORIENT_REQUIRE_BROWSER_TESTS: "1"
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test --test-timeout=120000 \
+            --test-reporter=tap --test-reporter-destination=stdout \
+            --test-reporter=./scripts/ci/report-node-test-failures.js --test-reporter-destination=stderr \
+            test/integration/personal-assistant.integration.test.js
+
   android-companion:
     name: Android Companion (Gradle 9.6 / JDK 17)
     runs-on: ubuntu-24.04

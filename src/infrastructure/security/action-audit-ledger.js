@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const ensurePrivateStorageDirectory = require('../filesystem/private-storage-directory');
+const { createHistoricalAuditReader } = require('./action-audit-history');
 
 const DELETION_COMPLETED = 'data.deletion.completed';
 const IDENTITY_CONFLICT = 'persistence.identity-conflict';
@@ -48,7 +49,7 @@ function invalid(sequence, reason) {
   return { ok: false, sequence, reason };
 }
 
-function inspect(raw, offset, previousHash) {
+function inspect(raw, offset, previousHash, historicalReader) {
   const lines = raw.split('\n');
   const terminated = lines.pop() === '';
   const records = [];
@@ -62,9 +63,24 @@ function inspect(raw, offset, previousHash) {
       const { timestamp, sequence: storedSequence, previousHash: storedPreviousHash, hash: digest, ...data } = record;
       if (storedSequence !== sequence) return broken(sequence, 'SEQUENCE_MISMATCH');
       if (storedPreviousHash !== previousHash) return broken(sequence, 'PREVIOUS_HASH_MISMATCH');
-      if (typeof timestamp !== 'string' || !Number.isFinite(Date.parse(timestamp)) ||
-          JSON.stringify(data) !== JSON.stringify(metadata(data))) return broken(sequence, 'INVALID_RECORD');
+      if (typeof timestamp !== 'string' || !Number.isFinite(Date.parse(timestamp))) return broken(sequence, 'INVALID_RECORD');
+      let historical;
+      if (historicalReader && Object.hasOwn(data, 'formatVersion')) {
+        historical = historicalReader.inspect(data, metadata(data));
+        if (historical.reason) return broken(sequence, historical.reason);
+        // The versioned format has a canonical byte encoding, including key order.
+        // Reject duplicate keys and other noncanonical spellings rather than normalizing.
+        if (JSON.stringify({ sequence, timestamp, previousHash, ...data, hash: digest }) !== line) {
+          return broken(sequence, 'INVALID_RECORD');
+        }
+      } else if (JSON.stringify(data) !== JSON.stringify(metadata(data))) {
+        return broken(sequence, 'INVALID_RECORD');
+      }
       if (hash({ sequence, timestamp, previousHash, ...data }) !== digest) return broken(sequence, 'HASH_MISMATCH');
+      if (historical && !historical.known) {
+        return { result: { ...invalid(sequence, 'HISTORICAL_READER_MISSING'),
+          specName: data.specName, specVersion: data.specVersion } };
+      }
       previousHash = digest;
     } catch {
       return broken(sequence, 'INVALID_RECORD');
@@ -80,6 +96,7 @@ class ActionAuditLedger {
   #queue = Promise.resolve();
   #tail = null;
   #index = null;
+  #historicalReader = null;
 
   static runtimeFile({ projectRoot, ownerDataRoot, directory = process.env.ORIENT_ACTION_AUDIT_DIRECTORY ||
     path.join(os.homedir(), '.orient', 'action-audit') } = {}) {
@@ -98,13 +115,16 @@ class ActionAuditLedger {
     return path.join(canonical, 'agent-actions.jsonl');
   }
 
-  constructor(file, { clock = () => new Date(), segmentBytes = CAPACITY_BYTES, maxLedgerBytes = MAX_LEDGER_BYTES } = {}) {
+  constructor(file, { clock = () => new Date(), segmentBytes = CAPACITY_BYTES, maxLedgerBytes = MAX_LEDGER_BYTES, historicalContracts } = {}) {
     if (!Number.isSafeInteger(segmentBytes) || segmentBytes < 1 || segmentBytes > CAPACITY_BYTES) {
       throw auditError('ACTION_AUDIT_INVALID_SEGMENT_SIZE');
     }
     if (!Number.isSafeInteger(maxLedgerBytes) || maxLedgerBytes < segmentBytes || maxLedgerBytes > MAX_LEDGER_BYTES) {
       throw auditError('ACTION_AUDIT_INVALID_LEDGER_SIZE');
     }
+    // Opt-in for isolated historical reading only. The production writer and
+    // its legacy validation stay unchanged until a later reviewed stage.
+    if (historicalContracts !== undefined) this.#historicalReader = createHistoricalAuditReader(historicalContracts);
     this.maxLedgerBytes = maxLedgerBytes;
     this.file = path.resolve(file);
     this.clock = clock;
@@ -149,7 +169,7 @@ class ActionAuditLedger {
     let handle;
     try {
       handle = await this.#open(file, constants.O_RDONLY);
-      return inspect(await handle.readFile('utf8'), offset, previousHash);
+      return inspect(await handle.readFile('utf8'), offset, previousHash, this.#historicalReader);
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
       return null;
@@ -334,6 +354,7 @@ class ActionAuditLedger {
   }
 
   record(event) {
+    if (this.#historicalReader) return Promise.reject(auditError('ACTION_AUDIT_READ_ONLY'));
     return this.#exclusive(async (file, directory) => {
       const { records, previousHash, activeBytes, totalBytes, stamps, layout } = await this.#tailState(file, directory);
       const payload = {

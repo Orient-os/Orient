@@ -11,6 +11,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { once } = require('node:events');
+const createServer = require('../../../../src/interfaces/http/server');
+const OwnerAuthService = require('../../../../src/core/security/owner-auth-service');
 
 const root = path.resolve(__dirname, '../../../..');
 const read = (relativePath) => fs.readFileSync(path.join(root, relativePath), 'utf8');
@@ -92,41 +95,169 @@ test('remote operational routes stay behind the owner-session boundary', () => {
 
 
 test('owner-session guard is evaluated before operational API dispatch', () => {
-  const guard = server.indexOf('if (ownerAuth)');
-  assert.ok(guard >= 0, 'owner-session guard must exist');
-  for (const route of [
-    "requestUrl.pathname === '/api/v1/tasks'",
-    "requestUrl.pathname === '/executions'",
-    "requestUrl.pathname === '/approvals/pending'",
-    "requestUrl.pathname === '/agent'"
-  ]) {
-    const routeIndex = server.indexOf(route);
-    assert.ok(routeIndex > guard, `${route} must be dispatched after the owner-session guard`);
-  }
+  // Match the operational guard itself, not the separate owner page gate or
+  // earlier task path classification. A route match is not a dispatch.
+  const guard = server.indexOf('if (ownerAuth)', server.indexOf('const taskReadPrincipal ='));
+  assert.ok(guard >= 0, 'operational owner-session guard must exist');
   const guardEnd = server.indexOf("if (req.method === 'POST' && requestUrl.pathname === '/api/v1/tasks')", guard);
   assert.ok(guardEnd > guard, 'operational routes must follow the shared guard');
   const guardBody = server.slice(guard, guardEnd);
-  assert.match(guardBody, /if \(!ownerSession\)[\s\S]*OWNER_AUTH_REQUIRED[\s\S]*return;/);
+  assert.match(guardBody, /if \(!ownerSession && !callerTaskPrincipal\)[\s\S]*OWNER_AUTH_REQUIRED[\s\S]*return;/);
+  assert.match(guardBody, /if \(ownerSession && typeof ownerAuth.status[\s\S]*OWNER_PASSWORD_CHANGE_REQUIRED[\s\S]*return;/);
+  assert.match(guardBody, /!isSameOrigin\(req\)[\s\S]*OWNER_ORIGIN_REJECTED[\s\S]*return;/);
+  assert.match(guardBody, /!ownerAuth.verifyCsrf\(ownerSession, csrfToken\)[\s\S]*OWNER_CSRF_REJECTED[\s\S]*return;/);
+  for (const call of [
+    'tasksRoutes.createTask(', 'tasksRoutes.listTasks(', 'tasksRoutes.taskEvents(', 'tasksRoutes.task(',
+    'runtimeApiRoutes.dashboard(', 'runtimeApiRoutes.memoryHome(', 'runtimeApiRoutes.memoryAdd(',
+    'runtimeApiRoutes.memoryDelete(', 'runtimeApiRoutes.events(', 'runtimeApiRoutes.executions(',
+    'runtimeApiRoutes.pendingApprovals(', 'runtimeApiRoutes.status(', 'runtimeApiRoutes.approvals(',
+    'runtimeApiRoutes.cancel(', 'runtimeApiRoutes.resume(', 'runtimeApiRoutes.execute('
+  ]) {
+    assert.equal(server.split(call).length, 2, call + ' must have exactly one root dispatch');
+    assert.ok(server.indexOf(call) > guardEnd, call + ' must remain behind the full guard');
+  }
+  // Path classification must remain exact; it does not authorize execution.
+  assert.match(server, /const v1TaskPrefix = '\/api\/v1\/tasks\/'/);
+  assert.match(server, /const callerTaskPrincipal = callerScopedTaskReads && isTaskRead \? userPersistencePrincipal : null/);
 });
 
-test('execution status, event-stream, approval, cancel, and resume routes stay behind owner authentication', () => {
-  const guard = server.indexOf('if (ownerAuth)');
-  assert.ok(guard >= 0, 'owner-session guard must exist');
-  const protectedRouteMarkers = [
-    "const v1TaskPrefix = '/api/v1/tasks/'",
-    "const executionEventsMatch =",
-    "requestUrl.pathname === '/executions'",
-    "requestUrl.pathname === '/approvals/pending'",
-    "const executionStatusMatch =",
-    "const executionApprovalsMatch =",
-    "const executionCancelMatch =",
-    "const executionResumeMatch =",
-    "requestUrl.pathname === '/agent'"
-  ];
-  for (const marker of protectedRouteMarkers) {
-    const routeIndex = server.indexOf(marker);
-    assert.ok(routeIndex > guard, `protected route marker ${marker} must remain after owner authentication`);
+const operationalRoutes = [
+  ['POST', '/api/v1/tasks', 'createTask'],
+  ['GET', '/api/v1/tasks', 'tasks'],
+  ['GET', '/api/v1/tasks/task-one', 'task'],
+  ['GET', '/api/v1/tasks/task-one/events', 'taskEvents'],
+  ['GET', '/executions', 'executions'],
+  ['GET', '/executions/task-one', 'status'],
+  ['GET', '/executions/task-one/events', 'events'],
+  ['GET', '/executions/task-one/approvals', 'approvals'],
+  ['GET', '/approvals/pending', 'pendingApprovals'],
+  ['POST', '/executions/task-one/cancel', 'cancel'],
+  ['POST', '/executions/task-one/resume', 'resume'],
+  ['POST', '/agent', 'execute'],
+  ['GET', '/memory', 'home'],
+  ['POST', '/memory/add', 'add'],
+  ['POST', '/memory/delete', 'delete']
+];
+
+test('execution status, event-stream, approval, cancel, and resume routes stay behind owner authentication', async t => {
+  const calls = [];
+  const audit = [];
+  const route = name => (req, res) => {
+    calls.push({ name, principal: req.persistencePrincipal });
+    res.writeHead(204).end();
+  };
+  const agentRoutes = Object.fromEntries(operationalRoutes.slice(0, 12).map(([, , name]) => [name, route(name)]));
+  const memoryRoutes = Object.fromEntries(operationalRoutes.slice(12).map(([, , name]) => [name, route(name)]));
+  const password = ['temporary', 'owner', 'dispatch', 'fixture'].join('-');
+  const ownerAuth = new OwnerAuthService({ password });
+  const login = await ownerAuth.login({ password });
+  assert.equal(login.ok, true);
+  const listener = createServer({
+    ownerAuth, agentRoutes, memoryRoutes,
+    websiteHandler: route('unexpected-website'),
+    accessAudit: { record: event => audit.push(event) }
+  });
+  listener.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  t.after(() => new Promise(resolve => listener.close(resolve)));
+  const base = 'http://127.0.0.1:' + listener.address().port;
+  const ownerHeaders = { Cookie: 'orient_owner_session=' + login.token, Origin: base, 'X-ORIENT-CSRF': login.csrfToken };
+  async function request(method, pathname, headers = {}) {
+    return fetch(base + pathname, {
+      method, headers: { ...headers, ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}) },
+      ...(method === 'POST' ? { body: '{}' } : {}), redirect: 'manual'
+    });
   }
+  for (const [method, pathname, name] of operationalRoutes) {
+    const before = calls.length;
+    const denied = await request(method, pathname);
+    assert.equal(denied.status, 401, pathname);
+    assert.equal((await denied.json()).code, 'OWNER_AUTH_REQUIRED', pathname);
+    assert.equal(calls.length, before, 'unauthenticated request dispatched: ' + pathname);
+    if (method === 'POST') {
+      const wrongOrigin = await request(method, pathname, { ...ownerHeaders, Origin: 'https://unrelated.example' });
+      assert.equal(wrongOrigin.status, 403, pathname);
+      assert.equal((await wrongOrigin.json()).code, 'OWNER_ORIGIN_REJECTED', pathname);
+      assert.equal(calls.length, before, 'foreign origin dispatched: ' + pathname);
+      const wrongCsrf = await request(method, pathname, { ...ownerHeaders, 'X-ORIENT-CSRF': 'invalid' });
+      assert.equal(wrongCsrf.status, 403, pathname);
+      assert.equal((await wrongCsrf.json()).code, 'OWNER_CSRF_REJECTED', pathname);
+      assert.equal(calls.length, before, 'invalid CSRF dispatched: ' + pathname);
+    }
+    const accepted = await request(method, pathname, ownerHeaders);
+    assert.equal(accepted.status, 204, pathname);
+    await accepted.arrayBuffer();
+    assert.equal(calls.length, before + 1, 'authorized route did not dispatch exactly once: ' + pathname);
+    assert.equal(calls.at(-1).name, name, pathname);
+    assert.equal(calls.at(-1).principal.role, 'owner', pathname);
+    assert.equal(calls.at(-1).principal.sessionId, ownerAuth.authenticate(login.token).sessionId, pathname);
+  }
+  // Owner API is separate from the general runtime gate, and must not fall
+  // through to a runtime handler or website handler on rejection.
+  for (const pathname of ['/owner/session', '/owner/metrics', '/owner/chat/history', '/owner/approvals']) {
+    const before = calls.length;
+    const denied = await request('GET', pathname);
+    assert.equal(denied.status, 401, pathname);
+    assert.equal((await denied.json()).code, 'OWNER_AUTH_REQUIRED', pathname);
+    assert.equal(calls.length, before, pathname);
+  }
+  const pageDenied = await request('GET', '/owner');
+  assert.equal(pageDenied.status, 302);
+  assert.equal(pageDenied.headers.get('location'), '/auth?mode=owner');
+  await pageDenied.arrayBuffer();
+  const pageAccepted = await request('GET', '/owner', ownerHeaders);
+  assert.equal(pageAccepted.status, 200);
+  assert.match(pageAccepted.headers.get('content-type'), /^text\/html/);
+  assert.match(await pageAccepted.text(), /id="login-form"/);
+  assert.equal(calls.some(call => call.name === 'unexpected-website'), false);
+  assert.ok(audit.some(event => event.authenticationOutcome === 'unauthenticated'));
+  assert.ok(audit.some(event => event.authenticationOutcome === 'csrf_rejected'));
+  assert.ok(audit.some(event => event.authenticationOutcome === 'authenticated'));
+});
+
+test('authenticated scoped readers reach only the three GET task handlers', async t => {
+  const calls = [];
+  const userSession = { userId: 'reader-fixture', sessionId: 'reader-session' };
+  const route = name => (req, res) => {
+    calls.push({ name, principal: req.persistencePrincipal });
+    res.writeHead(204).end();
+  };
+  const agentRoutes = Object.fromEntries(operationalRoutes.slice(0, 12).map(([, , name]) => [name, route(name)]));
+  const memoryRoutes = Object.fromEntries(operationalRoutes.slice(12).map(([, , name]) => [name, route(name)]));
+  const listener = createServer({
+    ownerAuth: new OwnerAuthService({ password: ['temporary', 'owner', 'scoped', 'fixture'].join('-') }),
+    userSessionResolver: req => req.headers.cookie === 'orient_user_session=reader-fixture' ? userSession : null,
+    callerScopedTaskReads: true, agentRoutes, memoryRoutes
+  });
+  listener.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  t.after(() => new Promise(resolve => listener.close(resolve)));
+  const base = 'http://127.0.0.1:' + listener.address().port;
+  const allowed = new Set(['tasks', 'task', 'taskEvents']);
+  for (const [method, pathname, name] of operationalRoutes) {
+    const before = calls.length;
+    const response = await fetch(base + pathname, {
+      method, headers: { Cookie: 'orient_user_session=reader-fixture', Origin: base,
+        ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}) },
+      ...(method === 'POST' ? { body: '{}' } : {}), redirect: 'manual'
+    });
+    if (allowed.has(name)) {
+      assert.equal(response.status, 204, pathname);
+      await response.arrayBuffer();
+      assert.equal(calls.length, before + 1, pathname);
+      assert.equal(calls.at(-1).name, name, pathname);
+      assert.equal(calls.at(-1).principal.role, 'user', pathname);
+      assert.equal(calls.at(-1).principal.userId, userSession.userId, pathname);
+      assert.equal(calls.at(-1).principal.sessionId, userSession.sessionId, pathname);
+    } else {
+      assert.equal(response.status, 401, pathname);
+      assert.equal((await response.json()).code, 'OWNER_AUTH_REQUIRED', pathname);
+      assert.equal(calls.length, before, pathname);
+    }
+  }
+  const ownerApi = await fetch(base + '/owner/session', { headers: { Cookie: 'orient_user_session=reader-fixture' } });
+  assert.equal(ownerApi.status, 401);
+  assert.equal((await ownerApi.json()).code, 'OWNER_AUTH_REQUIRED');
 });
 
 test('WebGL renderer degrades safely and bounds work on mobile devices', () => {

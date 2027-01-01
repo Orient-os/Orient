@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const MemoryTransactionCoordinator = require('../memory/memory-transaction-coordinator');
 const { inspectOrphanRestoreTemps } = require('./restore-orphan-temp');
+const { readRecoveryDirectoryNames } = require('./recovery-directory-scan');
 
 const MAX_JOURNAL_BYTES = MemoryTransactionCoordinator.MAX_JOURNAL_BYTES;
 
@@ -66,7 +67,7 @@ function inspectJournalFile(filePath, expectedStat = null) {
 
 function rejectOrphanJournalTemps(agentDataDirectory) {
   const prefix = '.restore-journal.';
-  const names = fs.readdirSync(agentDataDirectory);
+  const names = readRecoveryDirectoryNames(agentDataDirectory);
   for (const name of names) {
     if (!name.startsWith(prefix)) continue;
     const filePath = path.join(agentDataDirectory, name);
@@ -290,6 +291,9 @@ function runStartupRecoveryGate({
       fail('BACKUP_STORAGE_ENGINE_UNSUPPORTED',
         'Recovery journals are not supported by the selected persistence engine. No adapter was created.\n' + details);
     }
+    // PostgreSQL must not recover local journals or orphan temporaries, but it
+    // must not classify an unsafe local directory as clear either.
+    if (persistenceMode === 'postgres') rejectOrphanJournalTemps(config.agentDataDirectory);
     return { recovered: false, journal: null };
   }
 

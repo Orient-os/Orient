@@ -55,3 +55,27 @@ jobs:
     steps:
       - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
         id: publish
+      - name: Smoke check the deployed site
+        env:
+          ORIENT_SMOKE_URL: ${{ steps.publish.outputs.page_url }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          body=/tmp/orient-smoke.html
+          status=000
+          for ((attempt = 1; attempt <= 8; attempt++)); do
+            : > "$body"
+            if status=$(curl -sS -L --connect-timeout 4 --max-time 10 -o "$body" -w '%{http_code}' -- "$ORIENT_SMOKE_URL"); then
+              # English homepage marker from website-public/content.cjs:22.
+              if [ "$status" = 200 ] && grep -qF 'Your AI, on your machine. The call is yours.' "$body"; then
+                echo "Deployed public site smoke check passed (HTTP $status)"
+                exit 0
+              fi
+            fi
+            if [ "$attempt" -lt 8 ]; then
+              sleep 5
+            fi
+          done
+          printf 'Deployed public site smoke check failed (last HTTP status: %s)\n' "${status:-unavailable}" >&2
+          head -n 20 "$body" >&2
+          exit 1

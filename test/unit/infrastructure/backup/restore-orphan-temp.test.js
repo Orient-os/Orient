@@ -289,3 +289,80 @@ test('SQLite startup gate preserves unowned orphan temps and passes after explic
   assert.equal(fs.existsSync(temporary), false);
   assert.doesNotThrow(() => runStartupRecoveryGate(gateContext(state, 'sqlite')));
 });
+
+for (const targetDirectory of ['dataRoot', 'agentDataDirectory', 'ownerDataRoot']) {
+  test('orphan recovery refuses ENOENT from an existing target directory scan: ' + targetDirectory, t => {
+    const state = setup(t);
+    const orphan = writeOrphan(state);
+    const targetTemp = path.join(state[targetDirectory], '.orient-restore.' + RESTORE_ID + '.guard.tmp');
+    fs.writeFileSync(targetTemp, 'preserve existing target evidence', { mode: 0o600 });
+    const originalBytes = fs.readFileSync(orphan);
+    const targetBytes = fs.readFileSync(targetTemp);
+    // Establish the target temp guard is active before injecting a scan fault.
+    assert.throws(() => orphanApi().recoverOrphanRestoreTemp(recoveryContext(state)),
+      { code: 'BACKUP_RESTORE_ORPHAN_TARGET_TEMP_PRESENT' });
+    const realRead = fs.readdirSync;
+    let observed = 0;
+    let injected = 0;
+    let caught;
+    // Agent directory is scanned by initial inspection before the target guard.
+    // Inject only the later scan, preserving the initial successful inspection.
+    fs.readdirSync = function(directory, ...args) {
+      if (directory === state[targetDirectory]) {
+        observed += 1;
+        if (observed === (targetDirectory === 'agentDataDirectory' ? 2 : 1)) {
+          injected += 1;
+          throw Object.assign(new Error('synthetic existing target directory scan failure'), { code: 'ENOENT' });
+        }
+      }
+      return realRead.call(this, directory, ...args);
+    };
+    try { orphanApi().recoverOrphanRestoreTemp(recoveryContext(state)); }
+    catch (error) { caught = error; }
+    finally { fs.readdirSync = realRead; }
+    assert.equal(injected, 1);
+    assert.equal(fs.existsSync(orphan), true, 'original orphan must remain unmodified');
+    assert.deepEqual(fs.readFileSync(orphan), originalBytes);
+    assert.deepEqual(fs.readFileSync(targetTemp), targetBytes);
+    assert.equal(fs.existsSync(state.quarantineDirectory), false, 'no quarantine or receipt may be created');
+    assert.equal(caught?.code, 'ENOENT');
+  });
+}
+
+test('orphan recovery preserves data on non-ENOENT target scan failure', t => {
+  const state = setup(t);
+  const orphan = writeOrphan(state);
+  const before = fs.readFileSync(orphan);
+  const realRead = fs.readdirSync;
+  let injected = 0;
+  fs.readdirSync = function(directory, ...args) {
+    if (directory === state.ownerDataRoot) {
+      injected += 1;
+      throw Object.assign(new Error('synthetic permission failure'), { code: 'EACCES' });
+    }
+    return realRead.call(this, directory, ...args);
+  };
+  try { assert.throws(() => orphanApi().recoverOrphanRestoreTemp(recoveryContext(state)), { code: 'EACCES' }); }
+  finally { fs.readdirSync = realRead; }
+  assert.equal(injected, 1);
+  assert.deepEqual(fs.readFileSync(orphan), before);
+  assert.equal(fs.existsSync(state.quarantineDirectory), false);
+});
+
+test('valid symlink parent with absent agent directory preserves the current fail-closed policy', t => {
+  const state = setup(t);
+  fs.rmdirSync(state.agentDataDirectory);
+  const realData = path.join(state.root, 'real-data');
+  fs.renameSync(state.dataRoot, realData);
+  fs.symlinkSync(realData, state.dataRoot, 'dir');
+  assert.throws(() => runStartupRecoveryGate(gateContext(state, 'json')), { code: 'ENOENT' });
+  assert.throws(() => runStartupRecoveryGate(gateContext(state, 'sqlite')), { code: 'ENOENT' });
+  assert.throws(() => inspectRecoveryJournals(gateContext(state)), { code: 'ENOENT' });
+  assert.equal(fs.existsSync(state.agentDataDirectory), false);
+  fs.mkdirSync(path.join(realData, 'agent'));
+  const orphan = writeOrphan(state);
+  const before = fs.readFileSync(orphan);
+  assert.throws(() => orphanApi().recoverOrphanRestoreTemp(recoveryContext(state)), { code: 'BACKUP_SOURCE_UNSAFE' });
+  assert.deepEqual(fs.readFileSync(orphan), before);
+  assert.equal(fs.existsSync(state.quarantineDirectory), false);
+});

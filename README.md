@@ -359,7 +359,7 @@ The full `npm test` suite runs unit, integration, and browser tests. Use a fresh
 
 The repository's GitHub workflows currently include:
 
-- **Strict CI:** Node 22/24 unit and architecture tests, static safety checks, PostgreSQL integration, full repository suite, and Android unit tests/debug APK.
+- **Strict CI:** Node 22/24 unit and architecture tests, static safety checks, PostgreSQL integration, full repository suite, personal assistant opt-in Chromium tests, and Android unit tests/debug APK.
 - **Website Browser Acceptance:** runs Playwright/Chromium checks for owner first-run/authentication flows and English/Arabic mobile website branding.
 - **Public Pages:** builds the public site from `website-public/`, checks links, localization, and public-only output, and publishes the verified artifact from `main`.
 - **CodeQL:** static code analysis.

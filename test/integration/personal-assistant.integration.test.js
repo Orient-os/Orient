@@ -384,6 +384,17 @@ async function actual() {
       await page.getByText('☐ شراء الدواء', { exact: false }).first().waitFor();
       await check();
       await snap('plan');
+      // Seed real runtime tasks for this browser account, distinct from AlphaTest.
+      assert.notEqual(principal.userId, userId);
+      addFixture(Array.from({ length: 21 }, (_, i) => ({
+        executionId: 'sandbox-page-' + i,
+        requestId: 'sandbox-page-request-' + i,
+        userId: principal.userId,
+        status: 'completed',
+        updatedAt: at(100 + i),
+        metadata: { tenantId: principal.tenantId, userId: principal.userId }
+      })));
+
       await action('store:0');
       await type('#file-title', 'خطة السبت');
       await tap('#file-save');
@@ -441,9 +452,156 @@ async function actual() {
       await page.locator('#toast.show').waitFor();
       assert.match(await page.locator('#toast').innerText(), /لم يعد متاحًا/);
       assert.equal(await page.locator('#file-body').count(), 0);
-      await action('today-add:0');
-      await action('today');
+      // Hold an actual save request: subsequent reads must coalesce to the
+      // latest deliberate navigation, and repeated writes must never replay.
+      await page.locator('#orient[aria-busy="false"]').waitFor();
+      const personalRoute = '**/api/v1/user/chat/personal';
+      const isSaveDay = (request) => request.method() === 'POST' &&
+        new URL(request.url()).pathname === '/api/v1/user/chat/personal' &&
+        request.postDataJSON()?.kind === 'save-day';
+      let releaseSave, saveRequests = 0, historyReads = 0;
+      const saveGate = new Promise(resolve => { releaseSave = resolve; });
+      const todayOffsets = [];
+      let deferredAfterSave, deferredAfterRefresh;
+      const observe = request => {
+        const url = new URL(request.url());
+        if (request.method() === 'GET' && url.pathname === '/user/chat/tasks')
+          todayOffsets.push(Number(url.searchParams.get('offset')));
+        if (url.pathname === '/api/v1/user/chat/personal' && request.method() === 'POST' &&
+            request.postDataJSON()?.kind === 'history') historyReads++;
+      };
+      const holdSave = async route => {
+        if (isSaveDay(route.request())) {
+          saveRequests++;
+          await saveGate;
+        }
+        await route.continue();
+      };
+      page.on('request', observe);
+      await page.route(personalRoute, holdSave);
+      const started = page.waitForRequest(isSaveDay);
+      const savedResponse = page.waitForResponse(response => isSaveDay(response.request()));
+      void started.catch(() => {});
+      void savedResponse.catch(() => {});
+      try {
+        try {
+          await action('today-add:0');
+          await started;
+          assert.equal(await page.locator('#orient').getAttribute('aria-busy'), 'true');
+          await action('history');
+          await action('today');
+          await action('today-add:0');
+          assert.deepEqual(todayOffsets, []);
+          assert.equal(historyReads, 0);
+          assert.equal(saveRequests, 1);
+        } finally {
+          releaseSave();
+          await Promise.allSettled([savedResponse]);
+        }
+        assert.equal((await savedResponse).status(), 200);
+        await page.locator('#orient[aria-busy="false"]').waitFor();
+        deferredAfterSave = [...todayOffsets];
+        assert.equal(historyReads, 0, 'superseded read must not run');
+        assert.equal(saveRequests, 1, 'busy repeated save must never replay');
+      } finally {
+        page.off('request', observe);
+        await page.unroute(personalRoute, holdSave);
+      }
+
+      // Only recover the fixture after recording the regression, so both
+      // independent race cases can be exercised on the unchanged baseline.
+      if (!deferredAfterSave.length) await action('today');
       await page.getByText('قراءة كتاب', { exact: true }).waitFor();
+      await page.locator('#orient[aria-busy="false"]').waitFor();
+
+      // Next is clicked during an actual in-flight refresh. Double click
+      // means the same visible destination (offset 20), not two page advances.
+      const tasksRoute = '**/user/chat/tasks?*';
+      let releaseRefresh;
+      const refreshGate = new Promise(resolve => { releaseRefresh = resolve; });
+      const isRefresh = request => new URL(request.url()).pathname === '/user/chat/tasks' &&
+        new URL(request.url()).searchParams.get('offset') === '0';
+      const holdRefresh = async route => {
+        if (isRefresh(route.request())) await refreshGate;
+        await route.continue();
+      };
+      todayOffsets.length = 0;
+      page.on('request', observe);
+      await page.route(tasksRoute, holdRefresh);
+      const refreshStarted = page.waitForRequest(isRefresh);
+      const refreshResponse = page.waitForResponse(response => isRefresh(response.request()));
+      void refreshStarted.catch(() => {});
+      void refreshResponse.catch(() => {});
+      try {
+        try {
+          await action('refresh');
+          await refreshStarted;
+          await action('next');
+          await action('next');
+          assert.deepEqual(todayOffsets, [0]);
+        } finally {
+          releaseRefresh();
+          await Promise.allSettled([refreshResponse]);
+        }
+        assert.equal((await refreshResponse).status(), 200);
+        await page.locator('#orient[aria-busy="false"]').waitFor();
+        deferredAfterRefresh = [...todayOffsets];
+        if (deferredAfterRefresh.length === 2) {
+          await page.locator('[data-do="prev"]').waitFor();
+          assert.equal(await page.locator('.task-status').count(), 1);
+          assert.equal(await page.locator('[data-do="next"]').count(), 0);
+        }
+      } finally {
+        page.off('request', observe);
+        await page.unroute(tasksRoute, holdRefresh);
+      }
+      assert.deepEqual(
+        { afterSave: deferredAfterSave, afterRefresh: deferredAfterRefresh },
+        { afterSave: [0], afterRefresh: [0, 20] },
+        'latest Today and Next navigation must execute exactly once without retrying a write'
+      );
+      await action('prev');
+      await page.locator('[data-do="next"]').waitFor();
+      await page.locator('#orient[aria-busy="false"]').waitFor();
+      // A failed write must neither be replayed nor have its warning cleared
+      // merely because a deliberately requested read runs next.
+      let releaseFailed, failedChecks = 0;
+      const failedGate = new Promise(resolve => { releaseFailed = resolve; });
+      const isCheck = request => request.method() === 'POST' &&
+        new URL(request.url()).pathname === '/api/v1/user/chat/personal' &&
+        request.postDataJSON()?.kind === 'check';
+      const failCheck = async route => {
+        if (!isCheck(route.request())) return route.continue();
+        failedChecks++;
+        await failedGate;
+        await route.fulfill({ status: 503, contentType: 'application/json', body: '{"code":"UNAVAILABLE"}' });
+      };
+      todayOffsets.length = 0;
+      page.on('request', observe);
+      await page.route(personalRoute, failCheck);
+      const failedStarted = page.waitForRequest(isCheck);
+      const failedResponse = page.waitForResponse(response => isCheck(response.request()));
+      void failedStarted.catch(() => {});
+      void failedResponse.catch(() => {});
+      try {
+        try {
+          await page.locator('.task input').first().check();
+          await failedStarted;
+          await action('refresh');
+        } finally {
+          releaseFailed();
+          await Promise.allSettled([failedResponse]);
+        }
+        assert.equal((await failedResponse).status(), 503);
+        await page.locator('#orient[aria-busy="false"]').waitFor();
+        assert.deepEqual(todayOffsets, [0]);
+        assert.equal(failedChecks, 1);
+        assert.equal(await page.locator('.task input').first().isChecked(), false);
+        assert.match(await page.locator('#toast.show').innerText(), /تأكيد الحفظ غير متاح/);
+      } finally {
+        page.off('request', observe);
+        await page.unroute(personalRoute, failCheck);
+      }
       await page.locator('.task input').first().check();
       await page.locator('[data-completed="1"]').waitFor();
       await snap('today');
@@ -519,9 +677,43 @@ async function actual() {
         .getByText(/3 words/)
         .first()
         .waitFor();
-      await context.clearCookies();
-      await action('history');
-      await page.locator('#username').waitFor();
+      // A pending read is bound to the original session. Revoke cookies
+      // before a held history request returns: no deferred Today request may
+      // run once the session has reset.
+      await page.locator('#orient[aria-busy="false"]').waitFor();
+      let releaseHistory;
+      const historyGate = new Promise(resolve => { releaseHistory = resolve; });
+      const isHistory = request => request.method() === 'POST' &&
+        new URL(request.url()).pathname === '/api/v1/user/chat/personal' &&
+        request.postDataJSON()?.kind === 'history';
+      const holdHistory = async route => {
+        if (isHistory(route.request())) await historyGate;
+        await route.continue();
+      };
+      todayOffsets.length = 0;
+      page.on('request', observe);
+      await page.route(personalRoute, holdHistory);
+      const historyStarted = page.waitForRequest(isHistory);
+      const historyResponse = page.waitForResponse(response => isHistory(response.request()));
+      void historyStarted.catch(() => {});
+      void historyResponse.catch(() => {});
+      try {
+        try {
+          await action('history');
+          await historyStarted;
+          await action('today');
+          await context.clearCookies();
+        } finally {
+          releaseHistory();
+          await Promise.allSettled([historyResponse]);
+        }
+        await page.locator('#username').waitFor();
+        await page.locator('#orient[aria-busy="false"]').waitFor();
+        assert.deepEqual(todayOffsets, [], 'reset must discard the old session navigation');
+      } finally {
+        page.off('request', observe);
+        await page.unroute(personalRoute, holdHistory);
+      }
       assert.doesNotMatch(await page.locator('body').innerText(), /Fresh text|AlphaTest/);
       assert.ok(
         requests.every(

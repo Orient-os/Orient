@@ -64,6 +64,7 @@
     unknown,
     truncated;
   let running = false,
+    pendingRead = null,
     timer,
     epoch = 0,
     installEvent;
@@ -208,6 +209,7 @@
     return null;
   }
   function reset() {
+    pendingRead = null;
     clearSpace();
     epoch++;
     account = csrf = tag = initTag = taskTag = conv = cursor = unknown = null;
@@ -356,6 +358,32 @@
       'Could not reach ORIENT. Check that the local runtime is running.'
     );
   }
+  // Only explicit read/navigation clicks may survive a busy operation. Keep
+  // one intent, with the destination the user actually saw, not a mutable
+  // offset/cursor to be interpreted after the running operation completes.
+  function deferRead(action) {
+    if (!account || !tag) return;
+    let destination;
+    switch (action) {
+      case 'today':
+      case 'history':
+        break;
+      case 'refresh':
+      case 'next':
+      case 'prev':
+      case 'refresh-lists':
+        if (view !== 'today') return;
+        destination = action === 'next' ? offset + 20 : action === 'prev' ? Math.max(0, offset - 20) : offset;
+        break;
+      case 'more':
+        if (view !== 'history' || !cursor) return;
+        destination = cursor;
+        break;
+      default:
+        return;
+    }
+    pendingRead = { action, destination, epoch, account, tag };
+  }
   async function run(action) {
     if (running) return;
     running = true;
@@ -389,6 +417,10 @@
       running = false;
       root.setAttribute('aria-busy', 'false');
       if (el('send')) el('send').disabled = !draft.trim() || !!unknown;
+      const read = pendingRead;
+      pendingRead = null;
+      if (read && read.epoch === epoch && read.account === account && read.tag === tag)
+        await run(() => act(read.action, read.destination, true));
     }
   }
   const brand = () => B(account ? 'new' : 'login', mark + titlemark, 'brand');
@@ -710,8 +742,8 @@
         t('لم يتأكد الحفظ بعد. لم نُعد إرسال الرسالة.', 'No confirmed receipt. The message was not resent.')
       );
   }
-  async function historyPage(next = false) {
-    const page = await personal({ kind: 'history', ...(next && cursor ? { cursor } : {}) });
+  async function historyPage(next = false, pageCursor = cursor) {
+    const page = await personal({ kind: 'history', ...(next && pageCursor ? { cursor: pageCursor } : {}) });
     chats = page.items.slice().sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
     cursor = page.nextCursor;
     view = 'history';
@@ -994,9 +1026,12 @@
             : '')
     );
   }
-  async function act(action) {
-    clearTimeout(timer);
-    el('toast').classList.remove('show');
+  async function act(action, destination, deferred = false) {
+    // A deferred read must not silently hide the preceding write's outcome.
+    if (!deferred) {
+      clearTimeout(timer);
+      el('toast').classList.remove('show');
+    }
     const [key, param, sub] = action.split(':');
     const row = rows[Number(param)];
     if (key !== 'close' && box.open) box.close();
@@ -1087,6 +1122,8 @@
       case 'cite':
         return openSource(row.hits[Number(sub)]);
       case 'refresh-lists':
+        // A queued checklist refresh belongs to the Today view it came from.
+        if (destination !== undefined && view !== 'today') return todayPage(destination);
         await refreshLists();
         break;
       case 'read':
@@ -1123,17 +1160,17 @@
       case 'history':
         return historyPage();
       case 'more':
-        return historyPage(true);
+        return historyPage(true, destination);
       case 'open':
         return openChat(param);
       case 'today':
         return todayPage();
       case 'refresh':
-        return todayPage(offset);
+        return todayPage(destination ?? offset);
       case 'next':
-        return todayPage(offset + 20);
+        return todayPage(destination ?? offset + 20);
       case 'prev':
-        return todayPage(Math.max(0, offset - 20));
+        return todayPage(destination ?? Math.max(0, offset - 20));
       case 'lookup':
         return lookup();
       case 'file':
@@ -1198,7 +1235,8 @@
     const button = e.target.closest('[data-do]');
     if (button) {
       e.preventDefault();
-      void run(() => act(button.dataset.do));
+      if (running) deferRead(button.dataset.do);
+      else void run(() => act(button.dataset.do));
     }
   });
   D.addEventListener('submit', (e) => {

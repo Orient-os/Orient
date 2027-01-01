@@ -84,7 +84,7 @@ test('startup preserves dangling agent directory and parent links rather than tr
   const symlinkType = process.platform === 'win32' ? 'junction' : 'dir';
   fs.symlinkSync(danglingTarget, state.agentDataDirectory, symlinkType);
   fs.rmdirSync(danglingTarget);
-  assert.throws(() => run(state), { code: 'ENOENT' });
+  assert.throws(() => run(state), { code: 'BACKUP_RECOVERY_DIRECTORY_UNSAFE', message: /Preserve.*Do not delete or rename/ });
   assert.equal(fs.lstatSync(state.agentDataDirectory).isSymbolicLink(), true);
   fs.rmSync(state.agentDataDirectory, { force: true });
   const dataDirectory = path.dirname(state.agentDataDirectory);
@@ -92,7 +92,7 @@ test('startup preserves dangling agent directory and parent links rather than tr
   fs.mkdirSync(danglingTarget);
   fs.symlinkSync(danglingTarget, dataDirectory, symlinkType);
   fs.rmdirSync(danglingTarget);
-  assert.throws(() => run(state), { code: 'ENOENT' });
+  assert.throws(() => run(state), { code: 'BACKUP_RECOVERY_DIRECTORY_UNSAFE', message: /Preserve.*Do not delete or rename/ });
   assert.equal(fs.lstatSync(dataDirectory).isSymbolicLink(), true);
 });
 
@@ -149,7 +149,7 @@ for (const linkLocation of ['leaf', 'parent']) {
     fs.symlinkSync(danglingTarget, link, process.platform === 'win32' ? 'junction' : 'dir');
     fs.rmdirSync(danglingTarget);
     const destination = fs.readlinkSync(link);
-    assert.throws(() => inspect(state), { code: 'ENOENT' });
+    assert.throws(() => inspect(state), { code: 'BACKUP_RECOVERY_DIRECTORY_UNSAFE', message: /Preserve.*Do not delete or rename/ });
     assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
     assert.equal(fs.readlinkSync(link), destination);
     assert.equal(fs.existsSync(danglingTarget), false);
@@ -338,4 +338,62 @@ test('read-only inspection reports memory transaction journal schema and checksu
     ['checksum', 'createdAt', 'id', 'phase', 'snapshots', 'version']);
   assert.equal(result.journals.memory.checksum, journal.checksum);
   assert.deepEqual(fs.readFileSync(state.memoryJournal), before);
+});
+
+test('PostgreSQL startup with genuinely absent local agent directory is clear and makes no files', t => {
+  const state = setup(t);
+  fs.rmdirSync(state.agentDataDirectory);
+  assert.deepEqual(run(state, 'postgres'), { recovered: false, journal: null });
+  assert.equal(inspect(state).status, 'clear');
+  assert.equal(fs.existsSync(state.agentDataDirectory), false);
+  assert.deepEqual(fs.readdirSync(state.ownerDataRoot), []);
+});
+
+for (const location of ['leaf', 'parent']) {
+  test('PostgreSQL startup and inspect reject a dangling ' + location + ' link with actionable error', t => {
+    const state = setup(t);
+    fs.rmdirSync(state.agentDataDirectory);
+    const link = location === 'leaf' ? state.agentDataDirectory : path.dirname(state.agentDataDirectory);
+    if (location === 'parent') fs.rmdirSync(link);
+    const target = path.join(state.root, 'missing');
+    fs.mkdirSync(target);
+    fs.symlinkSync(target, link, process.platform === 'win32' ? 'junction' : 'dir');
+    fs.rmdirSync(target);
+    const expected = { code: 'BACKUP_RECOVERY_DIRECTORY_UNSAFE', message: /Preserve.*Do not delete or rename/ };
+    assert.throws(() => run(state, 'postgres'), expected);
+    assert.throws(() => inspect(state), expected);
+    assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
+    assert.equal(fs.existsSync(target), false);
+    assert.deepEqual(fs.readdirSync(state.ownerDataRoot), []);
+  });
+}
+
+for (const code of ['ENOENT', 'EACCES']) {
+  test('PostgreSQL startup propagates existing directory scan ' + code + ' without recovery', t => {
+    const state = setup(t);
+    const sentinel = path.join(state.agentDataDirectory, 'sentinel.txt');
+    fs.writeFileSync(sentinel, 'keep');
+    const original = fs.readdirSync;
+    const error = Object.assign(new Error('synthetic read failure'), { code });
+    t.mock.method(fs, 'readdirSync', function(target, ...args) {
+      if (target === state.agentDataDirectory) throw error;
+      return original.call(this, target, ...args);
+    });
+    assert.throws(() => run(state, 'postgres'), e => e === error);
+    assert.throws(() => inspect(state), e => e === error);
+    assert.equal(fs.readFileSync(sentinel, 'utf8'), 'keep');
+    assert.deepEqual(fs.readdirSync(state.ownerDataRoot), []);
+  });
+}
+
+test('PostgreSQL startup refuses orphan artifact without running restore recovery', t => {
+  const state = setup(t);
+  const orphan = path.join(state.agentDataDirectory, '.restore-journal.9d9db5c2-b5c9-4e0e-a88d-5d2a4f4a4c01.1.tmp');
+  fs.writeFileSync(orphan, '{"partial":true}', { mode: 0o600 });
+  const before = fs.readFileSync(orphan);
+  assert.equal(inspect(state).status, 'restore-orphan-temp-recovery-required');
+  assert.throws(() => run(state, 'postgres'), { code: 'BACKUP_RESTORE_JOURNAL_TEMP_UNOWNED' });
+  assert.deepEqual(fs.readFileSync(orphan), before);
+  assert.deepEqual(fs.readdirSync(state.agentDataDirectory), [path.basename(orphan)]);
+  assert.deepEqual(fs.readdirSync(state.ownerDataRoot), []);
 });

@@ -291,6 +291,9 @@ function runStartupRecoveryGate({
       fail('BACKUP_STORAGE_ENGINE_UNSUPPORTED',
         'Recovery journals are not supported by the selected persistence engine. No adapter was created.\n' + details);
     }
+    // PostgreSQL must not recover local journals or orphan temporaries, but it
+    // must not classify an unsafe local directory as clear either.
+    if (persistenceMode === 'postgres') rejectOrphanJournalTemps(config.agentDataDirectory);
     return { recovered: false, journal: null };
   }
 

@@ -355,9 +355,9 @@ test('valid symlink parent with absent agent directory preserves the current fai
   const realData = path.join(state.root, 'real-data');
   fs.renameSync(state.dataRoot, realData);
   fs.symlinkSync(realData, state.dataRoot, 'dir');
-  assert.throws(() => runStartupRecoveryGate(gateContext(state, 'json')), { code: 'ENOENT' });
-  assert.throws(() => runStartupRecoveryGate(gateContext(state, 'sqlite')), { code: 'ENOENT' });
-  assert.throws(() => inspectRecoveryJournals(gateContext(state)), { code: 'ENOENT' });
+  assert.throws(() => runStartupRecoveryGate(gateContext(state, 'json')), { code: 'BACKUP_RECOVERY_DIRECTORY_UNSAFE', message: /Preserve.*Do not delete or rename/ });
+  assert.throws(() => runStartupRecoveryGate(gateContext(state, 'sqlite')), { code: 'BACKUP_RECOVERY_DIRECTORY_UNSAFE', message: /Preserve.*Do not delete or rename/ });
+  assert.throws(() => inspectRecoveryJournals(gateContext(state)), { code: 'BACKUP_RECOVERY_DIRECTORY_UNSAFE', message: /Preserve.*Do not delete or rename/ });
   assert.equal(fs.existsSync(state.agentDataDirectory), false);
   fs.mkdirSync(path.join(realData, 'agent'));
   const orphan = writeOrphan(state);

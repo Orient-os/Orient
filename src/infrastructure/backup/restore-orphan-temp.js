@@ -224,9 +224,9 @@ function assertNoTargetTemps({ repoRoot, ownerDataRoot, agentDataDirectory }, re
   const prefix = '.orient-restore.' + restoreId + '.';
   const directories = [path.join(repoRoot, 'data'), agentDataDirectory, ownerDataRoot];
   for (const directory of directories) {
-    let names;
-    try { names = fs.readdirSync(directory); }
-    catch (error) { if (error.code === 'ENOENT') continue; throw error; }
+    // Recheck the existing recovery no-symlink policy before each target scan.
+    assertNoSymlinkPath(directory);
+    const names = readRecoveryDirectoryNames(directory);
     if (names.some(name => name.startsWith(prefix))) {
       fail('BACKUP_RESTORE_ORPHAN_TARGET_TEMP_PRESENT',
         'A restore target temporary for this restore id exists; complete or inspect it first: ' + directory);

@@ -285,9 +285,10 @@ function main(argv = process.argv.slice(2)) {
     // Platform, storage-engine, and pending-deletion checks precede all filesystem access.
     assertRestorePlatformSupported();
     const engine = process.env.ORIENT_PERSISTENCE || 'json';
-    if (engine !== 'json' && engine !== 'sqlite') {
+    // An explicit local-file quarantine is engine-independent; this is not database restore.
+    if (!['json', 'sqlite', 'postgres'].includes(engine)) {
       fail('BACKUP_STORAGE_ENGINE_UNSUPPORTED',
-        'Orphan restore-temp recovery supports JSON and SQLite only. Current engine is ' + engine + '; no data files were read or changed.');
+        'Orphan restore-temp quarantine supports JSON, SQLite and PostgreSQL only. Current engine is ' + engine + '; no data files were read or changed.');
     }
     const { resolveOwnerDataRoot } = require('../src/core/config/owner-data-root');
     const ownerDataRoot = resolveOwnerDataRoot({ repoRoot });

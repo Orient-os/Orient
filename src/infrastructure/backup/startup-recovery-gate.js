@@ -79,7 +79,8 @@ function rejectOrphanJournalTemps(agentDataDirectory) {
       fail('BACKUP_RESTORE_JOURNAL_TEMP_UNSAFE', 'An unrecognized restore-journal temporary file blocks startup: ' + filePath);
     }
     // No active journal exists at this point, so no restoreId can authorize deletion.
-    fail('BACKUP_RESTORE_JOURNAL_TEMP_UNOWNED', 'A restore-journal temporary has no validated active restore record and was preserved: ' + filePath);
+    fail('BACKUP_RESTORE_JOURNAL_TEMP_UNOWNED', 'A restore-journal temporary has no validated active restore record and was preserved: ' + filePath +
+      '. Stop ORIENT and preserve a complete protected data copy. Use orient-data restore inspect --json; only if the orphan is verified and safe, follow the documented explicit recover-orphan-temp quarantine procedure without changing persistence. Do not delete or rename it manually.');
   }
   return 0;
 }
@@ -291,8 +292,8 @@ function runStartupRecoveryGate({
       fail('BACKUP_STORAGE_ENGINE_UNSUPPORTED',
         'Recovery journals are not supported by the selected persistence engine. No adapter was created.\n' + details);
     }
-    // PostgreSQL must not recover local journals or orphan temporaries, but it
-    // must not classify an unsafe local directory as clear either.
+    // PostgreSQL must not automatically recover local journals or orphan temporaries,
+    // but it must not classify an unsafe local directory as clear either.
     if (persistenceMode === 'postgres') rejectOrphanJournalTemps(config.agentDataDirectory);
     return { recovered: false, journal: null };
   }

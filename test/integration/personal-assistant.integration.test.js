@@ -715,6 +715,231 @@ async function actual() {
         await page.unroute(personalRoute, holdHistory);
       }
       assert.doesNotMatch(await page.locator('body').innerText(), /Fresh text|AlphaTest/);
+
+      // Separate synthetic account for deferred writes. Counting the actual
+      // browser POSTs distinguishes no execution from backend deduplication.
+      const queueSession = await user('QueueUser');
+      await type('#username', 'QueueUser');
+      await type('#password', userPass);
+      await tap('#auth-submit');
+      await page.locator('#prompt').waitFor();
+      await page.locator('#orient[aria-busy="false"]').waitFor();
+      const idle = () => page.locator('#orient[aria-busy="false"]').waitFor();
+      const postKind = (request, kind) => request.method() === 'POST' &&
+        new URL(request.url()).pathname === personal &&
+        request.postDataJSON()?.kind === kind;
+      const plan = async (input, expected) => {
+        await action('plan');
+        await type('#prompt', input);
+        await tap('#send');
+        await page.getByText(expected, { exact: false }).first().waitFor();
+        await idle();
+      };
+      // Hold an actual request. Ensure release/settlement before unroute even
+      // on an assertion failure; no arbitrary delay or timeout extension.
+      const during = async (pattern, predicate, begin, competing, fail = false) => {
+        let release;
+        const gate = new Promise(resolve => { release = resolve; });
+        const handler = async route => {
+          if (predicate(route.request())) {
+            await gate;
+            if (fail) return route.fulfill({
+              status: 503, contentType: 'application/json', body: '{"code":"UNAVAILABLE"}'
+            });
+          }
+          await route.continue();
+        };
+        await page.route(pattern, handler);
+        const started = page.waitForRequest(predicate);
+        const settled = page.waitForResponse(response => predicate(response.request()));
+        void started.catch(() => {});
+        void settled.catch(() => {});
+        try {
+          try {
+            await begin();
+            await started;
+            await competing();
+          } finally {
+            release();
+            await Promise.allSettled([settled]);
+          }
+          await idle();
+        } finally {
+          await page.unroute(pattern, handler);
+        }
+      };
+      const writes = [];
+      const trackWrites = request => {
+        if (postKind(request, 'save-day') || postKind(request, 'check')) writes.push(request.postDataJSON());
+      };
+      page.on('request', trackWrites);
+      try {
+        await plan('queued first, queued second', '☐ queued first');
+        await plan('other first, other second', '☐ other first');
+        await action('plan');
+        await type('#prompt', 'unsaved draft');
+        await during(personalRoute, request => postKind(request, 'plan'), () => tap('#send'), async () => {
+          await action('today-add:0');
+          await action('today-add:1');
+          await action('today-add:1');
+          assert.equal(writes.length, 0, 'busy draft must not write concurrently');
+        });
+        const added = writes.filter(x => x.kind === 'save-day').length;
+        // Recover baseline fixture only after recording the failure; this
+        // lets the independent checkbox regression run on unmodified main.
+        if (added === 0) { await action('today-add:1'); await idle(); }
+        else assert.equal(writes[0].input, '☐ other first\n☐ other second', 'only latest queued list may be saved');
+        assert.equal(added <= 1, true, 'one deferred add must never issue two POSTs');
+        await action('today-add:0');
+        await idle();
+        await action('today');
+        await idle();
+        assert.equal(await page.locator('.task input').count(), 4);
+        const refreshMatch = request => request.method() === 'GET' &&
+          new URL(request.url()).pathname === '/user/chat/tasks';
+        const firstCheck = page.locator('.task input').first();
+        writes.length = 0;
+        let checkboxEnabled;
+        await during(tasksRoute, refreshMatch, () => action('refresh'), async () => {
+          checkboxEnabled = await firstCheck.isEnabled();
+          if (checkboxEnabled) {
+            await page.locator('.task input').nth(1).click();
+            await firstCheck.click();
+          }
+          assert.equal(writes.length, 0, 'busy checkbox must not write concurrently');
+        });
+        const checkedCount = writes.filter(x => x.kind === 'check').length;
+        const checked = await firstCheck.isChecked();
+        assert.equal(await page.locator('.task input').nth(1).isChecked(), false, 'superseded check must stay unchanged');
+        if (checkedCount === 0) { await firstCheck.check(); await idle(); }
+        assert.deepEqual(
+          { added, checkboxEnabled, checkedCount, checked },
+          { added: 1, checkboxEnabled: true, checkedCount: 1, checked: true },
+          'both deferred writes must execute exactly once without a second click'
+        );
+
+        // Independent account session changes the same list revision while
+        // the browser is busy. The deferred check must be refused pre-write,
+        // not merely rejected after sending a stale mutation.
+        const date = await page.locator('.daily-progress bdi').innerText();
+        const current = (await (await personalReq({ kind: 'day', date }, queueSession)).json()).items;
+        const firstList = current[0];
+        assert.equal(firstList.entries[0].done, true);
+        assert.equal(firstList.entries[1].done, false);
+        const secondCheck = page.locator('.task input').nth(1);
+        writes.length = 0;
+        await during(tasksRoute, refreshMatch, () => action('refresh'), async () => {
+          await secondCheck.click();
+          const remote = await personalReq({
+            kind: 'check', id: firstList.id, revision: String(firstList.revision), index: '0', checked: '0'
+          }, queueSession);
+          assert.equal(remote.status, 200);
+        });
+        assert.equal(writes.length, 0, 'changed revision must prevent the browser mutation entirely');
+        assert.equal(await secondCheck.isChecked(), false);
+        assert.match(await page.locator('#toast.show').innerText(), /changed|تغيّر/i);
+
+        // Even unchanged row identities cannot authorize a check after the
+        // local day changes while the operation is in flight.
+        writes.length = 0;
+        await during(tasksRoute, refreshMatch, () => action('refresh'), async () => {
+          await secondCheck.click();
+          await page.clock.setFixedTime(new Date(Date.now() + 86400000));
+        });
+        assert.equal(writes.length, 0, 'changed day must prevent deferred check');
+        assert.match(await page.locator('#toast.show').innerText(), /changed|تغيّر/i);
+        await page.clock.setFixedTime(new Date());
+        await action('today');
+        await idle();
+
+        // The original request can fail with an indeterminate outcome. A
+        // later checked intent must not be written automatically.
+        writes.length = 0;
+        await during(personalRoute, request => postKind(request, 'check'), () => firstCheck.click(), async () => {
+          await secondCheck.click();
+        }, true);
+        assert.equal(writes.length, 1, 'no deferred check after unconfirmed first write');
+        assert.equal(await secondCheck.isChecked(), false);
+
+        // A previously saved list with the same ordered text must be
+        // detected through a fresh day read, before a second save-day POST.
+        await action('new');
+        await idle();
+        await plan('queued first, queued second', '☐ queued first');
+        await action('plan');
+        await type('#prompt', 'different unsaved draft');
+        writes.length = 0;
+        await during(personalRoute, request => postKind(request, 'plan'), () => tap('#send'), async () => {
+          await action('today-add:0');
+        });
+        assert.equal(writes.length, 0, 'existing same list must not be submitted again');
+        assert.equal(await page.locator('[data-do="today-add:0"]').count(), 0);
+        assert.match(await page.locator('#toast.show').innerText(), /Already in Today|موجودة في اليوم/);
+
+        // Defense in depth: a malformed draft response must not be mistaken
+        // for an existing list just because removing its first two characters
+        // happens to yield the same ordered texts. The real save-day endpoint
+        // rejects each malformed input, including checked marks on creation.
+        const malformed = ['XX queued first\nXX queued second', '☑ queued first\n☑ queued second'];
+        const outcomes = [];
+        const originalPrepare = runtime.preparePersonalDraft;
+        for (const [i, input] of malformed.entries()) {
+          const invalidSave = await personalReq({ kind: 'save-day', date, input }, queueSession);
+          assert.equal(invalidSave.status, 400, 'server rejects malformed creation');
+          const sentinel = 'malformed draft fixture ' + i;
+          await action('new');
+          await idle();
+          runtime.preparePersonalDraft = (...args) => {
+            const prepared = originalPrepare(...args);
+            return args[1].input === sentinel ? input : prepared;
+          };
+          try {
+            await plan(sentinel, input.split('\n')[0]);
+          } finally {
+            runtime.preparePersonalDraft = originalPrepare;
+          }
+          await action('plan');
+          await type('#prompt', 'another unsaved draft');
+          writes.length = 0;
+          await during(personalRoute, request => postKind(request, 'plan'), () => tap('#send'), async () => {
+            await action('today-add:0');
+          });
+          const toast = await page.locator('#toast.show').innerText();
+          outcomes.push({
+            posts: writes.length,
+            offered: await page.locator('[data-do="today-add:0"]').count(),
+            invalid: /Check your text or date|راجع النص أو الموعد/.test(toast)
+          });
+        }
+        assert.deepEqual(outcomes, malformed.map(() => ({ posts: 0, offered: 1, invalid: true })),
+          'malformed creation must neither mutate nor be reported as already saved');
+
+        // If the user asked to leave a draft view while a request is busy,
+        // the saved row can no longer be the visible intended target.
+        await action('new');
+        await idle();
+        await plan('stale first, stale second', '☐ stale first');
+        writes.length = 0;
+        await during(personalRoute, request => postKind(request, 'history'), () => action('history'), async () => {
+          await action('today-add:0');
+        });
+        assert.equal(writes.length, 0, 'changed view must prevent deferred save-day');
+        assert.match(await page.locator('#toast.show').innerText(), /changed|تغيّر/i);
+
+        // Queue a check and revoke the browser's session before resuming.
+        await action('today');
+        await idle();
+        writes.length = 0;
+        await during(tasksRoute, refreshMatch, () => action('refresh'), async () => {
+          await firstCheck.click();
+          await context.clearCookies();
+        });
+        await page.locator('#username').waitFor();
+        assert.equal(writes.length, 0, 'reset must discard pending write before it reaches the server');
+      } finally {
+        page.off('request', trackWrites);
+      }
+
       assert.ok(
         requests.every(
           (u) =>

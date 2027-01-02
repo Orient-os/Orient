@@ -520,3 +520,54 @@ test('SQLite export CLI accepts sqlite persistence and writes the four-payload a
   assert.equal(fs.existsSync(databaseFile + '-wal'), false);
   assert.equal(fs.existsSync(databaseFile + '-shm'), false);
 });
+
+test('PostgreSQL CLI quarantines only the local orphan with lock and leaves restore/export unsupported', t => {
+  if (process.platform !== 'linux') return t.skip('orphan quarantine supports native Linux only');
+  const root = createFullCliRepo(t);
+  const agent = path.join(root, 'data', 'agent');
+  fs.mkdirSync(agent, { recursive: true });
+  const original = path.join(agent, '.restore-journal.9d9db5c2-b5c9-4e0e-a88d-5d2a4f4a4c01.1.tmp');
+  const bytes = Buffer.from('synthetic orphan evidence\n');
+  fs.writeFileSync(original, bytes, { mode: 0o600 });
+  const owner = path.join(root, '.orient-data');
+  fs.mkdirSync(owner, { mode: 0o700 });
+  fs.writeFileSync(path.join(owner, 'owner.json'), 'unchanged owner', { mode: 0o600 });
+  // Fail immediately on any database module load or network connection.
+  const noDatabase = path.join(root, 'no-db.cjs');
+  fs.writeFileSync(noDatabase, `const Module=require('node:module'); const load=Module._load;
+    Module._load=function(request,...args){ if(request==='pg'||request.startsWith('pg/')) throw Error('DB module forbidden'); return load.call(this,request,...args); };
+    require('node:net').Socket.prototype.connect=function(){throw Error('Network forbidden')};`);
+  const cli = path.join(root, 'bin', 'orient-data.js');
+  const env = { ...process.env, NODE_OPTIONS: '', ORIENT_DATA_DIR: '', ORIENT_PERSISTENCE: 'postgres',
+    ORIENT_DATABASE_URL: 'invalid-test-only', ORIENT_TENANT_ID: 'tenant-a' };
+  const run = (...args) => spawnSync(process.execPath, ['--require', noDatabase, cli, ...args],
+    { cwd: root, env, encoding: 'utf8', timeout: 10000 });
+  const args = ['restore', 'recover-orphan-temp', '--confirm-recovery', 'RECOVER-ORIENT-RESTORE-ORPHAN', '--reason', 'verified synthetic recovery'];
+  const lock = require(path.join(root,'src/infrastructure/backup/maintenance-lock')).acquireMaintenanceLock({ repoRoot: root, kind: 'runtime' });
+  try {
+    const blocked = run(...args);
+    assert.equal(blocked.status, 1);
+    assert.match(blocked.stderr, /BACKUP_IN_PROGRESS/);
+    assert.deepEqual(fs.readFileSync(original), bytes);
+    assert.equal(fs.existsSync(path.join(agent,'.restore-orphan-quarantine')), false);
+  } finally { lock.release(); }
+  assert.equal(JSON.parse(run('restore','inspect','--json').stdout).status, 'restore-orphan-temp-recovery-required');
+  for (const operation of ['restore', 'export']) {
+    const rejected = run(operation, 'fixture.orient');
+    assert.equal(rejected.status, 1);
+    assert.match(rejected.stderr, /BACKUP_STORAGE_ENGINE_UNSUPPORTED/);
+    assert.deepEqual(fs.readFileSync(original), bytes);
+  }
+  const result = run(...args);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, '');
+  const receipt = JSON.parse(result.stdout);
+  assert.equal(receipt.ok, true);
+  assert.deepEqual(fs.readFileSync(receipt.quarantinedPath), bytes);
+  assert.equal(JSON.parse(fs.readFileSync(receipt.receiptPath, 'utf8')).sha256, receipt.sha256);
+  assert.equal(fs.existsSync(original), false);
+  assert.equal(fs.existsSync(path.join(agent,'.orient-maintenance.lock')), false);
+  assert.equal(JSON.parse(run('restore','inspect','--json').stdout).status, 'clear');
+  assert.equal(fs.readFileSync(path.join(owner, 'owner.json'), 'utf8'), 'unchanged owner');
+  assert.deepEqual(fs.readdirSync(path.join(root,'data')).sort(), ['agent']);
+});

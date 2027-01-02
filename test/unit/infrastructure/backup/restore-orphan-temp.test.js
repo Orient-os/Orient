@@ -366,3 +366,104 @@ test('valid symlink parent with absent agent directory preserves the current fai
   assert.deepEqual(fs.readFileSync(orphan), before);
   assert.equal(fs.existsSync(state.quarantineDirectory), false);
 });
+
+// Inspect the file reached by the open descriptor, not a path checked separately.
+function readPrivateFile(filePath) {
+  const fd = fs.openSync(filePath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const stat = fs.fstatSync(fd);
+    assert.equal(stat.isFile(), true);
+    assert.equal(stat.mode & 0o7777, 0o600);
+    return fs.readFileSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+test('PostgreSQL orphan quarantine preserves receipt and data and clears only the local startup blocker', t => {
+  const state = setup(t);
+  const temporary = writeOrphan(state, { content: '{"partial":true}\n' });
+  const bytes = fs.readFileSync(temporary);
+  fs.writeFileSync(state.dataFile, 'synthetic untouched memory', { mode: 0o600 });
+  const owner = path.join(state.ownerDataRoot, 'owner.json');
+  fs.writeFileSync(owner, 'synthetic untouched owner', { mode: 0o600 });
+  assert.throws(() => runStartupRecoveryGate(gateContext(state, 'postgres')),
+    { code: 'BACKUP_RESTORE_JOURNAL_TEMP_UNOWNED', message: /Stop ORIENT.*restore inspect.*recover-orphan-temp.*without changing persistence/s });
+  assert.equal(inspectRecoveryJournals(gateContext(state, 'postgres')).status,
+    'restore-orphan-temp-recovery-required');
+  const context = recoveryContext(state, { storageEngine: 'postgres' });
+  for (const [changes, code] of [
+    [{ confirmation: 'WRONG' }, 'BACKUP_RESTORE_ORPHAN_CONFIRMATION_INVALID'],
+    [{ reason: ' ' }, 'BACKUP_RESTORE_ORPHAN_REASON_INVALID'],
+    [{ storageEngine: 'unknown' }, 'BACKUP_STORAGE_ENGINE_UNSUPPORTED']
+  ]) {
+    assert.throws(() => orphanApi().recoverOrphanRestoreTemp({ ...context, ...changes }), { code });
+    assert.deepEqual(fs.readFileSync(temporary), bytes);
+    assert.equal(fs.existsSync(state.quarantineDirectory), false);
+  }
+  const result = orphanApi().recoverOrphanRestoreTemp(context);
+  const receiptFile = readPrivateFile(result.receiptPath);
+  const receipt = JSON.parse(receiptFile.toString('utf8'));
+  assert.equal(result.ok, true);
+  assert.equal(result.restoreId, RESTORE_ID);
+  assert.equal(result.sha256, crypto.createHash('sha256').update(bytes).digest('hex'));
+  assert.equal(receipt.sha256, result.sha256);
+  assert.equal(receipt.reason, context.reason);
+  assert.equal(receipt.restoreId, RESTORE_ID);
+  assert.equal(receipt.originalPath, temporary);
+  assert.equal(receipt.quarantinedPath, result.quarantinedPath);
+  // readPrivateFile asserts the mode on the same descriptor as the bytes.
+  assert.equal(fs.statSync(state.quarantineDirectory).mode & 0o7777, 0o700);
+  assert.deepEqual(readPrivateFile(result.quarantinedPath), bytes);
+  assert.equal(fs.existsSync(temporary), false);
+  assert.deepEqual(runStartupRecoveryGate(gateContext(state, 'postgres')), { recovered: false, journal: null });
+  assert.equal(inspectRecoveryJournals(gateContext(state, 'postgres')).status, 'clear');
+  assert.equal(fs.readFileSync(state.dataFile, 'utf8'), 'synthetic untouched memory');
+  assert.equal(fs.readFileSync(owner, 'utf8'), 'synthetic untouched owner');
+  assert.throws(() => orphanApi().recoverOrphanRestoreTemp(context), { code: 'BACKUP_RESTORE_ORPHAN_TEMP_MISSING' });
+  assert.deepEqual(readPrivateFile(result.quarantinedPath), bytes);
+});
+
+for (const [name, makeBlocker, code] of [
+  ['active restore', s => fs.writeFileSync(s.restoreJournal, '{}', { mode: 0o600 }), 'BACKUP_RESTORE_ORPHAN_ACTIVE_JOURNAL'],
+  ['active memory', s => fs.writeFileSync(s.memoryJournal, '{}', { mode: 0o600 }), 'BACKUP_RESTORE_ORPHAN_ACTIVE_JOURNAL'],
+  ['staging', s => fs.mkdirSync(path.join(s.agentDataDirectory, '.orient-restore', RESTORE_ID), { recursive: true, mode: 0o700 }), 'BACKUP_RESTORE_ORPHAN_STAGING_PRESENT'],
+  ...['dataRoot', 'agentDataDirectory', 'ownerDataRoot'].map(key => [
+    'target ' + key,
+    s => fs.writeFileSync(path.join(s[key], '.orient-restore.' + RESTORE_ID + '.guard.tmp'), 'preserve', { mode: 0o600 }),
+    'BACKUP_RESTORE_ORPHAN_TARGET_TEMP_PRESENT'
+  ]),
+  ['additional candidate', s => writeOrphan(s, { name: orphanName(SECOND_ID) }), 'BACKUP_RESTORE_ORPHAN_TEMP_AMBIGUOUS'],
+  ['symbolic candidate', s => fs.symlinkSync(s.dataFile, path.join(s.agentDataDirectory, orphanName(SECOND_ID))), 'BACKUP_RESTORE_ORPHAN_TEMP_UNSAFE']
+]) {
+  test('PostgreSQL orphan quarantine refuses ' + name + ' without modifying original', t => {
+    const state = setup(t);
+    const temporary = writeOrphan(state);
+    const bytes = fs.readFileSync(temporary);
+    makeBlocker(state);
+    assert.throws(() => orphanApi().recoverOrphanRestoreTemp(recoveryContext(state, { storageEngine: 'postgres' })), { code });
+    assert.deepEqual(fs.readFileSync(temporary), bytes);
+    assert.equal(fs.existsSync(state.quarantineDirectory), false);
+  });
+}
+
+test('PostgreSQL orphan quarantine refuses an existing directory scan ENOENT without mutation', t => {
+  const state = setup(t);
+  const temporary = writeOrphan(state);
+  const before = fs.readFileSync(temporary);
+  const read = fs.readdirSync;
+  let injected = 0;
+  fs.readdirSync = function (directory, ...args) {
+    if (directory === state.ownerDataRoot) {
+      injected++;
+      throw Object.assign(new Error('synthetic existing directory scan failure'), { code: 'ENOENT' });
+    }
+    return read.call(this, directory, ...args);
+  };
+  try {
+    assert.throws(() => orphanApi().recoverOrphanRestoreTemp(recoveryContext(state, { storageEngine: 'postgres' })), { code: 'ENOENT' });
+  } finally { fs.readdirSync = read; }
+  assert.equal(injected, 1);
+  assert.deepEqual(fs.readFileSync(temporary), before);
+  assert.equal(fs.existsSync(state.quarantineDirectory), false);
+});

@@ -248,9 +248,10 @@ function recoverOrphanRestoreTemp(input) {
       'Orphan recovery requires a non-empty reason of at most 1024 characters; no files were read or changed.');
   }
   const storageEngine = input.storageEngine || 'json';
-  if (!['json', 'sqlite'].includes(storageEngine)) {
+  // Quarantine operates solely on local filesystem evidence, never the persistence adapter.
+  if (!['json', 'sqlite', 'postgres'].includes(storageEngine)) {
     fail('BACKUP_STORAGE_ENGINE_UNSUPPORTED',
-      'Orphan restore-temp recovery supports JSON and SQLite only. Current engine is ' + storageEngine);
+      'Orphan restore-temp quarantine supports JSON, SQLite and PostgreSQL only. Current engine is ' + storageEngine);
   }
   const { repoRoot, ownerDataRoot, dataFile, agentDataDirectory } = input;
   if (![repoRoot, ownerDataRoot, dataFile, agentDataDirectory].every(value =>

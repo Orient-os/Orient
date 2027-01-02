@@ -367,6 +367,19 @@ test('valid symlink parent with absent agent directory preserves the current fai
   assert.equal(fs.existsSync(state.quarantineDirectory), false);
 });
 
+// Inspect the file reached by the open descriptor, not a path checked separately.
+function readPrivateFile(filePath) {
+  const fd = fs.openSync(filePath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const stat = fs.fstatSync(fd);
+    assert.equal(stat.isFile(), true);
+    assert.equal(stat.mode & 0o7777, 0o600);
+    return fs.readFileSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 test('PostgreSQL orphan quarantine preserves receipt and data and clears only the local startup blocker', t => {
   const state = setup(t);
   const temporary = writeOrphan(state, { content: '{"partial":true}\n' });
@@ -389,7 +402,8 @@ test('PostgreSQL orphan quarantine preserves receipt and data and clears only th
     assert.equal(fs.existsSync(state.quarantineDirectory), false);
   }
   const result = orphanApi().recoverOrphanRestoreTemp(context);
-  const receipt = JSON.parse(fs.readFileSync(result.receiptPath, 'utf8'));
+  const receiptFile = readPrivateFile(result.receiptPath);
+  const receipt = JSON.parse(receiptFile.toString('utf8'));
   assert.equal(result.ok, true);
   assert.equal(result.restoreId, RESTORE_ID);
   assert.equal(result.sha256, crypto.createHash('sha256').update(bytes).digest('hex'));
@@ -398,17 +412,16 @@ test('PostgreSQL orphan quarantine preserves receipt and data and clears only th
   assert.equal(receipt.restoreId, RESTORE_ID);
   assert.equal(receipt.originalPath, temporary);
   assert.equal(receipt.quarantinedPath, result.quarantinedPath);
-  assert.equal(fs.statSync(result.receiptPath).mode & 0o7777, 0o600);
-  assert.equal(fs.statSync(result.quarantinedPath).mode & 0o7777, 0o600);
+  // readPrivateFile asserts the mode on the same descriptor as the bytes.
   assert.equal(fs.statSync(state.quarantineDirectory).mode & 0o7777, 0o700);
-  assert.deepEqual(fs.readFileSync(result.quarantinedPath), bytes);
+  assert.deepEqual(readPrivateFile(result.quarantinedPath), bytes);
   assert.equal(fs.existsSync(temporary), false);
   assert.deepEqual(runStartupRecoveryGate(gateContext(state, 'postgres')), { recovered: false, journal: null });
   assert.equal(inspectRecoveryJournals(gateContext(state, 'postgres')).status, 'clear');
   assert.equal(fs.readFileSync(state.dataFile, 'utf8'), 'synthetic untouched memory');
   assert.equal(fs.readFileSync(owner, 'utf8'), 'synthetic untouched owner');
   assert.throws(() => orphanApi().recoverOrphanRestoreTemp(context), { code: 'BACKUP_RESTORE_ORPHAN_TEMP_MISSING' });
-  assert.deepEqual(fs.readFileSync(result.quarantinedPath), bytes);
+  assert.deepEqual(readPrivateFile(result.quarantinedPath), bytes);
 });
 
 for (const [name, makeBlocker, code] of [

@@ -64,7 +64,8 @@
     unknown,
     truncated;
   let running = false,
-    pendingRead = null,
+    pendingIntent = null,
+    activeTodayWrite = null,
     timer,
     epoch = 0,
     installEvent;
@@ -209,7 +210,7 @@
     return null;
   }
   function reset() {
-    pendingRead = null;
+    pendingIntent = activeTodayWrite = null;
     clearSpace();
     epoch++;
     account = csrf = tag = initTag = taskTag = conv = cursor = unknown = null;
@@ -299,13 +300,16 @@
       initTag = value.initTag;
     }
   }
-  async function personal(body) {
+  async function personal(body, beforeSend) {
     await initialize();
+    if (beforeSend && !beforeSend()) throw problem('DEFERRED_STALE');
     const result = await api(base + '/personal', body, proof());
     await validateSession();
     return result;
   }
   function failure(err) {
+    if (err.message === 'DEFERRED_STALE')
+      return t('اتغيّر الطلب المؤجل. راجع الحالة قبل الطلب مرة أخرى.', 'The deferred request changed. Review the current state before trying again.');
     if (err.message === 'DAY_FULL')
       return t(
         'اليوم يتّسع لـ٢٥٠ بندًا. راجع القوائم المحفوظة.',
@@ -358,7 +362,7 @@
       'Could not reach ORIENT. Check that the local runtime is running.'
     );
   }
-  // Only explicit read/navigation clicks may survive a busy operation. Keep
+  // Only allowlisted read/navigation and Today intents survive a busy operation. Keep
   // one intent, with the destination the user actually saw, not a mutable
   // offset/cursor to be interpreted after the running operation completes.
   function deferRead(action) {
@@ -382,22 +386,116 @@
       default:
         return;
     }
-    pendingRead = { action, destination, epoch, account, tag };
+    pendingIntent = { action, destination, epoch, account, tag };
   }
-  async function run(action) {
+  const sameSession = (intent) =>
+    !!account && intent.epoch === epoch && intent.account === account && intent.tag === tag;
+  const todayIdentity = () => ({ epoch, account, tag, date: localDate() });
+  function addIntent(action) {
+    if (!account || !tag || view !== 'chat' || !/^today-add:\d+$/.test(action)) return null;
+    const row = rows[Number(action.split(':')[1])];
+    if (!row || row.kind !== 'plan' || row.saved === localDate()) return null;
+    return Object.freeze({ ...todayIdentity(), kind: 'save-day', row, text: row.text, saved: row.saved, conv });
+  }
+  function checkIntent(position, checked) {
+    const entry = checklist[position];
+    if (!account || !tag || view !== 'today' || !entry || dayDate !== localDate()) return null;
+    return Object.freeze({
+      ...todayIdentity(), kind: 'check', id: entry.id, index: entry.index,
+      revision: entry.revision, text: entry.text, done: entry.done, checked
+    });
+  }
+  function sameTodayWrite(a, b) {
+    if (!a || a.kind !== b.kind || a.date !== b.date || !sameSession(a)) return false;
+    return b.kind === 'save-day'
+      ? a.row === b.row && a.text === b.text
+      : a.id === b.id && a.index === b.index && a.revision === b.revision && a.checked === b.checked;
+  }
+  function deferTodayWrite(intent) {
+    if (!intent || sameTodayWrite(activeTodayWrite, intent)) return;
+    pendingIntent = intent;
+    notice(t('سنتحقق من آخر طلب بعد انتهاء العملية الحالية.', 'The latest request will be checked after the current operation.'));
+  }
+  const sameToday = (intent) => sameSession(intent) && localDate() === intent.date && !unknown;
+  const addStillCurrent = (intent) =>
+    sameToday(intent) && view === 'chat' && conv === intent.conv && rows.includes(intent.row) &&
+    intent.row.kind === 'plan' && intent.row.text === intent.text &&
+    intent.row.saved === intent.saved && intent.row.saved !== intent.date;
+  // Mirror personal-workspace.validCommand('save-day') and
+  // personal-day.parseList(input, true) before recognizing a duplicate.
+  // Creation permits only unchecked marks; keep exact text, including spaces.
+  function newDayTexts(input) {
+    if (typeof input !== 'string' || !input.isWellFormed() || input.length > 8000 ||
+        !input.trim() || /[\u0000-\u0008\u000b-\u000c\u000e-\u001f\u007f]/u.test(input) ||
+        input.includes('\r')) return null;
+    const lines = input.split('\n');
+    if (lines.length > 250) return null;
+    const texts = [];
+    for (const line of lines) {
+      if (!line.startsWith('☐ ')) return null;
+      const text = line.slice('☐ '.length);
+      if (!text.trim()) return null;
+      texts.push(text);
+    }
+    return texts;
+  }
+  const matchingEntry = (intent) => checklist.findIndex(e =>
+    e.id === intent.id && e.index === intent.index && e.revision === intent.revision &&
+    e.text === intent.text && e.done === intent.done
+  );
+  const checkStillCurrent = (intent) =>
+    sameToday(intent) && view === 'today' && dayDate === intent.date && matchingEntry(intent) >= 0;
+  async function runDeferredToday(intent, completed) {
+    if (!completed || unknown) {
+      return notice(t(
+        'لم يتأكد الطلب السابق؛ لم ننفّذ التغيير المؤجل. راجع الحالة قبل إعادة الطلب.',
+        'Previous operation not confirmed. The deferred change was not made. Review before trying again.'
+      ));
+    }
+    if (intent.kind === 'save-day') {
+      if (!addStillCurrent(intent)) throw problem('DEFERRED_STALE');
+      const entries = newDayTexts(intent.text);
+      if (!entries) throw problem('INPUT', 400);
+      const current = await personal({ kind: 'day', date: intent.date });
+      if (!addStillCurrent(intent)) throw problem('DEFERRED_STALE');
+      // Match the server's duplicate definition (text sequence, irrespective
+      // of completed marks). The authoritative save-day transaction also
+      // deduplicates a list saved concurrently after this read.
+      if (current.items.some(list =>
+        list.entries.length === entries.length && list.entries.every((entry, i) => entry.text === entries[i])
+      )) {
+        intent.row.saved = intent.date;
+        notice(t('القائمة موجودة في اليوم بالفعل.', 'Already in Today.'));
+        render();
+        return;
+      }
+      if (current.truncated) throw problem('DEFERRED_STALE');
+      return saveToday(intent.row, intent.date, () => addStillCurrent(intent));
+    }
+    if (!checkStillCurrent(intent)) throw problem('DEFERRED_STALE');
+    // A fresh, scoped server read is required before submitting a saved
+    // checklist edit. The existing revision CAS still fences a later race.
+    await refreshLists();
+    render();
+    if (!checkStillCurrent(intent)) throw problem('DEFERRED_STALE');
+    return setDone(matchingEntry(intent), intent.checked, () => checkStillCurrent(intent));
+  }
+  async function run(action, write = null) {
     if (running) return;
     running = true;
+    activeTodayWrite = write;
+    let completed = false;
     root.setAttribute('aria-busy', 'true');
     const trigger = el('send');
     if (trigger) trigger.disabled = true;
     const inputs = [...root.querySelectorAll('textarea, input:not([type="file"])')].filter(
-      (x) => !x.disabled
+      (x) => !x.disabled && !(view === 'today' && x.type === 'checkbox' && x.dataset.entry !== undefined)
     );
     inputs.forEach((x) => {
       x.disabled = true;
     });
     try {
-      await action();
+      completed = (await action()) !== false;
     } catch (err) {
       if (err.status === 401 && account && err.message !== 'BAD_PASSWORD') {
         reset();
@@ -417,10 +515,12 @@
       running = false;
       root.setAttribute('aria-busy', 'false');
       if (el('send')) el('send').disabled = !draft.trim() || !!unknown;
-      const read = pendingRead;
-      pendingRead = null;
-      if (read && read.epoch === epoch && read.account === account && read.tag === tag)
-        await run(() => act(read.action, read.destination, true));
+      const intent = pendingIntent;
+      pendingIntent = activeTodayWrite = null;
+      if (intent && sameSession(intent)) {
+        if (intent.kind) await run(() => runDeferredToday(intent, completed), intent);
+        else await run(() => act(intent.action, intent.destination, true));
+      }
     }
   }
   const brand = () => B(account ? 'new' : 'login', mark + titlemark, 'brand');
@@ -774,15 +874,16 @@
       entries.map((e, index) => ({ ...e, id, revision, index }))
     );
   }
-  async function setDone(position, checked) {
+  async function setDone(position, checked, beforeSend) {
     const entry = checklist[position];
-    if (!entry) return;
+    if (!entry) return false;
     if (dayDate !== localDate()) {
       await refreshLists();
       render();
-      return notice(
+      notice(
         t('بدأ يوم جديد. افتح قائمة أمس من ملفاتك.', 'A new day started. Open yesterday’s list from Files.')
       );
+      return false;
     }
     try {
       const result = await personal({
@@ -791,9 +892,11 @@
         revision: String(entry.revision),
         index: String(entry.index),
         checked: checked ? '1' : '0'
-      });
+      }, beforeSend);
       for (const e of checklist) if (e.id === entry.id) e.revision = result.revision;
       entry.done = checked;
+      const field = root.querySelector('[data-entry="' + position + '"]');
+      if (field) field.checked = checked;
       const count = checklist.filter((e) => e.done).length;
       el('day-count').dataset.completed = String(count);
       el('day-count').textContent = progressText(count);
@@ -805,21 +908,24 @@
         } finally {
           render();
         }
-        return notice(
+        notice(
           t(
             'اتغيّرت القائمة على جهاز آخر. عرضنا آخر نسخة من غير ما نستبدلها.',
             'List changed elsewhere. Showing the latest copy without overwriting it.'
           )
         );
+        return false;
       }
       render();
-      if (!err.status || err.status >= 500)
-        return notice(
+      if (err.message !== 'DEFERRED_STALE' && (!err.status || err.status >= 500)) {
+        notice(
           t(
             'تأكيد الحفظ غير متاح. حدّث القائمة قبل المحاولة مرة أخرى.',
             'Update not confirmed. Refresh before trying again.'
           )
         );
+        return false;
+      }
       throw err;
     }
   }
@@ -1026,6 +1132,24 @@
             : '')
     );
   }
+  async function saveToday(row, date = localDate(), beforeSend) {
+    if (!row || row.kind !== 'plan' || row.saved === date) return false;
+    if (row.text.length > 8000 || row.text.split('\n').length > 250) {
+      notice(t(
+        'قسّم القائمة إلى أقل من ٢٥٠ بندًا و٨٠٠٠ حرف.',
+        'Split into lists with up to 250 entries and 8,000 characters.'
+      ));
+      return false;
+    }
+    const data = await personal({ kind: 'save-day', date, input: row.text }, beforeSend);
+    row.saved = date;
+    notice(
+      data.duplicate
+        ? t('القائمة موجودة في اليوم بالفعل.', 'Already in Today.')
+        : t('حُفظت القائمة في اليوم ومساحة عملك.', 'Saved to Today and Files.')
+    );
+    render();
+  }
   async function act(action, destination, deferred = false) {
     // A deferred read must not silently hide the preceding write's outcome.
     if (!deferred) {
@@ -1187,25 +1311,8 @@
         await navigator.clipboard.writeText(row.text);
         notice(t('نُسخ النص.', 'Text copied.'));
         return;
-      case 'today-add': {
-        if (row.saved === localDate()) return;
-        if (row.text.length > 8000 || row.text.split('\n').length > 250)
-          return notice(
-            t(
-              'قسّم القائمة إلى أقل من ٢٥٠ بندًا و٨٠٠٠ حرف.',
-              'Split into lists with up to 250 entries and 8,000 characters.'
-            )
-          );
-        const date = localDate();
-        const data = await personal({ kind: 'save-day', date, input: row.text });
-        row.saved = date;
-        notice(
-          data.duplicate
-            ? t('القائمة موجودة في اليوم بالفعل.', 'Already in Today.')
-            : t('حُفظت القائمة في اليوم ومساحة عملك.', 'Saved to Today and Files.')
-        );
-        break;
-      }
+      case 'today-add':
+        return saveToday(row);
       case 'download': {
         const event = row.kind === 'calendar';
         download(
@@ -1235,8 +1342,12 @@
     const button = e.target.closest('[data-do]');
     if (button) {
       e.preventDefault();
-      if (running) deferRead(button.dataset.do);
-      else void run(() => act(button.dataset.do));
+      const action = button.dataset.do;
+      const write = addIntent(action);
+      if (running) {
+        if (write) deferTodayWrite(write);
+        else deferRead(action);
+      } else void run(() => act(action), write);
     }
   });
   D.addEventListener('submit', (e) => {
@@ -1268,7 +1379,15 @@
     else if (e.target.dataset.entry !== undefined) {
       const position = Number(e.target.dataset.entry),
         checked = e.target.checked;
-      void run(() => setDone(position, checked));
+      const intent = checkIntent(position, checked);
+      if (running) {
+        // The DOM must continue to show confirmed state until a queued edit
+        // actually succeeds. Never silently display an unsaved check mark.
+        const entry = checklist[position];
+        if (entry) e.target.checked = entry.done;
+        if (intent) deferTodayWrite(intent);
+        else if (entry) notice(failure(problem('DEFERRED_STALE')));
+      } else void run(() => setDone(position, checked), intent);
     }
   });
   D.addEventListener('keydown', (e) => {
